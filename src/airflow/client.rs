@@ -1,0 +1,184 @@
+use std::fmt;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+
+use super::types::{
+    Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
+    Task, TaskInstance, Variable, Version, XComEntry,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginError {
+    /// Carries the AWS profile that was tried, if one was configured.
+    CredentialsMissing(Option<String>),
+    CredentialsExpired,
+    AccessDenied,
+    EnvironmentNotFound {
+        environment: String,
+        region: String,
+    },
+    Unreachable(String),
+    /// The MWAA login page answered with this status and no session cookie.
+    Rejected(u16),
+}
+
+impl fmt::Display for LoginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CredentialsMissing(Some(p)) => {
+                write!(
+                    f,
+                    "No AWS credentials found for profile \"{p}\". Log in to AWS and try again."
+                )
+            }
+            Self::CredentialsMissing(None) => {
+                write!(f, "No AWS credentials found. Log in to AWS and try again.")
+            }
+            Self::CredentialsExpired => {
+                write!(f, "Your AWS credentials have expired. Log in to AWS again.")
+            }
+            Self::AccessDenied => write!(f, "AWS denied access to this MWAA environment."),
+            Self::EnvironmentNotFound {
+                environment,
+                region,
+            } => write!(
+                f,
+                "MWAA environment \"{environment}\" not found in {region}."
+            ),
+            Self::Unreachable(e) => write!(f, "Could not reach AWS or MWAA: {e}"),
+            Self::Rejected(status) => {
+                write!(f, "MWAA did not give a session (login answered {status}).")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientError {
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Http {
+        status: u16,
+        body: String,
+    },
+    Network(String),
+    Decode(String),
+    Login(LoginError),
+    /// A task-instance list call had no DAG ids or no run ids. Airflow ignores
+    /// paging on that endpoint, so an unbounded call returns every row.
+    Unbounded,
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unauthorized => write!(f, "Airflow rejected the login (401)."),
+            Self::Forbidden => write!(f, "You are not allowed to read that (403)."),
+            Self::NotFound => write!(f, "Airflow does not have that (404)."),
+            Self::Http { status, body } => write!(f, "Airflow answered {status}: {body}"),
+            Self::Network(e) => write!(f, "Could not reach Airflow: {e}"),
+            Self::Decode(e) => write!(f, "Airflow sent something unexpected: {e}"),
+            Self::Login(e) => write!(f, "Login failed: {e}"),
+            Self::Unbounded => write!(f, "Refused to list task instances without bounds."),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TiKey {
+    pub dag_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub map_index: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunQuery {
+    pub limit: u32,
+    pub offset: u32,
+    pub order_by: Option<String>,
+    pub execution_date_gte: Option<DateTime<Utc>>,
+    pub execution_date_lte: Option<DateTime<Utc>>,
+    pub start_date_gte: Option<DateTime<Utc>>,
+    pub end_date_gte: Option<DateTime<Utc>>,
+    pub states: Vec<String>,
+}
+
+impl Default for RunQuery {
+    fn default() -> Self {
+        Self {
+            limit: 100,
+            offset: 0,
+            order_by: None,
+            execution_date_gte: None,
+            execution_date_lte: None,
+            start_date_gte: None,
+            end_date_gte: None,
+            states: Vec::new(),
+        }
+    }
+}
+
+/// Airflow ignores `updated_at_*` on this endpoint and has no run-type filter.
+/// DAG ids the user cannot read are dropped silently.
+#[derive(Clone, Debug, Default)]
+pub struct BatchRunQuery {
+    pub dag_ids: Vec<String>,
+    pub states: Vec<String>,
+    pub execution_date_gte: Option<DateTime<Utc>>,
+    pub execution_date_lte: Option<DateTime<Utc>>,
+    pub start_date_gte: Option<DateTime<Utc>>,
+    pub start_date_lte: Option<DateTime<Utc>>,
+    pub end_date_gte: Option<DateTime<Utc>>,
+    pub end_date_lte: Option<DateTime<Utc>>,
+    pub order_by: Option<String>,
+    /// Page size. 100 when `None`.
+    pub page_limit: Option<u32>,
+}
+
+#[async_trait]
+pub trait AirflowClient: Send + Sync {
+    async fn health(&self) -> Result<Health, ClientError>;
+    async fn version(&self) -> Result<Version, ClientError>;
+    async fn list_dags(&self) -> Result<Vec<Dag>, ClientError>;
+    async fn dag_details(&self, dag_id: &str) -> Result<DagDetails, ClientError>;
+    async fn list_tasks(&self, dag_id: &str) -> Result<Vec<Task>, ClientError>;
+    async fn list_dag_runs(
+        &self,
+        dag_id: &str,
+        query: &RunQuery,
+    ) -> Result<Page<DagRun>, ClientError>;
+    async fn list_dag_runs_batch(&self, query: &BatchRunQuery) -> Result<Vec<DagRun>, ClientError>;
+    /// One request, no paging. Returns `ClientError::Unbounded` without sending
+    /// anything when either slice is empty. A DAG id the user cannot read makes
+    /// the whole call a 403.
+    async fn list_task_instances(
+        &self,
+        dag_ids: &[String],
+        run_ids: &[String],
+    ) -> Result<Vec<TaskInstance>, ClientError>;
+    async fn task_instance(&self, key: &TiKey) -> Result<TaskInstance, ClientError>;
+    async fn list_mapped(&self, key: &TiKey) -> Result<Vec<TaskInstance>, ClientError>;
+    async fn task_tries(&self, key: &TiKey) -> Result<Vec<TaskInstance>, ClientError>;
+    async fn task_log(
+        &self,
+        key: &TiKey,
+        try_number: u32,
+        token: Option<&str>,
+    ) -> Result<LogChunk, ClientError>;
+    /// The whole log as plain text for one try (`full_content=true`).
+    async fn task_log_text(&self, key: &TiKey, try_number: u32) -> Result<String, ClientError>;
+    async fn xcom_entries(&self, key: &TiKey) -> Result<Vec<XComEntry>, ClientError>;
+    async fn xcom_value(&self, key: &TiKey, xcom_key: &str) -> Result<XComEntry, ClientError>;
+    async fn dag_source(&self, file_token: &str) -> Result<String, ClientError>;
+    async fn import_errors(&self) -> Result<Vec<ImportError>, ClientError>;
+    async fn dag_warnings(&self, dag_id: &str) -> Result<Vec<DagWarning>, ClientError>;
+    async fn event_logs(&self, dag_id: &str, limit: u32) -> Result<Vec<EventLog>, ClientError>;
+    async fn list_variables(&self) -> Result<Vec<Variable>, ClientError>;
+    async fn list_connections(&self) -> Result<Vec<Connection>, ClientError>;
+    async fn connection(&self, id: &str) -> Result<Connection, ClientError>;
+}

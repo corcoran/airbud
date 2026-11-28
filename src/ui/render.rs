@@ -1,0 +1,134 @@
+use chrono_tz::Tz;
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Layout},
+    text::Line,
+    widgets::Paragraph,
+};
+
+use crate::model::{Model, Screen};
+use crate::ui::{dialogs, home, legend, theme, toast};
+
+pub fn render(f: &mut Frame, model: &Model) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
+
+    f.render_widget(
+        Paragraph::new(Line::styled("airflow-tui", theme::HEADER)),
+        header,
+    );
+    let zone = if model.tz == Tz::UTC {
+        "UTC".to_string()
+    } else if model.tz == model.local_tz {
+        "local".to_string()
+    } else {
+        model.tz.name().to_string()
+    };
+    f.render_widget(
+        Paragraph::new(Line::styled(zone, theme::DIM)).alignment(Alignment::Right),
+        header,
+    );
+
+    home::render(f, body, model);
+    legend::render(f, footer, model);
+    if *model.nav.current() == Screen::Help {
+        dialogs::render_help(f, f.area(), model);
+    }
+    if let Some(dialog) = &model.ui.dialog {
+        dialogs::render_dialog(f, f.area(), dialog);
+    }
+    if let Some(latest) = model.ui.toasts.last() {
+        toast::render(f, f.area(), latest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::model::Screen;
+    use crate::ui::testing::{render_to_buffer, render_to_string};
+    use ratatui::style::Color;
+
+    fn model(production_second: bool) -> Model {
+        let yaml = format!(
+            "instances:\n  - name: dev\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n  - name: staging\n    kind: mwaa\n    environment: stg-env\n    region: eu-west-1\n    production: {production_second}\n  - name: production\n    kind: mwaa\n    environment: prod-env\n    region: eu-west-1\n    production: true\n"
+        );
+        let config = Config::from_yaml(&yaml, &|_| None).unwrap();
+        Model::from_config(&config, chrono_tz::Tz::UTC)
+    }
+
+    #[test]
+    fn home_lists_instances_in_config_order() {
+        let m = model(false);
+        let out = render_to_string(100, 20, |f| render(f, &m));
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn production_name_is_red() {
+        let m = model(false);
+        let buffer = render_to_buffer(100, 20, |f| render(f, &m));
+        let (x, y) = find(&buffer, "production");
+        assert_eq!(buffer[(x, y)].fg, Color::Red);
+        let (x, y) = find(&buffer, "staging");
+        assert_ne!(buffer[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn help_overlay_lists_keys() {
+        let mut m = model(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 20, |f| render(f, &m));
+        for key in ["Esc", "move", "next instance", "UTC", "quit"] {
+            assert!(out.contains(key), "help is missing {key:?}:\n{out}");
+        }
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn header_shows_utc_local_or_the_zone_name() {
+        let mut m = model(false);
+        m.local_tz = chrono_tz::Tz::Europe__Berlin;
+        let first = |m: &Model| {
+            render_to_string(100, 20, |f| render(f, m))
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert!(first(&m).ends_with("UTC"));
+        m.tz = chrono_tz::Tz::Europe__Berlin;
+        assert!(first(&m).ends_with("local"));
+        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        assert!(first(&m).ends_with("Asia/Tokyo"));
+    }
+
+    #[test]
+    fn renders_at_minimum_size_without_panic() {
+        let mut m = model(false);
+        for (w, h) in [(80, 24), (40, 10)] {
+            render_to_string(w, h, |f| render(f, &m));
+        }
+        m.nav.push(Screen::Help);
+        for (w, h) in [(80, 24), (40, 10)] {
+            render_to_string(w, h, |f| render(f, &m));
+        }
+    }
+
+    fn find(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            if let Some(i) = row.find(needle) {
+                return (i as u16, y);
+            }
+        }
+        panic!("{needle:?} not on screen");
+    }
+}

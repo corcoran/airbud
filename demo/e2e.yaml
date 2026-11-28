@@ -1,0 +1,12 @@
+instances:
+  - name: alpha
+    kind: airflow
+    url: http://127.0.0.1:18999
+    username: x
+    password: x
+  - name: beta
+    kind: airflow
+    url: http://127.0.0.1:18998
+    username: x
+    password: x
+    production: true

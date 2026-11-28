@@ -1,0 +1,545 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub instances: Vec<InstanceConfig>,
+    pub default_instance: Option<String>,
+    pub timezone: String,
+    pub editor: Option<String>,
+    pub open_command: Option<String>,
+    pub clipboard_command: Option<String>,
+    pub vim_mode: bool,
+    pub refresh_seconds: u64,
+    pub late_after_minutes: i64,
+    pub hide_tags: Vec<String>,
+    pub hide_tags_matching: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstanceConfig {
+    pub name: String,
+    pub kind: InstanceKind,
+    pub production: bool,
+    pub read_only: bool,
+    pub source: Option<SourceConfig>,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum InstanceKind {
+    Mwaa {
+        environment: String,
+        region: String,
+        aws_profile: Option<String>,
+    },
+    Airflow {
+        url: String,
+        username: String,
+        password: String,
+    },
+}
+
+// Written by hand so `{:?}` never prints the password.
+impl fmt::Debug for InstanceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            InstanceKind::Mwaa {
+                environment,
+                region,
+                aws_profile,
+            } => f
+                .debug_struct("Mwaa")
+                .field("environment", environment)
+                .field("region", region)
+                .field("aws_profile", aws_profile)
+                .finish(),
+            InstanceKind::Airflow { url, username, .. } => f
+                .debug_struct("Airflow")
+                .field("url", url)
+                .field("username", username)
+                .field("password", &"***")
+                .finish(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceConfig {
+    pub dags: PathBuf,
+    pub remote_dags: Option<String>,
+    /// Extra prefix mappings in the order they appear in the file.
+    pub paths: Vec<(String, PathBuf)>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawConfig {
+    instances: Option<Vec<RawInstance>>,
+    default_instance: Option<String>,
+    timezone: Option<String>,
+    editor: Option<String>,
+    open_command: Option<String>,
+    clipboard_command: Option<String>,
+    vim_mode: Option<bool>,
+    refresh_seconds: Option<u64>,
+    late_after_minutes: Option<i64>,
+    hide_tags: Option<Vec<String>>,
+    hide_tags_matching: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawInstance {
+    name: Option<String>,
+    kind: Option<String>,
+    environment: Option<String>,
+    region: Option<String>,
+    aws_profile: Option<String>,
+    url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    password_env: Option<String>,
+    production: Option<bool>,
+    read_only: Option<bool>,
+    source: Option<RawSource>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawSource {
+    dags: Option<String>,
+    remote_dags: Option<String>,
+    paths: Option<OrderedPaths>,
+}
+
+/// A YAML mapping read into a list so the file's order survives.
+#[derive(Debug, Default)]
+struct OrderedPaths(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for OrderedPaths {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PathsVisitor;
+        impl<'de> Visitor<'de> for PathsVisitor {
+            type Value = OrderedPaths;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a mapping of prefixes to folders")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OrderedPaths, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry::<String, String>()? {
+                    entries.push(entry);
+                }
+                Ok(OrderedPaths(entries))
+            }
+        }
+        deserializer.deserialize_map(PathsVisitor)
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("airflow-tui")
+        .join("config.yaml")
+}
+
+/// Turns a leading `~` or `~/` into the home directory.
+pub fn expand_home(s: &str) -> PathBuf {
+    if s == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(s));
+    }
+    if let Some(rest) = s.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(s)
+}
+
+pub fn load(path: &Path) -> anyhow::Result<Config> {
+    let yaml = std::fs::read_to_string(path).with_context(|| {
+        format!(
+            "Can't read the config file {}. Copy config.yaml.example there and edit it.",
+            path.display()
+        )
+    })?;
+    Config::from_yaml(&yaml, &|name| std::env::var(name).ok())
+        .with_context(|| format!("The config file {} has a problem", path.display()))
+}
+
+impl Config {
+    /// Parses and checks a config file's contents. `env` looks up `password_env` variables.
+    pub fn from_yaml(yaml: &str, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Config> {
+        let has_content = yaml.lines().map(str::trim).any(|line| {
+            !line.is_empty() && !line.starts_with('#') && line != "---" && line != "..."
+        });
+        let raw: RawConfig = serde_saphyr::from_str(if has_content { yaml } else { "{}" })
+            .context("The config file isn't valid YAML for airflow-tui")?;
+
+        let mut instances = Vec::new();
+        let mut seen = HashSet::new();
+        for raw_instance in raw.instances.unwrap_or_default() {
+            let instance = validate_instance(raw_instance, env)?;
+            if !seen.insert(instance.name.clone()) {
+                bail!(
+                    "Two instances are named '{}'. Instance names must be different.",
+                    instance.name
+                );
+            }
+            instances.push(instance);
+        }
+        if instances.is_empty() {
+            bail!("No instances are configured. Add at least one under 'instances:'.");
+        }
+
+        if let Some(default) = &raw.default_instance
+            && !seen.contains(default)
+        {
+            bail!("default_instance '{default}' doesn't match any instance name.");
+        }
+
+        if let Some(pattern) = &raw.hide_tags_matching
+            && let Err(err) = regex::Regex::new(pattern)
+        {
+            bail!("hide_tags_matching '{pattern}' isn't a valid pattern: {err}");
+        }
+
+        if raw.refresh_seconds == Some(0) {
+            bail!("refresh_seconds must be at least 1.");
+        }
+        if raw.late_after_minutes.is_some_and(|m| m < 0) {
+            bail!("late_after_minutes can't be negative.");
+        }
+
+        let timezone = raw.timezone.unwrap_or_else(|| "UTC".to_string());
+        if timezone != "local" && timezone.parse::<chrono_tz::Tz>().is_err() {
+            bail!(
+                "timezone '{timezone}' isn't known. Use UTC, local, or a name like Europe/Berlin."
+            );
+        }
+
+        Ok(Config {
+            instances,
+            default_instance: raw.default_instance,
+            timezone,
+            editor: raw.editor,
+            open_command: raw.open_command,
+            clipboard_command: raw.clipboard_command,
+            vim_mode: raw.vim_mode.unwrap_or(false),
+            refresh_seconds: raw.refresh_seconds.unwrap_or(15),
+            late_after_minutes: raw.late_after_minutes.unwrap_or(10),
+            hide_tags: raw.hide_tags.unwrap_or_default(),
+            hide_tags_matching: raw.hide_tags_matching,
+        })
+    }
+}
+
+fn validate_instance(
+    raw: RawInstance,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<InstanceConfig> {
+    let name = raw
+        .name
+        .filter(|n| !n.trim().is_empty())
+        .context("An instance is missing its 'name'.")?;
+    let required = |value: Option<String>, field: &str| -> anyhow::Result<String> {
+        value
+            .filter(|v| !v.trim().is_empty())
+            .with_context(|| format!("instance '{name}' needs '{field}'."))
+    };
+
+    let kind = match raw.kind.as_deref() {
+        Some("mwaa") => InstanceKind::Mwaa {
+            environment: required(raw.environment, "environment")?,
+            region: required(raw.region, "region")?,
+            aws_profile: raw.aws_profile,
+        },
+        Some("airflow") => {
+            let url = required(raw.url, "url")?;
+            let username = required(raw.username, "username")?;
+            let inline = raw.password.filter(|p| !p.is_empty());
+            let password = match (inline, raw.password_env) {
+                (Some(password), _) => password,
+                (None, Some(var)) => env(&var).filter(|v| !v.is_empty()).with_context(|| {
+                    format!(
+                        "instance '{name}' reads its password from the environment variable {var}, but it isn't set."
+                    )
+                })?,
+                (None, None) => bail!("instance '{name}' needs password or password_env."),
+            };
+            InstanceKind::Airflow {
+                url,
+                username,
+                password,
+            }
+        }
+        Some(other) => {
+            bail!("instance '{name}' has kind '{other}'. Use 'mwaa' or 'airflow'.")
+        }
+        None => bail!("instance '{name}' needs 'kind' (mwaa or airflow)."),
+    };
+
+    let source = raw
+        .source
+        .map(|source| -> anyhow::Result<SourceConfig> {
+            let dags = source
+                .dags
+                .with_context(|| format!("instance '{name}' has a source without 'dags'."))?;
+            Ok(SourceConfig {
+                dags: expand_home(&dags),
+                remote_dags: source.remote_dags,
+                paths: source
+                    .paths
+                    .map(|p| p.0)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(prefix, dir)| (prefix, expand_home(&dir)))
+                    .collect(),
+            })
+        })
+        .transpose()?;
+
+    Ok(InstanceConfig {
+        name,
+        kind,
+        production: raw.production.unwrap_or(false),
+        read_only: raw.read_only.unwrap_or(false),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    fn err_text(yaml: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
+        format!("{:#}", Config::from_yaml(yaml, env).unwrap_err())
+    }
+
+    const SPEC_EXAMPLE: &str = r#"
+instances:                       # a list, so the order of the instance bar is yours
+  - name: production
+    kind: mwaa
+    environment: production-electivire-airflow
+    region: us-east-1
+    aws_profile: default         # optional; otherwise the standard AWS credential chain
+    production: true             # red instance tab; from v2, red dialogs and every change needs `y`
+    source:
+      dags: ~/Peak/airflow-electivire/dags   # local folder matching Airflow's dags folder
+      # remote_dags: /usr/local/airflow/dags # default for MWAA
+      paths:                     # extra prefix mappings, longest match wins (used after v1 for Spark)
+        "s3://example-data-lake/pyspark": ~/Peak/spark-electivire/pyspark
+
+  - name: staging
+    kind: mwaa
+    environment: staging-electivire-airflow
+    region: us-east-1
+    source:
+      dags: ~/Peak/airflow-electivire/dags
+
+  - name: demo
+    kind: airflow                # plain Airflow 2.x with basic auth
+    url: http://localhost:18080
+    username: admin
+    password_env: AIRFLOW_TUI_DEMO_PASSWORD   # or `password:` inline
+    read_only: false             # from v2: true hides every action that changes something
+
+default_instance: production
+timezone: UTC                    # UTC | local | an IANA name; `z` toggles UTC/local
+editor: nvim                     # else $VISUAL, then $EDITOR
+open_command: open               # for `W`
+vim_mode: false
+refresh_seconds: 15
+late_after_minutes: 10
+hide_tags: [production, staging]
+hide_tags_matching: '^DENG-\d+$' # hide Jira-id tags from the tag row
+"#;
+
+    const ONE_AIRFLOW: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n";
+
+    #[test]
+    fn unknown_timezone_is_a_config_error() {
+        let yaml = format!("timezone: Mars/Olympus\n{ONE_AIRFLOW}");
+        let text = err_text(&yaml, &|_| None);
+        assert!(text.contains("Mars/Olympus"), "{text}");
+        for ok in ["UTC", "local", "Europe/Berlin"] {
+            let yaml = format!("timezone: {ok}\n{ONE_AIRFLOW}");
+            assert!(Config::from_yaml(&yaml, &|_| None).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn parses_spec_example() {
+        let env = |name: &str| (name == "AIRFLOW_TUI_DEMO_PASSWORD").then(|| "secret".to_string());
+        let config = Config::from_yaml(SPEC_EXAMPLE, &env).unwrap();
+
+        let names: Vec<_> = config.instances.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["production", "staging", "demo"]);
+
+        let production = &config.instances[0];
+        assert_eq!(
+            production.kind,
+            InstanceKind::Mwaa {
+                environment: "production-electivire-airflow".into(),
+                region: "us-east-1".into(),
+                aws_profile: Some("default".into()),
+            }
+        );
+        assert!(production.production);
+        assert!(!config.instances[1].production);
+
+        assert_eq!(
+            config.instances[2].kind,
+            InstanceKind::Airflow {
+                url: "http://localhost:18080".into(),
+                username: "admin".into(),
+                password: "secret".into(),
+            }
+        );
+        assert_eq!(config.default_instance.as_deref(), Some("production"));
+        assert_eq!(config.editor.as_deref(), Some("nvim"));
+        assert_eq!(config.open_command.as_deref(), Some("open"));
+        assert_eq!(config.hide_tags, ["production", "staging"]);
+        assert_eq!(config.hide_tags_matching.as_deref(), Some(r"^DENG-\d+$"));
+    }
+
+    #[test]
+    fn applies_defaults() {
+        let config = Config::from_yaml(ONE_AIRFLOW, &no_env).unwrap();
+        assert_eq!(config.timezone, "UTC");
+        assert_eq!(config.refresh_seconds, 15);
+        assert_eq!(config.late_after_minutes, 10);
+        assert!(!config.vim_mode);
+        assert!(!config.instances[0].production);
+        assert!(!config.instances[0].read_only);
+        assert!(config.instances[0].source.is_none());
+    }
+
+    #[test]
+    fn source_paths_keep_file_order() {
+        let yaml = "instances:
+  - name: a
+    kind: airflow
+    url: http://x
+    username: u
+    password: p
+    source:
+      dags: /d
+      paths:
+        \"s3://z\": /z
+        \"s3://a\": /a
+        \"s3://m\": /m
+";
+        let config = Config::from_yaml(yaml, &no_env).unwrap();
+        let source = config.instances[0].source.as_ref().unwrap();
+        let prefixes: Vec<_> = source.paths.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(prefixes, ["s3://z", "s3://a", "s3://m"]);
+    }
+
+    #[test]
+    fn expands_home_in_source_dirs() {
+        let yaml = "instances:
+  - name: a
+    kind: airflow
+    url: http://x
+    username: u
+    password: p
+    source:
+      dags: ~/x/dags
+";
+        let config = Config::from_yaml(yaml, &no_env).unwrap();
+        let source = config.instances[0].source.as_ref().unwrap();
+        assert_eq!(source.dags, dirs::home_dir().unwrap().join("x/dags"));
+    }
+
+    #[test]
+    fn mwaa_without_environment_names_instance_and_field() {
+        let yaml = "instances:\n  - name: prod\n    kind: mwaa\n    region: us-east-1\n";
+        let err = err_text(yaml, &no_env);
+        assert!(err.contains("instance 'prod'"), "{err}");
+        assert!(err.contains("environment"), "{err}");
+    }
+
+    #[test]
+    fn airflow_without_password_or_env_is_an_error() {
+        let yaml =
+            "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n";
+        let err = err_text(yaml, &no_env);
+        assert!(err.contains("password or password_env"), "{err}");
+    }
+
+    #[test]
+    fn missing_password_env_var_is_an_error() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password_env: NOPE_PASSWORD\n";
+        let err = err_text(yaml, &no_env);
+        assert!(err.contains("NOPE_PASSWORD"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_instance_names_are_an_error() {
+        let yaml = format!(
+            "{ONE_AIRFLOW}  - name: a\n    kind: airflow\n    url: http://y\n    username: u\n    password: p\n"
+        );
+        let err = err_text(&yaml, &no_env);
+        assert!(err.contains("'a'"), "{err}");
+    }
+
+    #[test]
+    fn default_instance_must_exist() {
+        let yaml = format!("{ONE_AIRFLOW}default_instance: nope\n");
+        let err = err_text(&yaml, &no_env);
+        assert!(err.contains("default_instance 'nope'"), "{err}");
+    }
+
+    #[test]
+    fn bad_hide_tags_matching_regex_is_an_error() {
+        let yaml = format!("{ONE_AIRFLOW}hide_tags_matching: '('\n");
+        let err = err_text(&yaml, &no_env);
+        assert!(err.contains("hide_tags_matching"), "{err}");
+    }
+
+    #[test]
+    fn debug_output_redacts_password() {
+        let config = Config::from_yaml(ONE_AIRFLOW, &no_env).unwrap();
+        let text = format!("{config:?}");
+        assert!(!text.contains("\"p\""), "{text}");
+        assert!(text.contains("***"), "{text}");
+    }
+
+    #[test]
+    fn zero_refresh_seconds_is_an_error() {
+        let yaml = format!("{ONE_AIRFLOW}refresh_seconds: 0\n");
+        let err = err_text(&yaml, &no_env);
+        assert!(err.contains("refresh_seconds must be at least 1"), "{err}");
+    }
+
+    #[test]
+    fn negative_late_after_minutes_is_an_error() {
+        let yaml = format!("{ONE_AIRFLOW}late_after_minutes: -1\n");
+        let err = err_text(&yaml, &no_env);
+        assert!(
+            err.contains("late_after_minutes can't be negative"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn empty_inline_password_counts_as_missing() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: \"\"\n";
+        let err = err_text(yaml, &no_env);
+        assert!(err.contains("password or password_env"), "{err}");
+    }
+
+    #[test]
+    fn shipped_example_parses() {
+        let env = |name: &str| (name == "AIRFLOW_TUI_DEMO_PASSWORD").then(|| "x".to_string());
+        let config = Config::from_yaml(include_str!("../config.yaml.example"), &env).unwrap();
+        assert_eq!(config.instances.len(), 3);
+    }
+}

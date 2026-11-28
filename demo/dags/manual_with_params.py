@@ -1,0 +1,20 @@
+from airflow import DAG
+from airflow.models.param import Param
+from airflow.operators.python import PythonOperator
+from lib.common import START, work
+
+with DAG(
+    "manual_with_params",
+    schedule=None,
+    start_date=START,
+    catchup=False,
+    tags=["ops"],
+    params={
+        "customer": Param("acme", type="string", pattern="^[a-z]+$", description="Lowercase customer code"),
+        "batch_size": Param(100, type="integer", minimum=1, maximum=1000),
+        "ratio": Param(0.5, type="number"),
+        "dry_run": Param(True, type="boolean"),
+        "mode": Param("fast", type="string", enum=["fast", "full", "audit"]),
+    },
+) as dag:
+    PythonOperator(task_id="run", python_callable=lambda: work(2))

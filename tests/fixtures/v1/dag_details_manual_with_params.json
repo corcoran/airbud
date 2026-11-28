@@ -1,0 +1,97 @@
+{
+  "catchup": false,
+  "concurrency": 16,
+  "dag_display_name": "manual_with_params",
+  "dag_id": "manual_with_params",
+  "dag_run_timeout": null,
+  "dataset_expression": null,
+  "default_view": "grid",
+  "description": null,
+  "doc_md": null,
+  "end_date": null,
+  "file_token": "Ii9vcHQvYWlyZmxvdy9kYWdzL21hbnVhbF93aXRoX3BhcmFtcy5weSI.bN_EvWz0o3otAn7nqg3brGHVQEA",
+  "fileloc": "/opt/airflow/dags/manual_with_params.py",
+  "has_import_errors": false,
+  "has_task_concurrency_limits": false,
+  "is_active": true,
+  "is_paused": false,
+  "is_paused_upon_creation": null,
+  "is_subdag": false,
+  "last_expired": null,
+  "last_parsed": "2026-11-29T00:25:05.400560+00:00",
+  "last_parsed_time": "2026-11-29T00:24:39.207384+00:00",
+  "last_pickled": null,
+  "max_active_runs": 16,
+  "max_active_tasks": 16,
+  "max_consecutive_failed_dag_runs": 0,
+  "next_dagrun": null,
+  "next_dagrun_create_after": null,
+  "next_dagrun_data_interval_end": null,
+  "next_dagrun_data_interval_start": null,
+  "orientation": "LR",
+  "owners": [],
+  "params": {
+    "batch_size": {
+      "__class": "airflow.models.param.Param",
+      "description": null,
+      "schema": {
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "value": 100
+    },
+    "customer": {
+      "__class": "airflow.models.param.Param",
+      "description": "Lowercase customer code",
+      "schema": {
+        "pattern": "^[a-z]+$",
+        "type": "string"
+      },
+      "value": "acme"
+    },
+    "dry_run": {
+      "__class": "airflow.models.param.Param",
+      "description": null,
+      "schema": {
+        "type": "boolean"
+      },
+      "value": true
+    },
+    "mode": {
+      "__class": "airflow.models.param.Param",
+      "description": null,
+      "schema": {
+        "enum": [
+          "fast",
+          "full",
+          "audit"
+        ],
+        "type": "string"
+      },
+      "value": "fast"
+    },
+    "ratio": {
+      "__class": "airflow.models.param.Param",
+      "description": null,
+      "schema": {
+        "type": "number"
+      },
+      "value": 0.5
+    }
+  },
+  "pickle_id": null,
+  "render_template_as_native_obj": false,
+  "root_dag_id": null,
+  "schedule_interval": null,
+  "scheduler_lock": null,
+  "start_date": "2026-10-30T00:00:00+00:00",
+  "tags": [
+    {
+      "name": "ops"
+    }
+  ],
+  "template_searchpath": null,
+  "timetable_description": "Never, external triggers only",
+  "timezone": "UTC"
+}

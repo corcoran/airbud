@@ -1,0 +1,54 @@
+{
+  "catchup": false,
+  "concurrency": 16,
+  "dag_display_name": "reports_ingest",
+  "dag_id": "reports_ingest",
+  "dag_run_timeout": null,
+  "dataset_expression": null,
+  "default_view": "grid",
+  "description": null,
+  "doc_md": null,
+  "end_date": null,
+  "file_token": "Ii9vcHQvYWlyZmxvdy9kYWdzL3JlcG9ydHNfaW5nZXN0LnB5Ig.3pX5Ufq0r2HstDjEeisIfFjUmrw",
+  "fileloc": "/opt/airflow/dags/reports_ingest.py",
+  "has_import_errors": false,
+  "has_task_concurrency_limits": false,
+  "is_active": true,
+  "is_paused": false,
+  "is_paused_upon_creation": null,
+  "is_subdag": false,
+  "last_expired": null,
+  "last_parsed": "2026-11-29T00:25:05.542585+00:00",
+  "last_parsed_time": "2026-11-29T00:24:39.085654+00:00",
+  "last_pickled": null,
+  "max_active_runs": 16,
+  "max_active_tasks": 16,
+  "max_consecutive_failed_dag_runs": 0,
+  "next_dagrun": "2026-11-28T06:00:00+00:00",
+  "next_dagrun_create_after": "2026-11-29T06:00:00+00:00",
+  "next_dagrun_data_interval_end": "2026-11-29T06:00:00+00:00",
+  "next_dagrun_data_interval_start": "2026-11-28T06:00:00+00:00",
+  "orientation": "LR",
+  "owners": [],
+  "params": {},
+  "pickle_id": null,
+  "render_template_as_native_obj": false,
+  "root_dag_id": null,
+  "schedule_interval": {
+    "__type": "CronExpression",
+    "value": "0 6 * * *"
+  },
+  "scheduler_lock": null,
+  "start_date": "2026-10-30T00:00:00+00:00",
+  "tags": [
+    {
+      "name": "reports"
+    },
+    {
+      "name": "DEMO-101"
+    }
+  ],
+  "template_searchpath": null,
+  "timetable_description": "At 06:00",
+  "timezone": "UTC"
+}

@@ -1,0 +1,77 @@
+# airflow-tui configuration. Copy to:
+#   Linux:   ~/.config/airflow-tui/config.yaml
+#   macOS:   ~/Library/Application Support/airflow-tui/config.yaml
+# Only `instances` is required. Every other setting shows its default.
+
+# Your Airflow instances. The order here is the order of the instance bar.
+instances:
+  # An Amazon MWAA environment. airflow-tui uses your normal AWS login.
+  # It never asks for or stores AWS credentials.
+  - name: production
+    kind: mwaa
+    environment: production-electivire-airflow
+    region: us-east-1
+    # AWS profile to use. If it is not set, the standard AWS credential chain is used.
+    aws_profile: default
+    # Shows the instance tab in red (default: false)
+    production: true
+    # Optional. Lets airflow-tui find your local copy of the DAG files.
+    source:
+      # Local folder that matches Airflow's dags folder
+      dags: ~/Peak/airflow-electivire/dags
+      # Airflow's dags folder on the server (default for MWAA: /usr/local/airflow/dags)
+      # remote_dags: /usr/local/airflow/dags
+      # Extra prefix mappings. The longest match wins.
+      paths:
+        "s3://example-data-lake/pyspark": ~/Peak/spark-electivire/pyspark
+
+  - name: staging
+    kind: mwaa
+    environment: staging-electivire-airflow
+    region: us-east-1
+    source:
+      dags: ~/Peak/airflow-electivire/dags
+
+  # Plain Airflow 2.x with basic auth
+  - name: demo
+    kind: airflow
+    url: http://localhost:18080
+    username: admin
+    # Read the password from an environment variable, or write it with `password:`
+    password_env: AIRFLOW_TUI_DEMO_PASSWORD
+    # Planned for a later version: true hides every action that changes something (default: false)
+    read_only: false
+
+# Instance to open first (default: the first instance)
+default_instance: production
+
+# Time zone for times on screen: "UTC", "local", or an IANA name such as "Europe/London".
+# Press `z` to switch between UTC and local.
+timezone: UTC
+
+# Editor that opens files inside airflow-tui's window. Default: $VISUAL, then $EDITOR.
+# editor: "nvim"
+
+# Command that opens a page in your browser with `W`.
+# Linux: "xdg-open", macOS: "open"
+# open_command: "open"
+
+# Copying. If it is not set, airflow-tui copies through your terminal (OSC 52).
+# To use a clipboard tool instead, set a command that reads text on stdin.
+# Wayland: "wl-copy", X11: "xclip -selection clipboard", macOS: "pbcopy"
+# clipboard_command: "pbcopy"
+
+# Vim keys (h j k l and friends) (default: false)
+vim_mode: false
+
+# How often the screen you are looking at refreshes, in seconds (default: 15)
+refresh_seconds: 15
+
+# A run counts as late when it starts this many minutes after it was due (default: 10)
+late_after_minutes: 10
+
+# Tags to hide from the tag row (default: none)
+# hide_tags: [production, staging]
+
+# Hide every tag that matches this pattern, such as Jira ids (default: none)
+# hide_tags_matching: '^DENG-\d+$'

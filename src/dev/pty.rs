@@ -1,0 +1,208 @@
+//! Drives a real binary in a pseudo-terminal and exposes what a user would see.
+
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+
+const ESC_GAP: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(50);
+
+pub struct Tui {
+    child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    parser: Arc<Mutex<vt100::Parser>>,
+    reader: Option<JoinHandle<()>>,
+    // Dropping the master closes the pty and ends the reader thread.
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl Tui {
+    pub fn spawn(
+        bin: &Path,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+        env: &[(&str, &str)],
+    ) -> Result<Tui> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("open pty")?;
+        let mut cmd = CommandBuilder::new(bin);
+        cmd.args(args);
+        cmd.cwd(std::env::current_dir().context("current dir")?);
+        cmd.env("TERM", "xterm-256color");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("spawn {}", bin.display()))?;
+        drop(pair.slave);
+
+        let mut reader = pair.master.try_clone_reader().context("clone reader")?;
+        let writer = pair.master.take_writer().context("take writer")?;
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            NonZeroU16::new(rows).context("rows must be non-zero")?,
+            NonZeroU16::new(cols).context("cols must be non-zero")?,
+            0,
+        )));
+        let sink = Arc::clone(&parser);
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => sink.lock().unwrap().process(&buf[..n]),
+                }
+            }
+        });
+        Ok(Tui {
+            child,
+            writer,
+            parser,
+            reader: Some(reader),
+            _master: pair.master,
+        })
+    }
+
+    /// Sends space-separated tokens. Named keys and `C-x` / `A-1` chords are
+    /// translated; any other token is typed literally.
+    pub fn send(&mut self, keys: &str) -> Result<()> {
+        for token in keys.split_whitespace() {
+            let bytes = key_bytes(token);
+            self.writer.write_all(&bytes)?;
+            if token == "Esc" {
+                // Bytes after a bare Esc that arrive in the same read parse as Alt+key.
+                self.writer.flush()?;
+                std::thread::sleep(ESC_GAP);
+            }
+        }
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    pub fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
+        self.wait_until(timeout, |screen| screen.contains(needle))
+            .map_err(|screen| anyhow!("timed out waiting for {needle:?}. Screen:\n{screen}"))
+    }
+
+    pub fn wait_gone(&mut self, needle: &str, timeout: Duration) -> Result<()> {
+        self.wait_until(timeout, |screen| !screen.contains(needle))
+            .map_err(|screen| anyhow!("timed out waiting for {needle:?} to go. Screen:\n{screen}"))
+    }
+
+    fn wait_until(
+        &self,
+        timeout: Duration,
+        done: impl Fn(&str) -> bool,
+    ) -> std::result::Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let screen = self.screen();
+            if done(&screen) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(screen);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Screen rows with trailing spaces removed, joined with newlines.
+    pub fn screen(&self) -> String {
+        let parser = self.parser.lock().unwrap();
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        screen
+            .rows(0, cols.get())
+            .map(|row| row.trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Foreground colour of the first cell of the first match of `needle`.
+    pub fn fg_at(&self, needle: &str) -> Option<vt100::Color> {
+        let parser = self.parser.lock().unwrap();
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        for (row, text) in screen.rows(0, cols.get()).enumerate() {
+            if let Some(byte_idx) = text.find(needle) {
+                let col = text[..byte_idx].chars().count() as u16;
+                return screen.cell(row as u16, col).map(|cell| cell.fgcolor());
+            }
+        }
+        None
+    }
+
+    pub fn wait_exit(&mut self, timeout: Duration) -> Result<i32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status.exit_code() as i32);
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "process still running after {timeout:?}. Screen:\n{}",
+                    self.screen()
+                );
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Joining here would block: the reader only ends after `_master` drops.
+        self.reader.take();
+    }
+}
+
+fn key_bytes(token: &str) -> Vec<u8> {
+    match token {
+        "Enter" => b"\r".to_vec(),
+        "Esc" => b"\x1b".to_vec(),
+        "Tab" => b"\t".to_vec(),
+        "BackTab" => b"\x1b[Z".to_vec(),
+        "Up" => b"\x1b[A".to_vec(),
+        "Down" => b"\x1b[B".to_vec(),
+        "Right" => b"\x1b[C".to_vec(),
+        "Left" => b"\x1b[D".to_vec(),
+        "PgUp" => b"\x1b[5~".to_vec(),
+        "PgDn" => b"\x1b[6~".to_vec(),
+        "Home" => b"\x1b[H".to_vec(),
+        "End" => b"\x1b[F".to_vec(),
+        "Space" => b" ".to_vec(),
+        "Backspace" => b"\x7f".to_vec(),
+        _ => {
+            let bytes = token.as_bytes();
+            if let Some(letter) = token.strip_prefix("C-")
+                && letter.len() == 1
+                && letter.as_bytes()[0].is_ascii_alphabetic()
+            {
+                return vec![letter.as_bytes()[0].to_ascii_lowercase() & 0x1f];
+            }
+            if let Some(digit) = token.strip_prefix("A-")
+                && digit.len() == 1
+            {
+                return [b"\x1b", digit.as_bytes()].concat();
+            }
+            bytes.to_vec()
+        }
+    }
+}
