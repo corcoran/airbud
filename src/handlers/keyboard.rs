@@ -6,7 +6,7 @@ use crate::handlers::switch::switch_instance;
 use crate::handlers::{code, details, log, today, varconn, web, week};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
-use crate::model::{Dialog, GridCursor, Model, Screen, Toast};
+use crate::model::{Dialog, GridCursor, Model, Screen, Tab, Toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOutcome {
@@ -34,8 +34,19 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         return KeyOutcome::Continue;
     }
     if *model.nav.current() == Screen::Help {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | '?')) {
-            model.nav.pop();
+        let vim = model.ui.vim_mode;
+        let scroll = &model.ui.help_scroll;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q' | '?') => {
+                model.nav.pop();
+            }
+            KeyCode::Up => scroll.set(scroll.get().saturating_sub(1)),
+            KeyCode::Down => scroll.set(scroll.get() + 1),
+            KeyCode::Char('k') if vim => scroll.set(scroll.get().saturating_sub(1)),
+            KeyCode::Char('j') if vim => scroll.set(scroll.get() + 1),
+            KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(PAGE as usize)),
+            KeyCode::PageDown => scroll.set(scroll.get() + PAGE as usize),
+            _ => {}
         }
         return KeyOutcome::Continue;
     }
@@ -52,6 +63,12 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         switch_instance(model, c as usize - '1' as usize);
         return KeyOutcome::Continue;
     }
+    if key.code == KeyCode::Char('I') {
+        model.ui.dialog = Some(Dialog::Instances {
+            selected: model.selected,
+        });
+        return KeyOutcome::Continue;
+    }
     if key.code == KeyCode::Char('W') {
         web::open(model);
         return KeyOutcome::Continue;
@@ -61,6 +78,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if !covered && screen_key(model, key.code) {
         return KeyOutcome::Continue;
     }
+    let top = !covered && model.nav.at_top_level();
     let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
     let vim = model.ui.vim_mode;
@@ -71,6 +89,13 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Esc | KeyCode::Char('q') if in_details => {
             model.nav.pop();
         }
+        KeyCode::Char(c @ '1'..='4') if top => {
+            model.open_tab(Tab::ALL[c as usize - '1' as usize]);
+        }
+        KeyCode::Esc if top && model.nav.tab() != Tab::Dags => model.open_tab(Tab::Dags),
+        KeyCode::Esc if list_active && model.tags.filter.is_some() => {
+            set_tag_filter(model, None);
+        }
         KeyCode::Esc | KeyCode::Char('q') => return KeyOutcome::Quit,
         KeyCode::Enter
         | KeyCode::PageUp
@@ -80,10 +105,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         {
             details::key(model, key.code)
         }
-        KeyCode::Char('s') if list_active || in_details => model.open_today(),
         KeyCode::Char('c') if in_details => code::open(model),
-        KeyCode::Char('v') if list_active => varconn::open_variables(model),
-        KeyCode::Char('c') if list_active => varconn::open_connections(model),
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('l') if in_details && !vim => log::open(model),
         KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
@@ -95,7 +117,8 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Home | KeyCode::Char('g') if list_active => move_cursor(model, Move::Top),
         KeyCode::End | KeyCode::Char('G') if list_active => move_cursor(model, Move::Bottom),
         KeyCode::Enter if list_active => open_selected(model),
-        KeyCode::Char(c @ '0'..='9') if list_active => pick_tag_by_number(model, c),
+        KeyCode::Tab if list_active && top => cycle_tag(model, 1),
+        KeyCode::BackTab if list_active && top => cycle_tag(model, -1),
         KeyCode::Char('#') if list_active => open_tag_list(model),
         KeyCode::Char('T') if list_active => open_tag_editor(model),
         KeyCode::Char('P') if list_active => {
@@ -119,7 +142,10 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('i') if count > 0 => switch_instance(model, (model.selected + 1) % count),
         KeyCode::Char('r') => model.begin_check(model.selected),
         KeyCode::Char('S') => model.ui.startup_forced = !model.ui.startup_forced,
-        KeyCode::Char('?') => model.nav.push(Screen::Help),
+        KeyCode::Char('?') => {
+            model.ui.help_scroll.set(0);
+            model.nav.push(Screen::Help);
+        }
         KeyCode::Char('z') => toggle_time_zone(model),
         _ => {}
     }
@@ -273,6 +299,7 @@ fn import_error_dialog(model: &Model, file: &str) -> Option<Dialog> {
 fn handle_dialog_key(model: &mut Model, code: KeyCode) {
     match &model.ui.dialog {
         Some(Dialog::Text { .. }) => scroll_text_dialog(model, code),
+        Some(Dialog::Instances { .. }) => instances_key(model, code),
         Some(Dialog::TagList { .. }) => tag_list_key(model, code),
         Some(Dialog::TagEdit { .. }) => tag_edit_key(model, code),
         None => {}
@@ -294,19 +321,29 @@ fn scroll_text_dialog(model: &mut Model, code: KeyCode) {
     }
 }
 
-/// `0` clears the tag filter. `1`-`9` pick the Nth tag in the row.
-fn pick_tag_by_number(model: &mut Model, digit: char) {
-    let Some(n) = digit.to_digit(10) else {
+fn instances_key(model: &mut Model, code: KeyCode) {
+    let Some(Dialog::Instances { selected }) = &mut model.ui.dialog else {
         return;
     };
-    let tag = match n {
-        0 => None,
-        n => match model.tag_row().into_iter().nth(n as usize - 1) {
-            Some((label, _)) => Some(label),
-            None => return,
-        },
-    };
-    set_tag_filter(model, tag);
+    let last = model.instances.len().saturating_sub(1);
+    match code {
+        KeyCode::Esc | KeyCode::Char('q' | 'I') => model.ui.dialog = None,
+        KeyCode::Up => *selected = selected.saturating_sub(1),
+        KeyCode::Down => *selected = (*selected + 1).min(last),
+        KeyCode::Home => *selected = 0,
+        KeyCode::End => *selected = last,
+        KeyCode::Enter => {
+            let index = *selected;
+            model.ui.dialog = None;
+            switch_instance(model, index);
+        }
+        _ => {}
+    }
+}
+
+fn cycle_tag(model: &mut Model, step: i32) {
+    let next = crate::logic::tags::cycle(&model.tag_row(), model.tags.filter.as_deref(), step);
+    set_tag_filter(model, next);
 }
 
 fn set_tag_filter(model: &mut Model, tag: Option<String>) {
@@ -452,6 +489,9 @@ fn toggle_time_zone(model: &mut Model) {
         "Showing UTC."
     };
     model.ui.toasts.push(Toast::info(message));
+    if model.nav.schedule_placed() {
+        model.place_schedule();
+    }
     today::zone_changed(model);
     week::zone_changed(model);
 }
@@ -509,6 +549,33 @@ mod tests {
 
     fn press(model: &mut Model, code: KeyCode) -> KeyOutcome {
         handle_key(model, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn capital_i_opens_the_instance_list() {
+        let mut m = model(false);
+        press(&mut m, KeyCode::Char('i'));
+        press(&mut m, KeyCode::Char('I'));
+        assert_eq!(m.ui.dialog, Some(Dialog::Instances { selected: 1 }));
+        assert_eq!(m.selected, 1);
+        press(&mut m, KeyCode::Esc);
+        assert!(m.ui.dialog.is_none());
+        press(&mut m, KeyCode::Char('?'));
+        press(&mut m, KeyCode::Char('I'));
+        assert!(m.ui.dialog.is_none());
+    }
+
+    #[test]
+    fn enter_in_instance_list_switches() {
+        let mut m = model(false);
+        press(&mut m, KeyCode::Char('I'));
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.dialog, Some(Dialog::Instances { selected: 2 }));
+        press(&mut m, KeyCode::Enter);
+        assert!(m.ui.dialog.is_none());
+        assert_eq!(m.selected, 2);
     }
 
     #[test]
@@ -753,12 +820,9 @@ mod tests {
 
     #[test]
     fn z_and_capital_s_work_on_variables_and_connections() {
-        for screen in [
-            Screen::Variables { selected: 0 },
-            Screen::Connections { selected: 0 },
-        ] {
+        for screen in [Tab::Variables, Tab::Connections] {
             let mut m = loaded(false);
-            m.nav.push(screen.clone());
+            m.open_tab(screen);
             press(&mut m, KeyCode::Char('z'));
             let toast = m.ui.toasts.last().map(|t| t.message.as_str());
             assert_eq!(toast, Some("Showing local time."), "z on {screen:?}");
@@ -777,7 +841,7 @@ mod tests {
         assert_eq!(*m.nav.current(), log_screen(), "Esc closed only the panel");
 
         let mut m = loaded(false);
-        m.nav.push(Screen::Variables { selected: 0 });
+        m.open_tab(Tab::Variables);
         m.ui.startup_forced = true;
         press(&mut m, KeyCode::Char('r'));
         assert!(matches!(m.instances[0].status, InstanceStatus::Checking(_)));
@@ -791,16 +855,6 @@ mod tests {
         press(&mut m, KeyCode::Enter);
         m.ui.startup_forced = true;
         assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Quit);
-    }
-
-    #[test]
-    fn s_opens_the_schedule_only_from_the_list_and_the_details() {
-        for screen in [log_screen(), code_screen()] {
-            let mut m = loaded(false);
-            m.nav.push(screen.clone());
-            press(&mut m, KeyCode::Char('s'));
-            assert_eq!(*m.nav.current(), screen);
-        }
     }
 
     #[test]
@@ -1395,34 +1449,61 @@ mod tests {
     }
 
     #[test]
-    fn number_key_filters_to_nth_tag() {
+    fn tab_steps_through_tags_and_wraps_to_all() {
         let mut m = tagged();
         assert_eq!(shown(&m), ["a1", "a2", "a3", "p"]);
         assert_eq!(row_names(&m), ["reports", "prices"]);
-        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.tags.filter.as_deref(), Some("reports"));
+        assert_eq!(shown(&m), ["a1", "a2"]);
+        assert_eq!(m.selected_dag_id().as_deref(), Some("a1"));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(m.tags.filter.as_deref(), Some("prices"));
         assert_eq!(shown(&m), ["a3"]);
         assert_eq!(m.selected_dag_id().as_deref(), Some("a3"));
-        press(&mut m, KeyCode::Char('1'));
-        assert_eq!(m.tags.filter.as_deref(), Some("reports"));
-        assert_eq!(shown(&m), ["a1", "a2"]);
-        press(&mut m, KeyCode::Char('0'));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(m.tags.filter, None);
         assert_eq!(shown(&m).len(), 4);
     }
 
     #[test]
+    fn shift_tab_steps_back() {
+        let mut m = tagged();
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.tags.filter.as_deref(), Some("prices"));
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.tags.filter.as_deref(), Some("reports"));
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.tags.filter, None);
+    }
+
+    #[test]
+    fn number_keys_no_longer_pick_tags() {
+        let mut m = tagged();
+        for c in ['0', '5', '9'] {
+            press(&mut m, KeyCode::Char(c));
+            assert_eq!(m.tags.filter, None, "{c}");
+        }
+        assert!(m.tags.recent.is_empty());
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('0'));
+        assert_eq!(m.tags.filter.as_deref(), Some("reports"));
+    }
+
+    #[test]
     fn the_row_keeps_its_order_while_a_filter_is_on() {
         let mut m = tagged();
-        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(row_names(&m), ["reports", "prices"]);
-        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(m.tags.filter.as_deref(), Some("prices"));
-        press(&mut m, KeyCode::Char('1'));
-        press(&mut m, KeyCode::Char('2'));
+        assert_eq!(row_names(&m), ["reports", "prices"]);
+        press(&mut m, KeyCode::BackTab);
+        press(&mut m, KeyCode::Tab);
         assert_eq!(m.tags.filter.as_deref(), Some("prices"));
         // Clearing the filter lets the tag used last come first.
-        press(&mut m, KeyCode::Char('0'));
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.tags.filter, None);
         assert_eq!(row_names(&m), ["prices", "reports"]);
     }
 
@@ -1432,11 +1513,11 @@ mod tests {
         m.instances[0].dags[3].tags = vec![crate::airflow::types::Tag {
             name: "prices".into(),
         }];
-        press(&mut m, KeyCode::Char('1'));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(shown(&m), ["a3", "p"]);
         press(&mut m, KeyCode::Char('P'));
         assert_eq!(shown(&m), ["a3"]);
-        press(&mut m, KeyCode::Char('0'));
+        press(&mut m, KeyCode::Esc);
         assert_eq!(shown(&m), ["a1", "a2", "a3"]);
     }
 
@@ -1446,7 +1527,7 @@ mod tests {
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         assert_eq!(m.selected_dag_id().as_deref(), Some("a3"));
-        press(&mut m, KeyCode::Char('1'));
+        press(&mut m, KeyCode::Tab);
         assert_eq!(shown(&m), ["a1", "a2"]);
         assert_eq!(m.selected_dag_id().as_deref(), Some("a2"));
         assert!(m.nav.list().0 < 2);
@@ -1489,14 +1570,6 @@ mod tests {
     }
 
     #[test]
-    fn a_number_past_the_end_of_the_row_does_nothing() {
-        let mut m = tagged();
-        press(&mut m, KeyCode::Char('9'));
-        assert_eq!(m.tags.filter, None);
-        assert!(m.tags.recent.is_empty());
-    }
-
-    #[test]
     fn number_keys_do_nothing_off_the_dag_list() {
         let mut m = tagged();
         m.instances[0].last_refreshed = None;
@@ -1507,7 +1580,7 @@ mod tests {
     #[test]
     fn switching_instance_clears_the_tag_filter() {
         let mut m = tagged();
-        press(&mut m, KeyCode::Char('1'));
+        press(&mut m, KeyCode::Tab);
         press(&mut m, KeyCode::Char('i'));
         assert_eq!(m.tags.filter, None);
     }
@@ -1598,5 +1671,253 @@ mod tests {
         assert_eq!(toast.kind, crate::model::ToastKind::Error);
         assert!(toast.message.contains("Couldn't save local tags"));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    use crate::services::instance::RequestKey;
+
+    fn sent_keys(m: &Model) -> Vec<RequestKey> {
+        sent(m).iter().map(Request::key).collect()
+    }
+
+    fn key(m: &mut Model, c: char) -> KeyOutcome {
+        press(m, KeyCode::Char(c))
+    }
+
+    fn variables_arrive(m: &mut Model, n: usize) {
+        let variables = (0..n)
+            .map(|i| crate::airflow::types::Variable {
+                key: format!("v{i}"),
+                value: Some("x".into()),
+                description: None,
+            })
+            .collect();
+        feed(m, ResponseBody::Variables(variables));
+    }
+
+    #[test]
+    fn dag_view_ignores_tab_and_tag_keys() {
+        let mut m = crate::ui::testing::details_model();
+        let before = m.nav.current().clone();
+        let tab = m.nav.tab();
+        for code in [
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Char('#'),
+            KeyCode::Char('T'),
+            KeyCode::Char('P'),
+            KeyCode::Char('0'),
+            KeyCode::Char('1'),
+            KeyCode::Char('2'),
+            KeyCode::Char('3'),
+            KeyCode::Char('4'),
+            KeyCode::Char('5'),
+        ] {
+            assert_eq!(press(&mut m, code), KeyOutcome::Continue, "{code:?}");
+            assert_eq!(*m.nav.current(), before, "{code:?}");
+            assert_eq!(m.nav.tab(), tab, "{code:?}");
+            assert!(m.ui.dialog.is_none() && m.tags.filter.is_none(), "{code:?}");
+        }
+        assert!(!m.nav.at_top_level());
+    }
+
+    #[test]
+    fn help_scrolls_with_the_arrows_and_starts_at_the_top_each_time() {
+        let mut m = model(false);
+        key(&mut m, '?');
+        assert_eq!(*m.nav.current(), Screen::Help);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.help_scroll.get(), 2);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(m.ui.help_scroll.get(), 1);
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(m.ui.help_scroll.get(), 11);
+        press(&mut m, KeyCode::Esc);
+        assert_ne!(*m.nav.current(), Screen::Help);
+        key(&mut m, '?');
+        assert_eq!(m.ui.help_scroll.get(), 0);
+    }
+
+    #[test]
+    fn number_keys_switch_tabs_at_top_level() {
+        let mut m = loaded(false);
+        m.ui.width = 120;
+        key(&mut m, '2');
+        assert_eq!(m.nav.tab(), Tab::Schedule);
+        assert_eq!(
+            *m.nav.base(),
+            Screen::Today {
+                start: crate::logic::today::midnight(m.now, m.tz),
+                cell_minutes: crate::logic::today::default_cell_minutes(120),
+                scroll_row: 0,
+            }
+        );
+        assert!(
+            sent(&m)
+                .iter()
+                .any(|r| matches!(r, Request::LoadToday { .. })),
+            "entering Schedule loads Today"
+        );
+        m.outbox.clear();
+        key(&mut m, '3');
+        assert_eq!(m.nav.tab(), Tab::Variables);
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+        assert_eq!(sent_keys(&m), [RequestKey::Variables]);
+        m.outbox.clear();
+        key(&mut m, '4');
+        assert_eq!(*m.nav.base(), Screen::Connections { selected: 0 });
+        assert_eq!(sent_keys(&m), [RequestKey::Connections]);
+        m.outbox.clear();
+        key(&mut m, '1');
+        assert_eq!(m.nav.tab(), Tab::Dags);
+        assert!(matches!(m.nav.current(), Screen::DagList { .. }));
+        assert!(sent(&m).is_empty());
+    }
+
+    #[test]
+    fn number_keys_do_nothing_when_drilled_in() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Enter);
+        m.nav.push(log_screen());
+        for c in ['1', '2', '3', '4'] {
+            key(&mut m, c);
+            assert_eq!(m.nav.tab(), Tab::Dags, "{c} on the log");
+            assert_eq!(*m.nav.current(), log_screen());
+        }
+        m.nav.pop();
+        for c in ['2', '3', '4'] {
+            key(&mut m, c);
+            assert_eq!(m.nav.tab(), Tab::Dags, "{c} on the DAG view");
+        }
+
+        let mut m = loaded(false);
+        key(&mut m, '3');
+        variables_arrive(&mut m, 2);
+        press(&mut m, KeyCode::Enter);
+        assert!(m.varconn.detail.is_some());
+        key(&mut m, '1');
+        assert_eq!(m.nav.tab(), Tab::Variables);
+        assert!(m.varconn.detail.is_some(), "the detail stays open");
+    }
+
+    #[test]
+    fn tabs_keep_their_place() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(cursor(&m), (2, Some("a3".to_string())));
+        key(&mut m, '2');
+        press(&mut m, KeyCode::Right);
+        let moved = m.nav.base().clone();
+        key(&mut m, '1');
+        assert_eq!(cursor(&m), (2, Some("a3".to_string())));
+        key(&mut m, '2');
+        assert_eq!(*m.nav.base(), moved, "the Today window stays where it was");
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        press(&mut m, KeyCode::Left);
+        let week = m.nav.base().clone();
+        key(&mut m, '1');
+        key(&mut m, '2');
+        assert_eq!(*m.nav.base(), week, "Schedule comes back on Week");
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(*m.nav.base(), moved);
+
+        key(&mut m, '3');
+        variables_arrive(&mut m, 3);
+        press(&mut m, KeyCode::Down);
+        key(&mut m, '1');
+        key(&mut m, '3');
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 1 });
+    }
+
+    #[test]
+    fn esc_on_other_tabs_goes_to_dags() {
+        for c in ['2', '3', '4'] {
+            let mut m = loaded(false);
+            key(&mut m, c);
+            assert_eq!(press(&mut m, KeyCode::Esc), KeyOutcome::Continue, "{c}");
+            assert_eq!(m.nav.tab(), Tab::Dags, "{c}");
+            let mut m = loaded(false);
+            key(&mut m, c);
+            assert_eq!(key(&mut m, 'q'), KeyOutcome::Quit, "q quits from tab {c}");
+        }
+        let mut m = loaded(false);
+        key(&mut m, '2');
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.nav.tab(), Tab::Dags, "Esc on Week");
+    }
+
+    #[test]
+    fn esc_on_dags_clears_tag_filter_then_quits() {
+        let mut m = tagged();
+        set_tag_filter(&mut m, Some("prices".into()));
+        assert_eq!(shown(&m), ["a3"]);
+        assert_eq!(press(&mut m, KeyCode::Esc), KeyOutcome::Continue);
+        assert_eq!(m.tags.filter, None);
+        assert_eq!(shown(&m).len(), 4);
+        assert_eq!(press(&mut m, KeyCode::Esc), KeyOutcome::Quit);
+    }
+
+    #[test]
+    fn s_v_c_do_nothing_on_the_dag_list() {
+        let mut m = loaded(false);
+        for c in ['s', 'v', 'c'] {
+            key(&mut m, c);
+            assert_eq!(m.nav.tab(), Tab::Dags, "{c}");
+            assert_eq!(*m.nav.current(), list_screen(0, false), "{c}");
+            assert!(m.outbox.is_empty(), "{c}");
+        }
+        press(&mut m, KeyCode::Enter);
+        key(&mut m, 'c');
+        assert!(
+            matches!(m.nav.current(), Screen::Code { .. }),
+            "c is code in the DAG view"
+        );
+    }
+
+    #[test]
+    fn z_moves_both_schedule_views_to_the_new_zone_wherever_they_are() {
+        use chrono::TimeZone;
+        let fresh = || {
+            let mut m = model_in("UTC", Tz::Asia__Tokyo);
+            m.now = chrono::Utc
+                .with_ymd_and_hms(2026, 11, 28, 20, 0, 0)
+                .unwrap();
+            m.instances[0].last_refreshed = Some(m.now);
+            m
+        };
+        let tokyo_midnight = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 28, 15, 0, 0)
+            .unwrap();
+        let tokyo_day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+
+        let mut m = fresh();
+        key(&mut m, '2');
+        key(&mut m, '1');
+        key(&mut m, 'z');
+        key(&mut m, '2');
+        assert!(
+            matches!(m.nav.base(), Screen::Today { start, .. } if *start == tokyo_midnight),
+            "{:?}",
+            m.nav.base()
+        );
+        press(&mut m, KeyCode::Tab);
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, .. } if *end_day == tokyo_day),
+            "{:?}",
+            m.nav.base()
+        );
+
+        let mut m = fresh();
+        key(&mut m, '2');
+        key(&mut m, 'z');
+        press(&mut m, KeyCode::Tab);
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, .. } if *end_day == tokyo_day),
+            "the parked Week moved too: {:?}",
+            m.nav.base()
+        );
     }
 }

@@ -98,81 +98,312 @@ pub enum RunCheck {
     Failed,
 }
 
+/// The four main tabs, in the order of their number keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Dags,
+    Schedule,
+    Variables,
+    Connections,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Dags => "DAGs",
+            Tab::Schedule => "Schedule",
+            Tab::Variables => "Variables",
+            Tab::Connections => "Connections",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// One stack of screens per tab. Each stack's first screen is fixed: the DAG
+/// list, Today or Week, the variables, and the connections. Screens are
+/// pushed only on the active tab, and tabs change only at the top level, so
+/// the other stacks hold just their root.
 #[derive(Debug, Clone)]
 pub struct Nav {
-    pub stack: Vec<Screen>,
+    tab: Tab,
+    stacks: [Vec<Screen>; 4],
+    /// The schedule view that is not the Schedule root: Week while Today shows, and the other way round.
+    parked: Screen,
+    /// False until `place_schedule`. Until then both schedule views hold placeholder windows.
+    schedule_placed: bool,
 }
 
 impl Nav {
     pub fn new() -> Nav {
         Nav {
-            stack: vec![Screen::DagList {
-                selected: 0,
-                hide_paused: false,
-            }],
+            tab: Tab::Dags,
+            stacks: [
+                vec![Screen::DagList {
+                    selected: 0,
+                    hide_paused: false,
+                }],
+                vec![Screen::Today {
+                    start: DateTime::UNIX_EPOCH,
+                    cell_minutes: 60,
+                    scroll_row: 0,
+                }],
+                vec![Screen::Variables { selected: 0 }],
+                vec![Screen::Connections { selected: 0 }],
+            ],
+            parked: Screen::Week {
+                end_day: NaiveDate::default(),
+                col: crate::logic::week::DAYS - 1,
+                scroll_row: 0,
+            },
+            schedule_placed: false,
         }
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+    }
+
+    pub fn stack(&self, tab: Tab) -> &[Screen] {
+        &self.stacks[tab.index()]
+    }
+
+    pub fn active_stack(&self) -> &[Screen] {
+        self.stack(self.tab)
+    }
+
+    /// Replaces the active tab's stack. Its root must stay first.
+    pub fn replace_stack(&mut self, stack: Vec<Screen>) {
+        debug_assert_eq!(stack.first(), self.active_stack().first());
+        if !stack.is_empty() {
+            self.stacks[self.tab.index()] = stack;
+        }
+    }
+
+    /// The active tab shows its own screen, perhaps under help.
+    pub fn at_top_level(&self) -> bool {
+        self.active_stack()
+            .iter()
+            .filter(|s| **s != Screen::Help)
+            .count()
+            == 1
+    }
+
+    /// Swaps the Schedule root between Today and Week. Each keeps its window and cursor.
+    pub fn toggle_schedule_view(&mut self) {
+        std::mem::swap(&mut self.stacks[Tab::Schedule.index()][0], &mut self.parked);
+    }
+
+    pub fn schedule_placed(&self) -> bool {
+        self.schedule_placed
+    }
+
+    /// Calls `place` on both schedule views, the one on show and the parked one.
+    pub fn place_schedule(&mut self, mut place: impl FnMut(&mut Screen)) {
+        place(&mut self.stacks[Tab::Schedule.index()][0]);
+        place(&mut self.parked);
+        self.schedule_placed = true;
     }
 
     pub fn push(&mut self, screen: Screen) {
-        self.stack.push(screen);
+        self.stacks[self.tab.index()].push(screen);
     }
 
-    /// Returns the screen that was closed. The first screen stays.
+    /// Returns the screen that was closed. The root stays.
     pub fn pop(&mut self) -> Option<Screen> {
-        if self.stack.len() > 1 {
-            self.stack.pop()
-        } else {
-            None
-        }
+        let stack = &mut self.stacks[self.tab.index()];
+        if stack.len() > 1 { stack.pop() } else { None }
     }
 
     /// The screen under any help overlay.
     pub fn base(&self) -> &Screen {
-        self.stack
+        self.active_stack()
             .iter()
             .rev()
             .find(|s| **s != Screen::Help)
-            .expect("the stack always holds the root screen")
+            .expect("each stack holds its root screen")
     }
 
-    /// The root screen is always the DAG list.
+    pub fn base_mut(&mut self) -> &mut Screen {
+        self.stacks[self.tab.index()]
+            .iter_mut()
+            .rev()
+            .find(|s| **s != Screen::Help)
+            .expect("each stack holds its root screen")
+    }
+
+    pub fn current(&self) -> &Screen {
+        self.active_stack()
+            .last()
+            .expect("each stack holds its root screen")
+    }
+
+    /// The DAG list's cursor and paused filter, whichever tab is active.
     pub fn list(&self) -> (usize, bool) {
-        match self.stack.first() {
+        match self.stacks[Tab::Dags.index()].first() {
             Some(Screen::DagList {
                 selected,
                 hide_paused,
             }) => (*selected, *hide_paused),
-            _ => unreachable!("the root screen is the DAG list"),
+            _ => unreachable!("the DAGs root is the DAG list"),
         }
     }
 
     pub fn list_mut(&mut self) -> (&mut usize, &mut bool) {
-        match self.stack.first_mut() {
+        match self.stacks[Tab::Dags.index()].first_mut() {
             Some(Screen::DagList {
                 selected,
                 hide_paused,
             }) => (selected, hide_paused),
-            _ => unreachable!("the root screen is the DAG list"),
+            _ => unreachable!("the DAGs root is the DAG list"),
         }
-    }
-
-    pub fn base_mut(&mut self) -> &mut Screen {
-        self.stack
-            .iter_mut()
-            .rev()
-            .find(|s| **s != Screen::Help)
-            .expect("the stack always holds the root screen")
-    }
-
-    pub fn current(&self) -> &Screen {
-        self.stack
-            .last()
-            .expect("the stack always holds the root screen")
     }
 }
 
 impl Default for Nav {
     fn default() -> Self {
         Nav::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn details(dag: &str) -> Screen {
+        Screen::DagDetails {
+            dag_id: dag.into(),
+            cursor: GridCursor::None,
+            scroll: 0,
+        }
+    }
+
+    fn roots(nav: &Nav) -> Vec<Screen> {
+        Tab::ALL.map(|t| nav.stack(t)[0].clone()).to_vec()
+    }
+
+    #[test]
+    fn the_app_opens_on_dags_and_each_tab_has_its_fixed_root() {
+        let nav = Nav::new();
+        assert_eq!(nav.tab(), Tab::Dags);
+        assert_eq!(
+            Tab::ALL.map(Tab::label),
+            ["DAGs", "Schedule", "Variables", "Connections"]
+        );
+        let roots = roots(&nav);
+        assert!(matches!(roots[0], Screen::DagList { selected: 0, .. }));
+        assert!(matches!(roots[1], Screen::Today { .. }));
+        assert_eq!(roots[2], Screen::Variables { selected: 0 });
+        assert_eq!(roots[3], Screen::Connections { selected: 0 });
+        assert!(Tab::ALL.iter().all(|t| nav.stack(*t).len() == 1));
+    }
+
+    #[test]
+    fn push_pop_and_base_act_on_the_active_tab_only() {
+        let mut nav = Nav::new();
+        nav.push(details("a"));
+        nav.set_tab(Tab::Schedule);
+        assert!(matches!(nav.base(), Screen::Today { .. }));
+        nav.push(details("b"));
+        assert_eq!(*nav.current(), details("b"));
+        nav.set_tab(Tab::Dags);
+        assert_eq!(*nav.base(), details("a"));
+        assert_eq!(nav.pop(), Some(details("a")));
+        assert_eq!(nav.pop(), None, "the root stays");
+        assert_eq!(nav.stack(Tab::Schedule).len(), 2);
+        assert_eq!(nav.stack(Tab::Dags).len(), 1);
+    }
+
+    #[test]
+    fn at_top_level_ignores_help() {
+        let mut nav = Nav::new();
+        assert!(nav.at_top_level());
+        nav.push(Screen::Help);
+        assert!(nav.at_top_level());
+        nav.pop();
+        nav.push(details("a"));
+        assert!(!nav.at_top_level());
+        nav.set_tab(Tab::Variables);
+        assert!(nav.at_top_level());
+    }
+
+    #[test]
+    fn list_reads_the_dags_root_from_any_tab() {
+        let mut nav = Nav::new();
+        *nav.list_mut().0 = 3;
+        nav.set_tab(Tab::Connections);
+        assert_eq!(nav.list(), (3, false));
+        *nav.list_mut().1 = true;
+        nav.set_tab(Tab::Dags);
+        assert_eq!(
+            *nav.base(),
+            Screen::DagList {
+                selected: 3,
+                hide_paused: true
+            }
+        );
+    }
+
+    #[test]
+    fn toggle_schedule_view_keeps_each_views_state() {
+        let mut nav = Nav::new();
+        nav.set_tab(Tab::Schedule);
+        if let Screen::Today { scroll_row, .. } = nav.base_mut() {
+            *scroll_row = 4;
+        }
+        nav.toggle_schedule_view();
+        let Screen::Week { scroll_row, .. } = nav.base_mut() else {
+            panic!("{:?}", nav.base());
+        };
+        *scroll_row = 2;
+        nav.toggle_schedule_view();
+        assert!(matches!(nav.base(), Screen::Today { scroll_row: 4, .. }));
+        nav.toggle_schedule_view();
+        assert!(matches!(nav.base(), Screen::Week { scroll_row: 2, .. }));
+        assert_eq!(nav.stack(Tab::Schedule).len(), 1);
+    }
+
+    #[test]
+    fn placing_the_schedule_reaches_both_views() {
+        let mut nav = Nav::new();
+        assert!(!nav.schedule_placed());
+        nav.toggle_schedule_view();
+        let mut seen = Vec::new();
+        nav.place_schedule(|view| {
+            seen.push(std::mem::discriminant(view));
+            if let Screen::Today { scroll_row, .. } | Screen::Week { scroll_row, .. } = view {
+                *scroll_row = 9;
+            }
+        });
+        assert!(nav.schedule_placed());
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(
+            nav.stack(Tab::Schedule)[0],
+            Screen::Week { scroll_row: 9, .. }
+        ));
+        nav.toggle_schedule_view();
+        assert!(matches!(
+            nav.stack(Tab::Schedule)[0],
+            Screen::Today { scroll_row: 9, .. }
+        ));
+    }
+
+    #[test]
+    fn replacing_the_active_stack_leaves_the_others_alone() {
+        let mut nav = Nav::new();
+        nav.set_tab(Tab::Schedule);
+        nav.push(details("a"));
+        let root = nav.stack(Tab::Schedule)[0].clone();
+        nav.replace_stack(vec![root.clone()]);
+        assert_eq!(nav.active_stack(), [root]);
+        assert_eq!(nav.stack(Tab::Dags).len(), 1);
     }
 }

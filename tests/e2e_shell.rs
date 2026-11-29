@@ -8,6 +8,7 @@ use airflow_tui::dev::pty::Tui;
 
 const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/e2e.yaml");
+const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
 const WAIT: Duration = Duration::from_secs(5);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -41,6 +42,10 @@ impl std::ops::DerefMut for Session {
 }
 
 fn spawn(cols: u16, rows: u16) -> Session {
+    spawn_with(CONFIG, cols, rows)
+}
+
+fn spawn_with(config: &str, cols: u16, rows: u16) -> Session {
     let dir = std::env::temp_dir().join(format!(
         "airflow-tui-e2e-{}-{}",
         std::process::id(),
@@ -51,10 +56,10 @@ fn spawn(cols: u16, rows: u16) -> Session {
     let arg = cache.0.to_string_lossy().into_owned();
     let tui = Tui::spawn(
         Path::new(BIN),
-        &["--config", CONFIG, "--cache-dir", &arg],
+        &["--config", config, "--cache-dir", &arg],
         cols,
         rows,
-        &[],
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     Session { tui, cache }
@@ -96,13 +101,67 @@ fn production_instance_is_red() {
 }
 
 #[test]
+fn the_tab_line_shows_before_any_instance_answers() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("4 Connections", WAIT).unwrap();
+    let top = tui.screen().lines().nth(1).unwrap_or_default().to_string();
+    assert!(
+        top.starts_with("│ 1 DAGs   2 Schedule   3 Variables   4 Connections"),
+        "{top}"
+    );
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
+    assert_eq!(tui.inverse_at("2 Schedule"), Some(false));
+}
+
+#[test]
+fn the_screen_is_a_top_box_a_main_box_and_a_keys_box() {
+    let mut tui = spawn(80, 24);
+    tui.wait_for("4 Connections", WAIT).unwrap();
+    tui.wait_for("? help", WAIT).unwrap();
+    let screen = tui.screen();
+    let lines: Vec<&str> = screen.lines().collect();
+    assert_eq!(lines.len(), 24, "{screen}");
+    assert!(lines[0].starts_with("┌ airflow-tui "), "{screen}");
+    assert!(lines[2].starts_with('└'), "{screen}");
+    assert!(lines[3].starts_with("┌ "), "{screen}");
+    assert!(lines[20].starts_with('└'), "{screen}");
+    assert!(lines[21].starts_with("┌ Keys "), "{screen}");
+    assert!(lines[22].contains("? help"), "{screen}");
+    assert!(lines[23].starts_with('└'), "{screen}");
+}
+
+/// Needs the demo Airflow: run `demo/up.sh` first.
+#[test]
+#[ignore]
+fn tab_line_shows_four_tabs() {
+    let mut tui = spawn_with(DEMO, 120, 40);
+    let slow = Duration::from_secs(30);
+    tui.wait_for_runs(slow).unwrap();
+    let top = tui.screen().lines().nth(1).unwrap_or_default().to_string();
+    for tab in ["1 DAGs", "2 Schedule", "3 Variables", "4 Connections"] {
+        assert!(top.contains(tab), "{top}");
+    }
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", slow).unwrap();
+    tui.wait_for("now ", slow).unwrap();
+    tui.wait_for("reports_ingest", slow).unwrap();
+    assert_eq!(tui.inverse_at("2 Schedule"), Some(true));
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(false));
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Schedule · Today", WAIT).unwrap();
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
+}
+
+#[test]
 fn help_opens_and_closes() {
     let mut tui = spawn(100, 24);
     tui.wait_for("alpha", WAIT).unwrap();
     tui.send("?").unwrap();
-    tui.wait_for("Keys", WAIT).unwrap();
+    tui.wait_for("On this screen", WAIT).unwrap();
+    assert!(tui.screen().contains("┌ Help "), "{}", tui.screen());
     tui.send("Esc").unwrap();
-    tui.wait_gone("Keys", WAIT).unwrap();
+    tui.wait_gone("On this screen", WAIT).unwrap();
 }
 
 #[test]
@@ -148,19 +207,37 @@ fn unreachable_instance_says_so() {
 fn i_moves_the_highlight_and_a_failed_instance_gets_no_refresh_banner() {
     let mut tui = spawn(100, 24);
     tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
-    // The bar row also holds the names; the first match is the bar tab.
-    assert_eq!(tui.inverse_at(" alpha "), Some(true));
-    assert_eq!(tui.inverse_at(" beta "), Some(false));
+    // The top line names the selected instance first and marks the other one.
+    let top = |tui: &mut Tui| tui.screen().lines().nth(1).unwrap_or_default().to_string();
+    assert!(top(&mut tui).contains("alpha ⚠ beta"), "{}", tui.screen());
     tui.send("i").unwrap();
-    let deadline = std::time::Instant::now() + WAIT;
-    while tui.inverse_at(" beta ") != Some(true) {
-        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(tui.inverse_at(" alpha "), Some(false));
+    tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
+    assert_eq!(tui.inverse_at("beta ⚠"), Some(false));
     tui.send("r").unwrap();
     tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
     assert!(!tui.screen().contains("Couldn't refresh"));
+}
+
+#[test]
+fn instance_list_shows_every_instance() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    tui.send("I").unwrap();
+    tui.wait_for("⏎ switch", WAIT).unwrap();
+    let screen = tui.screen();
+    let alpha = screen
+        .lines()
+        .find(|l| l.contains("● alpha"))
+        .unwrap_or_default();
+    assert!(alpha.contains("failed"), "{screen}");
+    assert!(
+        screen.contains("beta") && screen.contains("Esc closes"),
+        "{screen}"
+    );
+    assert_eq!(tui.fg_at("beta  "), Some(vt100::Color::Idx(1)));
+    tui.send("Down Enter").unwrap();
+    tui.wait_gone("⏎ switch", WAIT).unwrap();
+    tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
 }
 
 #[test]
@@ -218,4 +295,38 @@ fn w_opens_url_with_open_command() {
         }
     };
     assert_eq!(text, "http://127.0.0.1:18999/home\n");
+}
+
+/// The text of the keys box: its rows without the borders.
+fn keys_box(screen: &str) -> String {
+    let lines: Vec<&str> = screen.lines().collect();
+    let top = lines.iter().position(|l| l.starts_with("┌ Keys")).unwrap();
+    lines[top + 1..lines.len() - 1].join("\n")
+}
+
+/// Needs the demo Airflow: run `demo/up.sh` first.
+#[test]
+#[ignore]
+fn keys_box_is_contextual() {
+    let mut tui = spawn_with(DEMO, 140, 40);
+    tui.wait_for_runs(Duration::from_secs(30)).unwrap();
+    let keys = keys_box(&tui.screen());
+    assert!(
+        keys.contains("Tab next tag") && keys.contains("1-4 tabs"),
+        "{keys}"
+    );
+    // The first row is a broken file or a DAG with an import error. The second is a DAG.
+    tui.send("Down Enter").unwrap();
+    tui.wait_for("l log", Duration::from_secs(10)).unwrap();
+    let keys = keys_box(&tui.screen());
+    assert!(!keys.contains("Tab") && !keys.contains("1-4"), "{keys}");
+    assert!(
+        keys.contains("Esc back") && keys.contains("? help"),
+        "{keys}"
+    );
+    tui.send("?").unwrap();
+    tui.wait_for("On this screen", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("open the log of the task"), "{screen}");
+    assert!(!screen.contains("edit this DAG's local tags"), "{screen}");
 }

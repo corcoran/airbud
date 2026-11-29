@@ -58,9 +58,9 @@ fn a_failed_instance_is_marked_in_the_bar() {
     .unwrap();
     let wait = Duration::from_secs(20);
     tui.wait_for("failing now", wait).unwrap();
-    tui.wait_for("staging ⚠", wait).unwrap();
-    let bar = tui.screen().lines().next().unwrap().to_string();
-    assert!(bar.contains("demo") && bar.contains("staging ⚠"), "{bar}");
+    tui.wait_for("⚠ staging", wait).unwrap();
+    let bar = tui.screen().lines().nth(1).unwrap().to_string();
+    assert!(bar.contains("demo") && bar.contains("⚠ staging"), "{bar}");
     assert_eq!(tui.fg_at("⚠"), Some(vt100::Color::Idx(3)));
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);

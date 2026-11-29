@@ -19,6 +19,50 @@ pub fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) 
         .join("\n")
 }
 
+/// The rows inside the keys box of a rendered screen, without the borders and blank rows.
+#[cfg(test)]
+pub fn keys_box_rows(screen: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(top) = lines.iter().position(|l| l.starts_with("┌ Keys")) else {
+        return Vec::new();
+    };
+    lines[top + 1..lines.len() - 1]
+        .iter()
+        .map(|l| l.trim_matches(['│', ' ']).to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The rows inside the main box of a full-screen render, without the side borders.
+#[cfg(test)]
+pub fn main_box_lines(screen: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.starts_with('┌'))
+        .and_then(|first| {
+            lines[first + 1..]
+                .iter()
+                .position(|l| l.starts_with('┌'))
+                .map(|p| first + 1 + p + 1)
+        })
+        .unwrap_or(0);
+    let end = lines
+        .iter()
+        .position(|l| l.starts_with("┌ Keys"))
+        .unwrap_or(lines.len())
+        .max(start);
+    lines[start..end]
+        .iter()
+        .filter(|l| !l.starts_with('└'))
+        .map(|l| {
+            let l = l.strip_prefix('│').unwrap_or(l);
+            let l = l.trim_end().strip_suffix('│').unwrap_or(l);
+            l.trim_end().to_string()
+        })
+        .collect()
+}
+
 /// Marks every DAG of the first instance as having loaded its details, with `timezone`.
 #[cfg(test)]
 pub fn know_zones(m: &mut crate::model::Model, timezone: &str) {

@@ -14,9 +14,6 @@ const PAGE: usize = 10;
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     let vim = model.ui.vim_mode;
     match code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            model.nav.pop();
-        }
         KeyCode::Left => move_window(model, -1),
         KeyCode::Right => move_window(model, 1),
         KeyCode::Char('h') if vim => move_window(model, -1),
@@ -30,7 +27,10 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
             }
             model.request_today(true);
         }
-        KeyCode::Tab => model.open_week(),
+        KeyCode::Tab | KeyCode::BackTab => {
+            model.nav.toggle_schedule_view();
+            model.request_week(false);
+        }
         KeyCode::Up => move_row(model, -1),
         KeyCode::Down => move_row(model, 1),
         KeyCode::Char('k') if vim => move_row(model, -1),
@@ -73,15 +73,11 @@ fn move_row(model: &mut Model, by: isize) {
     model.ui.today_selected = Some(rows[to].dag_id.clone());
 }
 
-/// `z` changes the zone the day starts in: back to midnight there, and the
-/// runs are loaded again for the new window.
+/// `z` changes the zone the day starts in. `Model::place_schedule` has put
+/// the window back on midnight there, and the runs are loaded again for it.
 pub fn zone_changed(model: &mut Model) {
     if !matches!(model.nav.base(), Screen::Today { .. }) {
         return;
-    }
-    let start = midnight(model.now, model.tz);
-    if let Screen::Today { start: s, .. } = model.nav.base_mut() {
-        *s = start;
     }
     if let Some(instance) = model.instances.get_mut(model.selected) {
         instance.today.loaded = None;
@@ -248,7 +244,7 @@ mod tests {
     #[test]
     fn s_opens_today_at_midnight_and_asks_for_its_runs() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert!(matches!(
             m.nav.base(),
             Screen::Today { start, cell_minutes: 15, scroll_row: 0 } if *start == at(0, 0)
@@ -271,23 +267,9 @@ mod tests {
     }
 
     #[test]
-    fn s_opens_today_from_the_details_screen_too() {
-        let mut m = model();
-        m.open_details("daily".into());
-        m.outbox.clear();
-        press(&mut m, KeyCode::Char('s'));
-        assert!(matches!(m.nav.base(), Screen::Today { .. }));
-        press(&mut m, KeyCode::Esc);
-        assert!(matches!(m.nav.base(), Screen::DagDetails { .. }));
-        press(&mut m, KeyCode::Char('s'));
-        press(&mut m, KeyCode::Char('q'));
-        assert!(matches!(m.nav.base(), Screen::DagDetails { .. }));
-    }
-
-    #[test]
     fn the_refresh_tick_asks_for_what_is_new_only_while_the_screen_is_open() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(&mut m, true, vec![]);
         m.outbox.clear();
         feed(
@@ -327,7 +309,7 @@ mod tests {
     #[test]
     fn moving_inside_the_loaded_window_sends_nothing() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(&mut m, true, vec![]);
         m.outbox.clear();
         press(&mut m, KeyCode::Right);
@@ -347,7 +329,7 @@ mod tests {
     #[test]
     fn moving_before_the_loaded_window_reloads_from_there() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(&mut m, true, vec![]);
         m.outbox.clear();
         press(&mut m, KeyCode::Left);
@@ -365,7 +347,7 @@ mod tests {
     #[test]
     fn zooming_without_changing_the_bands_sends_nothing() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(&mut m, true, vec![]);
         m.outbox.clear();
         // Two-minute runs are a band at 5, 15 and 30 minutes, and `daily` never is
@@ -383,7 +365,7 @@ mod tests {
     fn a_band_dag_that_stops_being_one_is_fetched_whole() {
         let mut m = model();
         m.instances[0].dags = vec![dag("every10", "*/10 * * * *"), dag("daily", "0 13 * * *")];
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         let reqs = sent(&mut m);
         let [Request::LoadToday { band_dag_ids, .. }] = &reqs[..] else {
             panic!()
@@ -418,7 +400,7 @@ mod tests {
     #[test]
     fn answers_replace_band_runs_and_merge_the_rest() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(
             &mut m,
             true,
@@ -454,7 +436,7 @@ mod tests {
     #[test]
     fn up_and_down_move_the_row_cursor_and_do_not_switch_instance() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
@@ -466,7 +448,7 @@ mod tests {
     #[test]
     fn vim_keys_move_hours_and_rows_only_in_vim_mode() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Char('l'));
         press(&mut m, KeyCode::Char('j'));
         assert!(
@@ -484,7 +466,7 @@ mod tests {
     fn the_time_zone_key_still_works_on_this_screen() {
         let mut m = model();
         m.local_tz = "America/Toronto".parse().unwrap();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Char('z'));
         assert_eq!(m.tz, m.local_tz);
     }
@@ -492,7 +474,7 @@ mod tests {
     #[test]
     fn enter_opens_the_run_under_now_with_the_cursor_on_it() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(
             &mut m,
             true,
@@ -538,7 +520,7 @@ mod tests {
     #[test]
     fn an_older_run_is_looked_for_page_by_page() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(
             &mut m,
             true,
@@ -601,7 +583,7 @@ mod tests {
     #[test]
     fn enter_on_a_dag_with_no_run_says_so() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
         assert!(matches!(m.nav.base(), Screen::Today { .. }));
@@ -615,14 +597,14 @@ mod tests {
     /// The name on the highlighted row, as drawn.
     fn highlighted(m: &Model, w: u16, h: u16) -> String {
         let buf = show(m, w, h);
-        let y = (0..h)
+        let y = (5..h)
             .find(|y| {
                 buf[(2, *y)]
                     .modifier
                     .contains(ratatui::style::Modifier::REVERSED)
             })
             .expect("a highlighted row");
-        (1..w).map(|x| buf[(x, y)].symbol()).collect::<String>()
+        (2..w).map(|x| buf[(x, y)].symbol()).collect::<String>()
     }
 
     /// Five DAGs scheduled at different hours, at 100 columns.
@@ -636,7 +618,7 @@ mod tests {
             dag("eee_busy_one", "*/2 * * * *"),
         ];
         crate::ui::testing::know_zones(&mut m, "UTC");
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         feed(
             &mut m,
             ResponseBody::Today {
@@ -756,7 +738,7 @@ mod tests {
             .entry("known".into())
             .or_default()
             .details = Some(known_details);
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         let mut asked = zone_requests(&mut m);
         asked.sort();
         assert_eq!(asked, ["busy", "daily"]);
@@ -775,7 +757,7 @@ mod tests {
     #[test]
     fn a_zone_that_arrives_turns_the_expected_bars_on() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         let timeline = |m: &Model| {
             let buf = show(m, 100, 30);
             (0..30u16)
@@ -844,7 +826,7 @@ mod tests {
     #[test]
     fn a_failed_zone_request_is_asked_again_on_the_next_tick_not_before() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert!(zone_requests(&mut m).contains(&"daily".to_string()));
         // Still waiting for the answer: a tick must not ask again
         tick(&mut m);
@@ -858,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tick_retries_a_failed_zone_lookup_not_s_z_or_an_instance_switch() {
+    fn only_the_tick_retries_a_failed_zone_lookup_not_reentering_z_or_an_instance_switch() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
@@ -867,7 +849,7 @@ mod tests {
         m.ui.width = 100;
         m.instances[0].dags = vec![dag("daily", "0 13 * * *")];
         m.instances[0].last_refreshed = Some(m.now);
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert_eq!(
             zone_requests(&mut m),
             ["daily"],
@@ -876,7 +858,7 @@ mod tests {
         details_failed(&mut m, "daily");
 
         press(&mut m, KeyCode::Esc);
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert!(zone_requests(&mut m).is_empty(), "reopening");
         press(&mut m, KeyCode::Char('z'));
         assert!(zone_requests(&mut m).is_empty(), "z");
@@ -891,7 +873,7 @@ mod tests {
     #[test]
     fn after_three_failures_the_row_says_the_zone_is_not_known() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         for attempt in 1..=3 {
             assert!(
                 zone_requests(&mut m).contains(&"daily".to_string()),
@@ -909,7 +891,7 @@ mod tests {
         assert!(row.contains("13:00?") && !row.contains('░'), "{row}");
         // Nothing is asked again after leaving and coming back, and no toast was raised
         press(&mut m, KeyCode::Esc);
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert!(zone_requests(&mut m).is_empty());
         assert!(m.ui.toasts.is_empty());
     }
@@ -917,7 +899,7 @@ mod tests {
     #[test]
     fn a_success_after_a_failure_turns_the_expected_bars_on() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         details_failed(&mut m, "daily");
         tick(&mut m);
         feed(
@@ -942,7 +924,7 @@ mod tests {
         assert!(row.contains('░'), "{row}");
         press(&mut m, KeyCode::Esc);
         m.outbox.clear();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         assert!(
             !zone_requests(&mut m).contains(&"daily".to_string()),
             "known zone is not asked again"
@@ -952,7 +934,7 @@ mod tests {
     #[test]
     fn the_marks_are_explained_on_the_screen_only_when_a_row_has_one() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         let out = crate::ui::testing::render_to_string(100, 30, |f| crate::ui::render(f, &m));
         assert!(
             out.contains("~ time zone loading · ? time zone not known"),
@@ -967,7 +949,7 @@ mod tests {
     fn z_snaps_the_window_to_midnight_in_the_new_zone_and_reloads() {
         let mut m = model();
         m.local_tz = "America/Toronto".parse().unwrap();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         today_answer(&mut m, true, vec![]);
         press(&mut m, KeyCode::Right);
         m.outbox.clear();

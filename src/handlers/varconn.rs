@@ -1,7 +1,7 @@
 //! Keys and responses of the variables and connections screens.
 //!
-//! What they load lives in `Model::varconn` for as long as one of them is
-//! open. Closing the screen or changing instance drops it, and an answer that
+//! What they load lives in `Model::varconn` for as long as one of their tabs
+//! is open. Leaving the tab or changing instance drops it, and an answer that
 //! arrives after that is ignored. Nothing here writes a value to disk or to
 //! the debug log.
 
@@ -20,32 +20,6 @@ use crate::services::instance::{Request, RequestKey};
 /// Rows a page key moves when no frame has said how many fit yet.
 const PAGE: usize = 10;
 
-pub fn open_variables(model: &mut Model) {
-    model.nav.push(Screen::Variables { selected: 0 });
-    model.reload_varconn();
-}
-
-pub fn open_connections(model: &mut Model) {
-    model.nav.push(Screen::Connections { selected: 0 });
-    model.reload_varconn();
-}
-
-fn close(model: &mut Model) {
-    model.nav.pop();
-    model.varconn = VarConnState::default();
-}
-
-/// Replaces the open screen with the other one, loaded afresh.
-fn switch(model: &mut Model) {
-    let on_variables = matches!(model.nav.base(), Screen::Variables { .. });
-    model.nav.pop();
-    if on_variables {
-        open_connections(model);
-    } else {
-        open_variables(model);
-    }
-}
-
 /// A key on one of the two screens. False when it belongs to the rest of the app.
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     if !matches!(
@@ -54,8 +28,11 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
     ) {
         return false;
     }
-    if matches!(code, KeyCode::Char('?' | 'i' | 'z' | 'S')) {
-        return false;
+    let detail = model.varconn.detail.is_some();
+    match code {
+        KeyCode::Char('?' | 'i' | 'z' | 'S') => return false,
+        KeyCode::Esc | KeyCode::Char('q' | '1'..='4') if !detail => return false,
+        _ => {}
     }
     let vim = model.ui.vim_mode;
     let page = match model.varconn.height.get() {
@@ -74,7 +51,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         _ => None,
     };
     if let Some(step) = movement {
-        if model.varconn.detail.is_some() {
+        if detail {
             scroll_detail(model, step);
         } else {
             move_selection(model, step);
@@ -82,12 +59,8 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         return true;
     }
     match code {
-        KeyCode::Esc | KeyCode::Char('q') if model.varconn.detail.is_some() => {
-            model.varconn.detail = None;
-        }
-        KeyCode::Esc | KeyCode::Char('q') => close(model),
-        KeyCode::Tab if model.varconn.detail.is_none() => switch(model),
-        KeyCode::Enter if model.varconn.detail.is_none() => open_detail(model),
+        KeyCode::Esc | KeyCode::Char('q') => model.varconn.detail = None,
+        KeyCode::Enter if !detail => open_detail(model),
         KeyCode::Char('r') => reveal(model),
         KeyCode::Char('y') => copy(model),
         _ => {}
@@ -243,14 +216,17 @@ fn copy(model: &mut Model) {
         .push(Toast::info(format!("Copied {name}{note}")));
 }
 
+/// The tab keeps its cursor while it reloads, so a shorter list pulls it back to the last row.
 pub fn apply_variables(model: &mut Model, variables: Vec<Variable>) {
-    if matches!(model.nav.base(), Screen::Variables { .. }) {
+    if let Screen::Variables { selected } = model.nav.base_mut() {
+        *selected = (*selected).min(variables.len().saturating_sub(1));
         model.varconn.variables = Loaded::Ready(variables);
     }
 }
 
 pub fn apply_connections(model: &mut Model, connections: Vec<Connection>) {
-    if matches!(model.nav.base(), Screen::Connections { .. }) {
+    if let Screen::Connections { selected } = model.nav.base_mut() {
+        *selected = (*selected).min(connections.len().saturating_sub(1));
         model.varconn.connections = Loaded::Ready(connections);
     }
 }
@@ -307,7 +283,7 @@ mod tests {
     use crate::config::Config;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
-    use crate::model::{Detail, Loaded, Screen, TerminalRequest, WorkerCommand};
+    use crate::model::{Detail, Loaded, Screen, Tab, TerminalRequest, WorkerCommand};
     use crate::services::instance::{Response, ResponseBody};
     use crossterm::event::{KeyEvent, KeyModifiers};
 
@@ -367,7 +343,7 @@ mod tests {
     /// The variables screen with three rows: plain, secret-looking, plain.
     fn with_variables() -> Model {
         let mut m = model();
-        ch(&mut m, 'v');
+        ch(&mut m, '3');
         respond(
             &mut m,
             0,
@@ -383,7 +359,7 @@ mod tests {
 
     fn with_connections() -> Model {
         let mut m = model();
-        ch(&mut m, 'c');
+        ch(&mut m, '4');
         respond(
             &mut m,
             0,
@@ -398,13 +374,14 @@ mod tests {
     }
 
     #[test]
-    fn v_and_c_on_the_list_open_the_screens_and_ask_for_their_data() {
+    fn entering_the_tabs_asks_for_their_data() {
         let mut m = model();
-        ch(&mut m, 'v');
+        ch(&mut m, '3');
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
         assert_eq!(sent(&mut m), [RequestKey::Variables]);
         press(&mut m, KeyCode::Esc);
-        ch(&mut m, 'c');
+        assert_eq!(m.nav.tab(), Tab::Dags);
+        ch(&mut m, '4');
         assert_eq!(*m.nav.base(), Screen::Connections { selected: 0 });
         assert_eq!(sent(&mut m), [RequestKey::Connections]);
     }
@@ -471,7 +448,10 @@ mod tests {
     }
 
     #[test]
-    fn esc_closes_the_screen_and_drops_what_it_loaded() {
+    fn leaving_the_tab_drops_what_it_loaded() {
+        let mut m = with_variables();
+        ch(&mut m, '4');
+        assert_eq!(m.varconn.variables, Loaded::Loading);
         let mut m = with_variables();
         press(&mut m, KeyCode::Esc);
         assert!(matches!(m.nav.base(), Screen::DagList { .. }));
@@ -531,20 +511,17 @@ mod tests {
     }
 
     #[test]
-    fn tab_switches_screens_and_loads_the_other_one() {
-        let mut m = with_variables();
-        press(&mut m, KeyCode::Tab);
-        assert_eq!(*m.nav.base(), Screen::Connections { selected: 0 });
-        assert_eq!(m.varconn.variables, Loaded::Loading);
-        assert_eq!(sent(&mut m), [RequestKey::Connections]);
-        press(&mut m, KeyCode::Tab);
-        assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
-        assert_eq!(sent(&mut m), [RequestKey::Variables]);
-        press(&mut m, KeyCode::Esc);
-        assert!(
-            matches!(m.nav.base(), Screen::DagList { .. }),
-            "one Esc closes"
-        );
+    fn tab_does_nothing_on_variables_and_connections() {
+        for mut m in [with_variables(), with_connections()] {
+            let before = m.nav.base().clone();
+            press(&mut m, KeyCode::Tab);
+            assert_eq!(*m.nav.base(), before);
+            assert!(sent(&mut m).is_empty());
+            assert!(
+                matches!(m.varconn.variables, Loaded::Ready(_))
+                    || matches!(m.varconn.connections, Loaded::Ready(_))
+            );
+        }
     }
 
     #[test]
@@ -588,7 +565,7 @@ mod tests {
     #[test]
     fn a_403_says_who_may_not_and_other_errors_use_the_usual_words() {
         let mut m = model();
-        ch(&mut m, 'v');
+        ch(&mut m, '3');
         respond(
             &mut m,
             0,
@@ -598,7 +575,7 @@ mod tests {
             },
         );
         assert_eq!(m.varconn.variables, Loaded::Forbidden);
-        press(&mut m, KeyCode::Tab);
+        ch(&mut m, '4');
         respond(
             &mut m,
             0,
@@ -620,7 +597,7 @@ mod tests {
     #[test]
     fn the_list_scrolls_with_page_and_end_keys() {
         let mut m = model();
-        ch(&mut m, 'v');
+        ch(&mut m, '3');
         let vars = (0..40).map(|i| variable(&format!("k{i}"), "v")).collect();
         respond(&mut m, 0, ResponseBody::Variables(vars));
         press(&mut m, KeyCode::PageDown);
@@ -631,5 +608,27 @@ mod tests {
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 39 });
         press(&mut m, KeyCode::Home);
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+    }
+
+    #[test]
+    fn a_kept_cursor_past_the_end_of_a_new_list_lands_on_the_last_row() {
+        let mut m = with_variables();
+        press(&mut m, KeyCode::End);
+        ch(&mut m, '1');
+        ch(&mut m, '3');
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 2 });
+        respond(
+            &mut m,
+            0,
+            ResponseBody::Variables(vec![variable("only", "x")]),
+        );
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+
+        let mut m = with_connections();
+        press(&mut m, KeyCode::End);
+        ch(&mut m, '1');
+        ch(&mut m, '4');
+        respond(&mut m, 0, ResponseBody::Connections(vec![]));
+        assert_eq!(*m.nav.base(), Screen::Connections { selected: 0 });
     }
 }

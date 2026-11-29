@@ -2,23 +2,23 @@
 source: src/ui/render.rs
 expression: out
 ---
-airflow-tui   dev   staging  production                                                          UTC
- Instances
- · dev         127.0.0.1:18080  not checked yet
- · staging     stg-env          not checked yet
- · production  prod-env         not checked yet
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-↑↓ move  i next instance  r recheck  S startup  z time zone  ? help  q quit
+┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                      dev   UTC │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Instances ───────────────────────────────────────────────────────────────────────────────────────┐
+│ · dev         127.0.0.1:18080  not checked yet                                                   │
+│ · staging     stg-env          not checked yet                                                   │
+│ · production  prod-env         not checked yet                                                   │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
+│ i next instance  r recheck  S startup  │  ? help  q quit                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

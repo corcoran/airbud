@@ -1,33 +1,18 @@
-use ratatui::{
-    Frame,
-    layout::{Constraint, Layout},
-    text::Line,
-    widgets::Paragraph,
-};
+use ratatui::Frame;
 
-use crate::model::{Model, Screen};
+use crate::model::{Dialog, Model, Screen};
 use crate::ui::{
-    code_view, connections, dag_details, dag_list, dialogs, instance_bar, legend, log_view,
-    overlay, schedule_today, schedule_week, startup, theme, toast, variables,
+    code_view, connections, dag_details, dag_list, dialogs, frame, legend, log_view, overlay,
+    schedule_today, schedule_week, startup, toast, variables,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
-    let banner = model.selected_instance().and_then(|i| i.banner.as_deref());
-    let [bar, banner_row, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(u16::from(banner.is_some())),
-        Constraint::Min(0),
-        Constraint::Length(1),
-    ])
-    .areas(f.area());
-
-    instance_bar::render(f, bar, model);
-    if let Some(text) = banner {
-        f.render_widget(
-            Paragraph::new(Line::styled(text, theme::WARNING)),
-            banner_row,
-        );
-    }
+    let banner = model
+        .selected_instance()
+        .is_some_and(|i| i.banner.is_some());
+    let (top, main, keys) = frame::split(f.area(), banner, legend::key_rows(f.area().height));
+    frame::render_top(f, top, model);
+    let body = frame::render_main(f, main, model);
     if startup::visible(model) {
         startup::render(f, body, model);
     } else {
@@ -42,22 +27,18 @@ pub fn render(f: &mut Frame, model: &Model) {
             _ => dag_list::render(f, body, model),
         }
     }
-    legend::render(f, footer, model);
+    frame::render_keys(f, keys, model);
     if model.ui.overlay.is_some() && !startup::visible(model) {
-        overlay::render(f, body, model);
+        overlay::render(f, main, model);
     }
     if *model.nav.current() == Screen::Help {
-        // Not over the instance bar or the key legend
-        let full = f.area();
-        let inner = ratatui::layout::Rect {
-            y: full.y + 1,
-            height: full.height.saturating_sub(2),
-            ..full
-        };
-        dialogs::render_help(f, inner, model);
+        dialogs::render_help(f, main, model);
     }
     if let Some(dialog) = &model.ui.dialog {
-        dialogs::render_dialog(f, f.area(), dialog);
+        match dialog {
+            Dialog::Instances { selected } => dialogs::render_instances(f, main, model, *selected),
+            _ => dialogs::render_dialog(f, main, dialog),
+        }
     }
     if let Some(latest) = model.ui.toasts.last() {
         toast::render(f, f.area(), latest);
@@ -97,78 +78,98 @@ mod tests {
         assert_ne!(buffer[(x, y)].fg, Color::Red);
     }
 
-    #[test]
-    fn help_overlay_lists_keys() {
-        let mut m = model(false);
-        m.nav.push(Screen::Help);
-        let out = render_to_string(100, 24, |f| render(f, &m));
-        for key in [
-            "Esc",
-            "move",
-            "next instance",
-            "check the selected",
-            "UTC",
-            "quit",
-        ] {
-            assert!(out.contains(key), "help is missing {key:?}:\n{out}");
-        }
-        insta::assert_snapshot!(out);
+    fn loaded(production_second: bool) -> Model {
+        let mut m = model(production_second);
+        m.instances[0].last_refreshed = Some(m.now);
+        m
     }
 
     #[test]
-    fn help_does_not_cover_the_footer_at_80_by_24() {
-        let mut m = model(false);
+    fn help_lists_this_screen_then_everywhere() {
+        let mut m = loaded(false);
+        m.open_details("daily".into());
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 40, |f| render(f, &m));
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle:?}:\n{out}"))
+        };
+        assert!(at("On this screen") < at("l          open the log"));
+        assert!(at("l          open the log") < at("Everywhere"));
+        assert!(at("Everywhere") < at("W          open this page"));
+        assert!(!out.contains("edit this DAG's local tags"), "{out}");
+        assert!(!out.contains("1-4"), "{out}");
+        m.ui.vim_mode = true;
+        let out = render_to_string(100, 40, |f| render(f, &m));
+        assert!(out.contains("L          open the log"), "{out}");
+    }
+
+    #[test]
+    fn the_list_help_names_the_list_keys_and_the_tabs() {
+        let mut m = loaded(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 40, |f| render(f, &m));
+        for text in [
+            "On this screen",
+            "T          edit this DAG's local tags",
+            "Everywhere",
+            "1-4",
+        ] {
+            assert!(out.contains(text), "{text}:\n{out}");
+        }
+        assert!(out.contains("┌ Help "), "{out}");
+    }
+
+    #[test]
+    fn help_fits_80_by_24_and_scrolls() {
+        let mut m = loaded(false);
         m.nav.push(Screen::Help);
         let out = render_to_string(80, 24, |f| render(f, &m));
-        let last = out.lines().last().unwrap();
-        assert!(last.starts_with("↑↓ move"), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[1].starts_with("│ 1 DAGs"), "{out}");
+        assert!(lines[21].starts_with("┌ Keys"), "{out}");
+        assert!(lines[23].starts_with('└'), "{out}");
+        // The main box's own borders stay whole around the help.
         assert!(
-            out.lines().next().unwrap().starts_with("airflow-tui"),
+            lines[3].starts_with("┌ DAGs") && lines[3].ends_with('┐'),
             "{out}"
         );
         assert!(
-            out.contains("Esc or q") && out.contains("production"),
+            lines[20].starts_with('└') && lines[20].ends_with('┘'),
             "{out}"
         );
-        assert!(out.contains("web UI"), "{out}");
+        assert!(
+            out.contains("On this screen") && out.contains("↑↓ scroll"),
+            "{out}"
+        );
+        m.ui.help_scroll.set(100);
+        let out = render_to_string(80, 24, |f| render(f, &m));
+        assert!(
+            out.contains("Everywhere") && !out.contains("On this screen"),
+            "{out}"
+        );
+        assert!(out.contains("q          quit"), "{out}");
+        assert!(m.ui.help_scroll.get() < 100);
+    }
+
+    #[test]
+    fn help_does_not_scroll_when_it_fits() {
+        let mut m = loaded(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 60, |f| render(f, &m));
+        assert!(!out.contains("↑↓ scroll"), "{out}");
+        assert!(out.contains("Esc closes"), "{out}");
     }
 
     #[test]
     fn no_help_line_is_cut_at_80_columns() {
-        let mut m = model(false);
+        let mut m = loaded(false);
         m.nav.push(Screen::Help);
-        let out = render_to_string(80, 30, |f| render(f, &m));
-        let tries = out.lines().find(|l| l.contains("R X E [ ]")).unwrap();
-        assert!(tries.contains("events, tries "), "{out}");
+        let out = render_to_string(80, 60, |f| render(f, &m));
         for line in out.lines().filter(|l| l.matches('│').count() == 2) {
             let inside = line.rsplit_once('│').unwrap().0;
             assert!(inside.ends_with(' '), "cut: {line}");
         }
-    }
-
-    #[test]
-    fn help_lists_the_log_key() {
-        let mut m = model(false);
-        m.nav.push(Screen::Help);
-        let out = render_to_string(100, 30, |f| render(f, &m));
-        assert!(out.contains("l log"), "{out}");
-        m.ui.vim_mode = true;
-        let out = render_to_string(100, 30, |f| render(f, &m));
-        assert!(out.contains("L log"), "{out}");
-    }
-
-    #[test]
-    fn help_shows_the_version_warning_under_its_instance() {
-        let mut m = model(false);
-        m.nav.push(Screen::Help);
-        m.instances[0].status = crate::model::InstanceStatus::Ok {
-            dag_count: 3,
-            version: "2.9.0".into(),
-        };
-        m.instances[0].version_warning =
-            Some("Airflow 2.9.0 is older than 2.10. Some details may be missing.".into());
-        let out = render_to_string(100, 30, |f| render(f, &m));
-        assert!(out.contains("Airflow 2.9.0 is older than 2.10"), "{out}");
     }
 
     #[test]
@@ -177,9 +178,12 @@ mod tests {
         m.instances[0].banner =
             Some("Couldn't refresh: can't reach Airflow. Showing data from 10:42.".into());
         let out = render_to_string(100, 20, |f| render(f, &m));
-        assert_eq!(
-            out.lines().nth(1).unwrap(),
-            "Couldn't refresh: can't reach Airflow. Showing data from 10:42."
+        assert!(
+            out.lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("│ Couldn't refresh: can't reach Airflow. Showing data from 10:42."),
+            "{out}"
         );
         m.selected = 1;
         let out = render_to_string(100, 20, |f| render(f, &m));
@@ -193,8 +197,10 @@ mod tests {
         let first = |m: &Model| {
             render_to_string(100, 20, |f| render(f, m))
                 .lines()
-                .next()
+                .nth(1)
                 .unwrap()
+                .trim_end_matches('│')
+                .trim_end()
                 .to_string()
         };
         assert!(first(&m).ends_with("UTC"));

@@ -42,7 +42,7 @@ fn select(tui: &mut Tui, needle: &str) {
 fn demo_api_key_is_hidden_until_r() {
     let (mut tui, cache) = spawn("variables");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("v").unwrap();
+    tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     let screen = tui.screen();
@@ -71,14 +71,19 @@ fn demo_api_key_is_hidden_until_r() {
 fn a_json_variable_opens_pretty_printed() {
     let (mut tui, cache) = spawn("variable-detail");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("v").unwrap();
+    tui.send("3").unwrap();
     tui.wait_for("reports_sites", WAIT).unwrap();
     select(&mut tui, "reports_sites");
     tui.send("Enter").unwrap();
     tui.wait_for("Variables ▸ reports_sites", Duration::from_secs(5))
         .unwrap();
     let screen = tui.screen();
-    assert!(screen.lines().any(|l| l.trim() == "\"north\","), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|l| l.trim_matches(['│', ' ']) == "\"north\","),
+        "{screen}"
+    );
     tui.send("Esc").unwrap();
     tui.wait_gone("Variables ▸ reports_sites", Duration::from_secs(5))
         .unwrap();
@@ -90,7 +95,7 @@ fn a_json_variable_opens_pretty_printed() {
 fn connections_show_their_fields_and_hide_extra_until_r() {
     let (mut tui, cache) = spawn("connections");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("c").unwrap();
+    tui.send("4").unwrap();
     tui.wait_for("warehouse", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     let screen = tui.screen();
@@ -112,6 +117,12 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
     tui.wait_gone("Connections ▸ warehouse", Duration::from_secs(5))
         .unwrap();
     tui.send("Tab").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        tui.screen().contains("warehouse"),
+        "Tab stays on Connections"
+    );
+    tui.send("3").unwrap();
     tui.wait_for("demo_api_key", Duration::from_secs(10))
         .unwrap();
     let _ = std::fs::remove_dir_all(cache);

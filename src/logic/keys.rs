@@ -1,0 +1,493 @@
+//! The keys of each screen. The keys box and `?` both read this table.
+
+use crate::model::{Model, Screen};
+
+/// One key, or a few that belong together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyHint {
+    /// The key as written on screen, for example `⏎` or `1-4`.
+    pub keys: &'static str,
+    /// The short text for the keys box.
+    pub label: &'static str,
+    /// The sentence for `?`.
+    pub help: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenKind {
+    DagList,
+    DagView,
+    Log,
+    Code,
+    Today,
+    Week,
+    Variables,
+    VariableDetail,
+    Connections,
+    ConnectionDetail,
+    /// The startup panel that shows until the first DAG list arrives. Esc quits.
+    Startup,
+    /// The startup panel brought back with `S`. Esc closes it.
+    StartupForced,
+}
+
+impl ScreenKind {
+    pub fn of(model: &Model) -> ScreenKind {
+        if model.ui.startup_forced {
+            return ScreenKind::StartupForced;
+        }
+        if model.shows_startup() {
+            return ScreenKind::Startup;
+        }
+        match model.nav.base() {
+            Screen::DagDetails { .. } => ScreenKind::DagView,
+            Screen::TaskLog { .. } => ScreenKind::Log,
+            Screen::Code { .. } => ScreenKind::Code,
+            Screen::Today { .. } => ScreenKind::Today,
+            Screen::Week { .. } => ScreenKind::Week,
+            Screen::Variables { .. } if model.varconn.detail.is_some() => {
+                ScreenKind::VariableDetail
+            }
+            Screen::Variables { .. } => ScreenKind::Variables,
+            Screen::Connections { .. } if model.varconn.detail.is_some() => {
+                ScreenKind::ConnectionDetail
+            }
+            Screen::Connections { .. } => ScreenKind::Connections,
+            _ => ScreenKind::DagList,
+        }
+    }
+
+    /// Esc goes back from it, instead of the screen being a tab's own.
+    pub fn is_drilled_in(self) -> bool {
+        matches!(
+            self,
+            ScreenKind::DagView
+                | ScreenKind::Log
+                | ScreenKind::Code
+                | ScreenKind::VariableDetail
+                | ScreenKind::ConnectionDetail
+        )
+    }
+
+    /// The keys that work on every screen of this kind.
+    pub fn everywhere(self) -> Vec<KeyHint> {
+        match self {
+            ScreenKind::Startup | ScreenKind::StartupForced => vec![HELP, QUIT],
+            kind => everywhere_keys(!kind.is_drilled_in()),
+        }
+    }
+}
+
+const fn hint(keys: &'static str, label: &'static str, help: &'static str) -> KeyHint {
+    KeyHint { keys, label, help }
+}
+
+const HELP: KeyHint = hint("?", "help", "show or hide this help");
+const QUIT: KeyHint = hint("q", "quit", "quit");
+const WEB: KeyHint = hint("W", "web UI", "open this page in the Airflow web UI");
+
+/// The keys that work everywhere, the way back first among the ones that stay.
+pub fn everywhere_keys(top_level: bool) -> Vec<KeyHint> {
+    let instance = hint(
+        "i",
+        "instance",
+        "switch to the next instance (Alt-1 to Alt-9 jump)",
+    );
+    let list = hint("I", "instances", "list every instance and pick one");
+    let zone = hint("z", "time zone", "switch between UTC and local time");
+    if top_level {
+        vec![
+            hint(
+                "1-4",
+                "tabs",
+                "go to DAGs, Schedule, Variables or Connections",
+            ),
+            instance,
+            list,
+            zone,
+            HELP,
+            QUIT,
+        ]
+    } else {
+        vec![
+            hint("Esc", "back", "go back one screen (q does too)"),
+            instance,
+            list,
+            zone,
+            WEB,
+            HELP,
+        ]
+    }
+}
+
+/// The keys of one screen, most important first.
+pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
+    let up_down = if vim { "↑↓/jk" } else { "↑↓" };
+    let left_right = if vim { "←→/hl" } else { "←→" };
+    match kind {
+        ScreenKind::DagList => vec![
+            hint("⏎", "open", "open the DAG, or show an import error"),
+            WEB,
+            hint(up_down, "move", "move (PgUp/PgDn page, g/G first or last)"),
+            hint(
+                "Tab",
+                "next tag",
+                "filter to the next tag in the tag row (Shift-Tab: the previous one)",
+            ),
+            hint("#", "tags", "list every tag"),
+            hint("T", "edit tags", "edit this DAG's local tags"),
+            hint("P", "paused", "hide or show paused DAGs"),
+            hint("r", "recheck", "check the selected instance again"),
+            hint("S", "startup", "show or hide the startup check"),
+        ],
+        ScreenKind::DagView => vec![
+            if vim {
+                hint("L", "log", "open the log of the task")
+            } else {
+                hint("l", "log", "open the log of the task")
+            },
+            hint("⏎", "open", "show the task, or pick a mapped instance"),
+            hint(left_right, "run", "move between runs"),
+            hint(up_down, "task", "move between tasks"),
+            hint("c", "code", "show the DAG's source"),
+            hint("R", "templates", "show the task's rendered templates"),
+            hint("X", "xcom", "show the task's XCom values"),
+            hint("E", "events", "show the DAG's event log"),
+            hint("[ ]", "tries", "show an earlier or later try"),
+        ],
+        ScreenKind::Log => vec![
+            hint("e", "error", "jump to the first error"),
+            hint("n/N", "next/prev", "jump to the next or previous error"),
+            hint("[ ]", "tries", "show an earlier or later try"),
+            hint("f", "follow", "keep the end of a running log in view"),
+            hint("⏎", "open file", "open the file named on this line"),
+            hint("c", "copy", "copy this line"),
+            hint("o", "pager", "open the log in your pager"),
+            hint(up_down, "scroll", "scroll (PgUp/PgDn page, g/G top or end)"),
+        ],
+        ScreenKind::Code => vec![
+            hint(up_down, "scroll", "scroll (PgUp/PgDn page, g/G top or end)"),
+            hint("Tab", "imports", "move between the source and its imports"),
+            hint("⏎", "open import", "open the selected import"),
+            hint("o", "open local", "open this file in your editor"),
+        ],
+        ScreenKind::Today => vec![
+            hint(left_right, "hour", "move the window by an hour"),
+            WEB,
+            hint("+/-", "zoom", "show less or more time per column"),
+            hint("t", "today", "go back to the current time"),
+            hint("Tab", "week", "switch to the week view"),
+            hint("⏎", "open run", "open the run under the cursor"),
+            hint(up_down, "rows", "move between DAGs"),
+            hint("Esc", "back", "go back to the DAGs tab"),
+        ],
+        ScreenKind::Week => vec![
+            hint(left_right, "day", "move between days"),
+            WEB,
+            hint(up_down, "row", "move between DAGs"),
+            hint("t", "today", "go to today"),
+            hint("Tab", "timeline", "switch to the timeline view"),
+            hint("⏎", "open", "open the run on that day"),
+            hint("Esc", "back", "go back to the DAGs tab"),
+        ],
+        ScreenKind::Variables => vec![
+            hint("⏎", "view", "open the variable"),
+            WEB,
+            hint(up_down, "move", "move (PgUp/PgDn page, g/G first or last)"),
+            hint("r", "reveal", "show or hide hidden values"),
+            hint("y", "copy", "copy the value"),
+            hint("Esc", "back", "go back to the DAGs tab"),
+        ],
+        ScreenKind::VariableDetail => vec![
+            hint(up_down, "scroll", "scroll the value"),
+            hint("r", "reveal", "show or hide a hidden value"),
+            hint("y", "copy value", "copy the value"),
+        ],
+        ScreenKind::Connections => vec![
+            hint("⏎", "view", "open the connection"),
+            WEB,
+            hint(up_down, "move", "move (PgUp/PgDn page, g/G first or last)"),
+            hint("Esc", "back", "go back to the DAGs tab"),
+        ],
+        ScreenKind::ConnectionDetail => vec![
+            hint(up_down, "scroll", "scroll the fields"),
+            hint("r", "reveal", "show or hide hidden fields"),
+        ],
+        ScreenKind::Startup => vec![
+            hint("i", "next instance", "check the next instance"),
+            hint("r", "recheck", "check the selected instance again"),
+            hint("S", "startup", "show or hide this check"),
+        ],
+        ScreenKind::StartupForced => vec![
+            hint("i", "next instance", "check the next instance"),
+            hint("r", "recheck", "check the selected instance again"),
+            hint("S", "startup", "show or hide this check"),
+            hint("Esc", "close", "close this check"),
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpLine {
+    Heading(&'static str),
+    Key(KeyHint),
+    Blank,
+}
+
+/// What `?` shows: the screen's keys, then the ones that work everywhere.
+pub fn help_lines(screen: &[KeyHint], everywhere: &[KeyHint]) -> Vec<HelpLine> {
+    let mut lines = vec![HelpLine::Heading("On this screen")];
+    lines.extend(screen.iter().copied().map(HelpLine::Key));
+    lines.push(HelpLine::Blank);
+    lines.push(HelpLine::Heading("Everywhere"));
+    lines.extend(everywhere.iter().copied().map(HelpLine::Key));
+    lines
+}
+
+/// A key and its text. The divider is `("│", "")`.
+pub type Pair = (&'static str, &'static str);
+pub type Row = Vec<Pair>;
+
+const DIVIDER: Pair = ("│", "");
+
+fn width_of(pair: Pair) -> usize {
+    pair.0.chars().count() + usize::from(!pair.1.is_empty()) + pair.1.chars().count()
+}
+
+fn pair(hint: &KeyHint) -> Pair {
+    (hint.keys, hint.label)
+}
+
+/// Whether `fit` must keep it: help, and the way back.
+fn protected(hint: &KeyHint) -> bool {
+    matches!(hint.keys, "?" | "q" | "Esc")
+}
+
+/// The keys of the screen, a divider, then the keys that work everywhere, in
+/// `rows` rows of `width` columns. Two spaces separate keys. When it doesn't
+/// fit, `I` leaves first, then keys from the end of the screen's list, then
+/// from the end of the everywhere list. Help and the way back stay.
+pub fn fit(screen: &[KeyHint], everywhere: &[KeyHint], width: u16, rows: u16) -> Vec<Row> {
+    let (width, rows) = (usize::from(width), usize::from(rows.max(1)));
+    let mut screen_count = screen.len();
+    let mut everywhere: Vec<&KeyHint> = everywhere.iter().collect();
+    loop {
+        let laid = lay_out(&screen[..screen_count], &everywhere, width);
+        if laid.len() <= rows {
+            return laid;
+        }
+        if let Some(at) = everywhere.iter().position(|k| k.keys == "I") {
+            everywhere.remove(at);
+        } else if screen_count > 0 {
+            screen_count -= 1;
+        } else if let Some(at) = everywhere.iter().rposition(|k| !protected(k)) {
+            everywhere.remove(at);
+        } else {
+            let mut laid = laid;
+            laid.truncate(rows);
+            return laid;
+        }
+    }
+}
+
+struct Rows {
+    rows: Vec<Row>,
+    used: usize,
+    width: usize,
+}
+
+impl Rows {
+    fn place(&mut self, item: Pair) {
+        let need = width_of(item);
+        if self.used > 0 && self.used + 2 + need > self.width {
+            self.rows.push(Vec::new());
+            self.used = 0;
+        }
+        self.used += if self.used == 0 { need } else { 2 + need };
+        self.rows.last_mut().expect("a row").push(item);
+    }
+
+    fn break_row(&mut self) {
+        self.rows.push(Vec::new());
+        self.used = 0;
+    }
+}
+
+fn lay_out(screen: &[KeyHint], everywhere: &[&KeyHint], width: usize) -> Vec<Row> {
+    let mut out = Rows {
+        rows: vec![Vec::new()],
+        used: 0,
+        width,
+    };
+    for hint in screen {
+        out.place(pair(hint));
+    }
+    for (at, hint) in everywhere.iter().enumerate() {
+        let item = pair(hint);
+        if at == 0 && !screen.is_empty() {
+            // The divider stays with the key after it. A break replaces it.
+            let both = 2 + width_of(DIVIDER) + 2 + width_of(item);
+            if out.used + both <= width {
+                out.place(DIVIDER);
+            } else {
+                out.break_row();
+            }
+        }
+        out.place(pair(hint));
+    }
+    out.rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [ScreenKind; 12] = [
+        ScreenKind::DagList,
+        ScreenKind::DagView,
+        ScreenKind::Log,
+        ScreenKind::Code,
+        ScreenKind::Today,
+        ScreenKind::Week,
+        ScreenKind::Variables,
+        ScreenKind::VariableDetail,
+        ScreenKind::Connections,
+        ScreenKind::ConnectionDetail,
+        ScreenKind::Startup,
+        ScreenKind::StartupForced,
+    ];
+
+    fn text(rows: &[Row]) -> String {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(k, l)| {
+                        if l.is_empty() {
+                            (*k).to_string()
+                        } else {
+                            format!("{k} {l}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn every_screen_has_keys() {
+        for kind in ALL {
+            for vim in [false, true] {
+                let keys = screen_keys(kind, vim);
+                assert!(!keys.is_empty(), "{kind:?}");
+                for k in keys {
+                    assert!(!k.keys.is_empty() && !k.label.is_empty() && !k.help.is_empty());
+                }
+            }
+        }
+        assert!(
+            screen_keys(ScreenKind::DagList, false)
+                .iter()
+                .any(|k| k.keys == "Tab")
+        );
+        assert!(
+            !screen_keys(ScreenKind::DagView, false)
+                .iter()
+                .any(|k| k.keys == "Tab" || k.keys == "T" || k.keys == "P")
+        );
+        let view = |vim| screen_keys(ScreenKind::DagView, vim);
+        assert!(
+            view(false)
+                .iter()
+                .any(|k| k.keys == "l" && k.label == "log")
+        );
+        assert!(view(true).iter().any(|k| k.keys == "L" && k.label == "log"));
+    }
+
+    #[test]
+    fn everywhere_differs_between_the_top_level_and_drilled_in() {
+        let top: Vec<_> = everywhere_keys(true).iter().map(|k| k.keys).collect();
+        assert_eq!(top, ["1-4", "i", "I", "z", "?", "q"]);
+        let drilled: Vec<_> = everywhere_keys(false).iter().map(|k| k.keys).collect();
+        assert_eq!(drilled, ["Esc", "i", "I", "z", "W", "?"]);
+    }
+
+    #[test]
+    fn fit_drops_the_instance_list_key_before_any_other_key() {
+        for top in [true, false] {
+            let screen = screen_keys(ScreenKind::DagList, false);
+            let everywhere = everywhere_keys(top);
+            let full = text(&fit(&screen, &everywhere, 400, 1));
+            assert!(full.contains("I instances"), "{full}");
+            let width = full.chars().count() as u16 - 1;
+            let shorter = text(&fit(&screen, &everywhere, width, 1));
+            assert!(!shorter.contains("I instances"), "{shorter}");
+            let others = full.replace("I instances  ", "");
+            assert_eq!(shorter, others, "only I should have left");
+        }
+    }
+
+    #[test]
+    fn fit_drops_least_important_first_and_keeps_help_and_back() {
+        let screen = screen_keys(ScreenKind::DagList, false);
+        for top in [true, false] {
+            let everywhere = everywhere_keys(top);
+            let full = text(&fit(&screen, &everywhere, 400, 1));
+            assert!(
+                full.contains('│') && full.contains(screen.last().unwrap().label),
+                "{full}"
+            );
+            let mut last = usize::MAX;
+            for width in [200u16, 120, 100, 80, 60, 40, 24, 16] {
+                let rows = fit(&screen, &everywhere, width, 1);
+                let shown = text(&rows);
+                let back = if top { "q quit" } else { "Esc back" };
+                assert!(
+                    shown.contains("? help") && shown.contains(back),
+                    "{width}: {shown}"
+                );
+                let count = rows[0].len();
+                assert!(count <= last, "{width}: {shown}");
+                last = count;
+            }
+            // The first screen key outlives the last one.
+            let narrow = text(&fit(&screen, &everywhere, 75, 1));
+            assert!(narrow.starts_with("⏎ open"), "{narrow}");
+            assert!(!narrow.contains(screen.last().unwrap().label), "{narrow}");
+        }
+    }
+
+    #[test]
+    fn fit_drops_everywhere_keys_only_after_every_screen_key() {
+        let screen = screen_keys(ScreenKind::Log, false);
+        let everywhere = everywhere_keys(false);
+        let rows = fit(&screen, &everywhere, 30, 1);
+        let shown = text(&rows);
+        assert!(
+            shown.contains("? help") && shown.contains("Esc back"),
+            "{shown}"
+        );
+        assert!(!shown.contains("│"), "{shown}");
+    }
+
+    #[test]
+    fn two_rows_hold_more_than_one() {
+        let screen = screen_keys(ScreenKind::DagList, false);
+        let everywhere = everywhere_keys(true);
+        let one = fit(&screen, &everywhere, 80, 1);
+        let two = fit(&screen, &everywhere, 80, 2);
+        assert_eq!(one.len(), 1);
+        assert_eq!(two.len(), 2);
+        let count = |rows: &[Row]| rows.iter().map(Vec::len).sum::<usize>();
+        assert!(count(&two) > count(&one));
+        for row in &two {
+            let width: usize = row
+                .iter()
+                .map(|(k, l)| k.chars().count() + 1 + l.chars().count())
+                .sum::<usize>()
+                + 2 * row.len().saturating_sub(1);
+            assert!(width <= 80 + 2, "{row:?}");
+        }
+    }
+}

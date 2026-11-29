@@ -1,14 +1,20 @@
-use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
 
-use crate::model::{Detail, Dialog, Model, Overlay, Screen};
-use crate::ui::{startup, theme};
+use crate::logic::keys::{ScreenKind, fit, screen_keys};
+use crate::model::{Dialog, Model, Overlay};
+use crate::ui::theme;
+
+/// Rows of keys in the keys box: two when the terminal is tall enough.
+pub fn key_rows(terminal_height: u16) -> u16 {
+    if terminal_height >= 30 { 2 } else { 1 }
+}
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let moves = if model.ui.vim_mode {
-        "↑↓/jk move"
-    } else {
-        "↑↓ move"
-    };
     let text = if let Some(overlay) = &model.ui.overlay {
         match overlay {
             Overlay::Mapped { .. } => "⏎ pick  ↑↓ move  PgUp/PgDn page  Esc close",
@@ -17,266 +23,211 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back",
             Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close",
         }
-        .to_string()
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
             Dialog::Text { .. } => "Esc close  ↑↓ scroll",
             Dialog::TagList { .. } => "⏎ filter  ↑↓ move  Esc close",
+            Dialog::Instances { .. } => "⏎ switch  ↑↓ move  Esc close",
             Dialog::TagEdit { input: Some(_), .. } => "⏎ add  Esc cancel",
             Dialog::TagEdit { .. } => "a add  d remove  ↑↓ move  Esc save",
         }
-        .to_string()
-    } else if startup::visible(model) {
-        format!("{moves}  i next instance  r recheck  S startup  z time zone  ? help  q quit")
     } else {
-        match model.nav.base() {
-            Screen::DagDetails { .. } => details_legend(model.ui.vim_mode, area.width),
-            Screen::TaskLog { .. } => log_legend(area.width),
-            Screen::Code { .. } => code_legend(area.width),
-            Screen::Today { .. } => today_legend(model.ui.vim_mode, area.width),
-            Screen::Week { .. } => week_legend(model.ui.vim_mode, area.width),
-            Screen::Variables { .. } | Screen::Connections { .. } => {
-                varconn_legend(model, area.width)
-            }
-            _ => list_legend(moves, area.width),
-        }
+        let kind = ScreenKind::of(model);
+        let rows = fit(
+            &screen_keys(kind, model.ui.vim_mode),
+            &kind.everywhere(),
+            area.width,
+            area.height,
+        );
+        let lines: Vec<Line> = rows
+            .into_iter()
+            .map(|row| {
+                let mut spans = Vec::new();
+                for (at, (keys, label)) in row.into_iter().enumerate() {
+                    if at > 0 {
+                        spans.push(Span::raw("  "));
+                    }
+                    if label.is_empty() {
+                        spans.push(Span::styled(keys, theme::SECONDARY));
+                    } else {
+                        spans.push(Span::raw(keys));
+                        spans.push(Span::styled(format!(" {label}"), theme::SECONDARY));
+                    }
+                }
+                Line::from(spans)
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), area);
+        return;
     };
     f.render_widget(Paragraph::new(Line::styled(text, theme::SECONDARY)), area);
-}
-
-/// The DAG list keys, cut down step by step to fit `width`. Every step keeps
-/// `s`, `W`, `?` and `q`.
-fn list_legend(moves: &str, width: u16) -> String {
-    let options = [
-        format!(
-            "⏎ open  {moves}  g/G ends  s schedule  v variables  c connections  W web UI  0–9 tag  # tags  T edit tags  P paused  i instance  S startup  z time zone  ? help  q quit"
-        ),
-        format!(
-            "⏎ open  {moves}  s schedule  v variables  c connections  W web UI  0–9 tag  # tags  T edit tags  P paused  i instance  ? help  q quit"
-        ),
-        "⏎ open  s schedule  v variables  c connections  W web UI  # tags  T tags  P paused  i instance  ? help  q quit".to_string(),
-        "⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit".to_string(),
-        "⏎ open  s schedule  v vars  c conns  W web  # tags  ? help  q quit".to_string(),
-        "⏎ s v c W #  ? help  q quit".to_string(),
-    ];
-    let fits = |s: &&String| s.chars().count() <= usize::from(width);
-    options.iter().find(fits).unwrap_or(&options[5]).clone()
-}
-
-/// The log keys, cut down step by step to fit `width`.
-fn log_legend(width: u16) -> String {
-    let options = [
-        "e error  n/N next/prev  [ ] tries  f follow  ⏎ open file  c copy  o pager  Esc back",
-        "e error  n/N next/prev  [ ] tries  f follow  ⏎ open  c copy  o pager  Esc back",
-        "e n/N errors  [ ] tries  f follow  ⏎ open  c o  Esc back",
-        "e n/N  [ ]  f  ⏎  c o  Esc back",
-    ];
-    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
-    (*options.iter().find(fits).unwrap_or(&options[3])).to_string()
-}
-
-/// The code keys, cut down step by step to fit `width`.
-fn code_legend(width: u16) -> String {
-    let options = [
-        "↑↓ scroll  Tab imports  o open local  ⏎ open import  Esc back",
-        "↑↓ scroll  Tab imports  o open  ⏎ open import  Esc back",
-        "↑↓  Tab  o  ⏎  Esc back",
-    ];
-    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
-    (*options.iter().find(fits).unwrap_or(&options[2])).to_string()
-}
-
-/// The Today keys, cut down step by step to fit `width`.
-fn today_legend(vim: bool, width: u16) -> String {
-    let hour = if vim { "←→/hl hour" } else { "←→ hour" };
-    let options = [
-        format!("{hour}  +/- zoom  t today  Tab week  ⏎ open run  Esc back"),
-        format!("{hour}  +/- zoom  t today  ⏎ open run  Esc back"),
-        "←→  +/-  t  ⏎  Esc back".to_string(),
-    ];
-    let fits = |s: &&String| s.chars().count() <= usize::from(width);
-    options.iter().find(fits).unwrap_or(&options[2]).clone()
-}
-
-/// The Week keys, cut down step by step to fit `width`.
-fn week_legend(vim: bool, width: u16) -> String {
-    let day = if vim { "←→/hl day" } else { "←→ day" };
-    let options = [
-        format!("{day}  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back"),
-        format!("{day}  t today  Tab timeline  ⏎ open  Esc back"),
-        "←→  t  Tab  ⏎  Esc back".to_string(),
-    ];
-    let fits = |s: &&String| s.chars().count() <= usize::from(width);
-    options.iter().find(fits).unwrap_or(&options[2]).clone()
-}
-
-/// The variables and connections keys, cut down step by step to fit `width`.
-fn varconn_legend(model: &Model, width: u16) -> String {
-    let variables = matches!(model.nav.base(), Screen::Variables { .. });
-    let options: [&str; 3] = match (&model.varconn.detail, variables) {
-        (Some(Detail::Variable { .. }), _) => [
-            "↑↓ scroll  r reveal  y copy value  Esc back",
-            "↑↓  r  y  Esc back",
-            "Esc back",
-        ],
-        (Some(Detail::Connection { .. }), _) => [
-            "↑↓ scroll  r reveal  Esc back",
-            "↑↓  r  Esc back",
-            "Esc back",
-        ],
-        (None, true) => [
-            "⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help",
-            "⏎ view  y copy  r reveal  Tab  Esc back",
-            "⏎  y  r  Tab  Esc back",
-        ],
-        (None, false) => [
-            "⏎ view  ↑↓ move  Tab variables  Esc back  ? help",
-            "⏎ view  Tab  Esc back",
-            "⏎  Tab  Esc back",
-        ],
-    };
-    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
-    (*options.iter().find(fits).unwrap_or(&options[2])).to_string()
-}
-
-/// The details keys, cut down step by step to fit `width`.
-fn details_legend(vim: bool, width: u16) -> String {
-    let log = if vim { "L" } else { "l" };
-    let (runs, tasks) = if vim {
-        ("↔/hl run", "↑↓/jk task")
-    } else {
-        ("↔ run", "↑↓ task")
-    };
-    let options = [
-        format!(
-            "{runs}  {tasks}  ⏎ open  R templates  X xcom  E events  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
-        ),
-        format!(
-            "{runs}  {tasks}  ⏎ open  R X E views  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
-        ),
-        format!(
-            "↔ ↑↓ ⏎  R X E  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
-        ),
-        format!("↔ ↑↓ ⏎  R X E {log} c  [ ]  s W  Esc back  ? help"),
-    ];
-    let fits = |s: &&String| s.chars().count() <= usize::from(width);
-    options.iter().find(fits).unwrap_or(&options[3]).clone()
 }
 
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
-    use crate::model::Model;
+    use crate::logic::keys::{ScreenKind, fit, screen_keys};
+    use crate::model::{Model, Tab};
     use crate::ui::testing::render_to_string;
 
-    #[test]
-    fn the_details_legend_lists_the_view_keys_and_shrinks_to_fit() {
-        let full = super::details_legend(false, 120);
-        assert_eq!(
-            full,
-            "↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
-        );
-        assert!(super::details_legend(true, 120).contains("L log"));
-        for width in [80, 70, 40, 20] {
-            let text = super::details_legend(false, width);
-            assert!(
-                text.contains("Esc back") && text.contains("? help"),
-                "{text}"
-            );
-            assert!(text.contains('s') && text.contains('W'), "{text}");
-        }
-        let at_80 = super::details_legend(false, 80);
-        assert!(at_80.chars().count() <= 80, "{at_80}");
-        assert!(
-            at_80.contains("s schedule") && at_80.contains("W web UI"),
-            "{at_80}"
-        );
-        assert!(super::details_legend(false, 70).chars().count() <= 70);
-        assert!(super::details_legend(true, 120).starts_with("↔/hl run  ↑↓/jk task"));
-    }
-
-    fn list_footer(width: u16) -> String {
+    fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
         m.instances[0].last_refreshed = Some(m.now);
-        let out = render_to_string(width, 24, |f| crate::ui::render(f, &m));
-        out.lines().last().unwrap().to_string()
+        m
+    }
+
+    /// The text of the keys box's rows.
+    fn keys_box(m: &Model, width: u16, height: u16) -> Vec<String> {
+        let out = render_to_string(width, height, |f| crate::ui::render(f, m));
+        crate::ui::testing::keys_box_rows(&out)
+    }
+
+    fn joined(m: &Model, width: u16, rows: u16) -> Vec<String> {
+        let kind = ScreenKind::of(m);
+        fit(
+            &screen_keys(kind, m.ui.vim_mode),
+            &kind.everywhere(),
+            width - 4,
+            rows,
+        )
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|(k, l)| {
+                    if l.is_empty() {
+                        k.to_string()
+                    } else {
+                        format!("{k} {l}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .collect()
     }
 
     #[test]
-    fn the_list_legend_leads_with_the_screens_and_the_web_ui() {
-        assert_eq!(
-            list_footer(120),
-            "⏎ open  s schedule  v variables  c connections  W web UI  # tags  T tags  P paused  i instance  ? help  q quit"
-        );
-        let wide = list_footer(200);
-        for key in [
-            "g/G ends",
-            "S startup",
-            "z time zone",
-            "0–9 tag",
-            "T edit tags",
-        ] {
-            assert!(wide.contains(key), "{wide}");
-        }
-        for width in [80, 60, 30] {
-            let text = list_footer(width);
-            assert!(text.chars().count() <= usize::from(width), "{text}");
-            for key in ["s", "W", "? help", "q quit"] {
-                assert!(text.contains(key), "{width}: {text}");
+    fn keys_box_matches_the_table() {
+        let mut m = model();
+        for vim in [false, true] {
+            m.ui.vim_mode = vim;
+            for tab in [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections] {
+                m.nav.set_tab(tab);
+                for (w, h) in [(80, 24), (120, 24), (100, 30)] {
+                    let rows = if h >= 30 { 2 } else { 1 };
+                    let mut want = joined(&m, w, rows);
+                    want.retain(|r| !r.is_empty());
+                    assert_eq!(keys_box(&m, w, h), want, "{tab:?} {w}x{h}");
+                }
             }
         }
     }
 
     #[test]
-    fn the_variables_legend_names_reveal_and_copy_and_shrinks_to_fit() {
-        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
-        let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.nav.push(crate::model::Screen::Variables { selected: 0 });
-        assert_eq!(
-            super::varconn_legend(&m, 120),
-            "⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help"
-        );
-        let narrow = super::varconn_legend(&m, 50);
-        assert!(
-            narrow.contains("Esc back") && narrow.chars().count() <= 50,
-            "{narrow}"
-        );
-        m.nav.pop();
-        m.nav
-            .push(crate::model::Screen::Connections { selected: 0 });
-        assert!(super::varconn_legend(&m, 120).contains("Tab variables"));
+    fn two_rows_only_when_30_tall() {
+        let m = model();
+        let rows = |h| {
+            let out = render_to_string(80, h, |f| crate::ui::render(f, &m));
+            let lines: Vec<&str> = out.lines().collect();
+            lines.len() - lines.iter().position(|l| l.starts_with("┌ Keys")).unwrap() - 2
+        };
+        assert_eq!(rows(29), 1);
+        assert_eq!(rows(30), 2);
+        assert_eq!(super::key_rows(24), 1);
+        assert_eq!(super::key_rows(30), 2);
     }
 
     #[test]
-    fn the_code_legend_lists_its_keys() {
-        assert_eq!(
-            super::code_legend(120),
-            "↑↓ scroll  Tab imports  o open local  ⏎ open import  Esc back"
-        );
-        assert!(super::code_legend(30).contains("Esc back"));
+    fn the_list_keys_keep_the_tabs_help_and_quit_at_80_columns() {
+        let rows = keys_box(&model(), 80, 24);
+        for key in ["1-4 tabs", "? help", "q quit", "⏎ open"] {
+            assert!(rows[0].contains(key), "{rows:?}");
+        }
+        assert!(rows[0].chars().count() <= 76, "{rows:?}");
     }
 
     #[test]
-    fn the_log_legend_lists_its_keys_and_shrinks_to_fit() {
-        assert_eq!(
-            super::log_legend(120),
-            "e error  n/N next/prev  [ ] tries  f follow  ⏎ open file  c copy  o pager  Esc back"
-        );
-        for width in [70, 50, 30] {
-            let text = super::log_legend(width);
-            assert!(text.contains("Esc back"), "{text}");
-            assert!(text.chars().count() <= width.into() || width < 32, "{text}");
+    fn the_web_ui_key_survives_80_columns_on_every_tab() {
+        let mut m = model();
+        for tab in [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections] {
+            m.nav.set_tab(tab);
+            let rows = keys_box(&m, 80, 24);
+            assert!(rows[0].contains("W web UI"), "{tab:?} {rows:?}");
         }
     }
 
     #[test]
-    fn the_legend_at_80_columns_keeps_the_screens_the_web_ui_help_and_quit() {
-        assert_eq!(
-            list_footer(80),
-            "⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit"
+    fn the_variables_keys_name_reveal_and_copy() {
+        let mut m = model();
+        m.nav.set_tab(Tab::Variables);
+        let rows = keys_box(&m, 120, 24);
+        for key in ["⏎ view", "r reveal", "y copy", "Esc back"] {
+            assert!(rows[0].contains(key), "{rows:?}");
+        }
+        m.nav.set_tab(Tab::Connections);
+        let rows = keys_box(&m, 120, 24);
+        assert!(
+            rows[0].starts_with("⏎ view") && !rows[0].contains("reveal"),
+            "{rows:?}"
         );
+    }
+
+    #[test]
+    fn dag_view_keeps_the_log_key_at_80_columns() {
+        let mut m = model();
+        m.open_details("daily".into());
+        let rows = keys_box(&m, 80, 24);
+        assert!(rows[0].starts_with("l log  ⏎ open"), "{rows:?}");
+        m.ui.vim_mode = true;
+        assert!(keys_box(&m, 80, 24)[0].starts_with("L log"));
+    }
+
+    fn startup_model() -> Model {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        Model::from_config(&config, chrono_tz::Tz::UTC)
+    }
+
+    #[test]
+    fn the_startup_panel_shows_the_startup_keys_and_no_esc() {
+        let rows = keys_box(&startup_model(), 100, 24);
+        assert!(
+            rows[0].contains("r recheck") && rows[0].contains("S startup"),
+            "{rows:?}"
+        );
+        assert!(
+            !rows[0].contains("1-4") && !rows[0].contains("Esc"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[0].contains("? help") && rows[0].contains("q quit"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_forced_startup_panel_shows_esc_close() {
+        let mut m = model();
+        m.ui.startup_forced = true;
+        let rows = keys_box(&m, 100, 24);
+        assert!(
+            rows[0].contains("Esc close") && rows[0].contains("q quit"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn esc_does_what_the_startup_hints_say() {
+        use crate::handlers::keyboard::{KeyOutcome, handle_key};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let mut m = startup_model();
+        assert_eq!(handle_key(&mut m, esc), KeyOutcome::Quit);
+        let mut m = model();
+        m.ui.startup_forced = true;
+        assert_eq!(handle_key(&mut m, esc), KeyOutcome::Continue);
+        assert!(!m.ui.startup_forced);
     }
 }

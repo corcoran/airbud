@@ -20,6 +20,7 @@ const CHROME_ROWS: u16 = 6;
 const LABEL_SPACING: usize = 10;
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    let area = crate::ui::frame::render_schedule_tabs(f, area, true);
     let Some(frame) = model.today_frame(area.width) else {
         return;
     };
@@ -90,12 +91,11 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
 fn header(model: &Model, frame: &today::Frame, width: usize) -> Line<'static> {
     let instance = model.selected_instance();
-    let name = instance.map_or("", |i| i.name.as_str());
     let tz = model.tz;
     let start = frame.start.with_timezone(&tz);
     let head = |cell: &str| {
         format!(
-            " {name} ▸ Schedule · Today   {} {}   {} → {}   {} {cell}",
+            " {} {}   {} → {}   {} {cell}",
             start.format("%a %Y-%m-%d"),
             zone_name(tz),
             clock(frame.start, tz),
@@ -108,7 +108,7 @@ fn header(model: &Model, frame: &today::Frame, width: usize) -> Line<'static> {
     } else {
         head("min/cell")
     };
-    let mut spans = vec![Span::styled(text, theme::HEADER)];
+    let mut spans = vec![Span::styled(text, theme::SECONDARY)];
     if instance.is_some_and(|i| i.today.loaded.is_none()) {
         spans.push(Span::styled("   loading…", theme::SECONDARY));
     }
@@ -394,16 +394,35 @@ mod tests {
         );
         crate::ui::testing::know_zones(&mut m, "UTC");
         m.instances[0].last_refreshed = Some(m.now);
-        m.nav.push(Screen::Today {
+        m.nav.set_tab(crate::model::Tab::Schedule);
+        *m.nav.base_mut() = Screen::Today {
             start: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
             cell_minutes: 15,
             scroll_row: 0,
-        });
+        };
         m
     }
 
     fn draw(m: &Model, w: u16, h: u16) -> String {
         render_to_string(w, h, |f| crate::ui::render(f, m))
+    }
+
+    /// The rows inside the main box, under the `Today · Week` row.
+    fn body(m: &Model, w: u16, h: u16) -> String {
+        let lines = crate::ui::testing::main_box_lines(&draw(m, w, h));
+        assert_eq!(lines[0], " Today · Week");
+        lines[1..].join("\n")
+    }
+
+    #[test]
+    fn schedule_sub_row_shows_today_week() {
+        let m = model();
+        let full = draw(&m, 120, 30);
+        let lines: Vec<&str> = full.lines().collect();
+        assert!(lines[4].starts_with("│ Today · Week"), "{full}");
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        assert!(b[(2, 4)].modifier.contains(Modifier::REVERSED), "Today");
+        assert!(!b[(10, 4)].modifier.contains(Modifier::REVERSED), "Week");
     }
 
     #[test]
@@ -413,51 +432,58 @@ mod tests {
 
     #[test]
     fn the_header_names_the_window_and_the_cell_size() {
-        let out = draw(&model(), 100, 30);
-        let head = out.lines().nth(1).unwrap();
+        let out = body(&model(), 102, 30);
         assert_eq!(
-            head,
-            " production ▸ Schedule · Today   Sat 2026-11-28 UTC   00:00 → 18:00   15 min per cell"
+            out.lines().next().unwrap(),
+            " Sat 2026-11-28 UTC   00:00 → 18:00   15 min per cell"
+        );
+        let full = draw(&model(), 100, 30);
+        assert!(
+            full.lines()
+                .nth(3)
+                .unwrap()
+                .starts_with("┌ Schedule · Today "),
+            "{full}"
         );
     }
 
     #[test]
     fn the_window_ends_at_midnight_when_it_is_a_whole_day() {
-        let out = draw(&model(), 140, 30);
+        let out = body(&model(), 142, 30);
         assert!(out.contains("00:00 → 24:00   15 min per cell"), "{out}");
     }
 
     #[test]
     fn the_legend_row_and_key_row_match_the_mockup() {
-        let out = draw(&model(), 140, 30);
-        let lines: Vec<&str> = out.lines().collect();
+        let out = body(&model(), 142, 30);
         assert_eq!(
-            lines[lines.len() - 2],
+            out.lines().last().unwrap(),
             " █ ran  █ failed  █ running  ░ expected (length from recent runs)  ▒ runs every few minutes  │ now 09:10"
         );
+        let full = draw(&model(), 150, 30);
         assert_eq!(
-            lines[lines.len() - 1],
-            "←→ hour  +/- zoom  t today  Tab week  ⏎ open run  Esc back"
+            crate::ui::testing::keys_box_rows(&full)[0],
+            "←→ hour  W web UI  +/- zoom  t today  Tab week  ⏎ open run  ↑↓ rows  Esc back  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit"
         );
     }
 
     #[test]
     fn the_axis_has_hour_labels_and_a_now_cross() {
-        let out = draw(&model(), 100, 30);
+        let out = body(&model(), 102, 30);
         let lines: Vec<&str> = out.lines().collect();
         assert!(
-            lines[3].contains("00:00") && lines[3].contains("03:00"),
+            lines[2].contains("00:00") && lines[2].contains("03:00"),
             "{}",
-            lines[3]
+            lines[2]
         );
         // 09:10 is cell 36 of a timeline that starts after the 18-column name and schedule
         let col = 1 + 18 + 1 + 7 + 1 + 36;
-        assert_eq!(lines[4].chars().nth(col), Some('┼'), "{}", lines[4]);
+        assert_eq!(lines[3].chars().nth(col), Some('┼'), "{}", lines[3]);
     }
 
     #[test]
     fn rows_show_runs_bands_expected_runs_and_the_now_line() {
-        let out = draw(&model(), 100, 30);
+        let out = body(&model(), 102, 30);
         let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap().to_string();
         let timeline = |l: &str| l.chars().skip(1 + 18 + 1 + 7 + 1).collect::<String>();
         let busy = timeline(&row("coast_price_data"));
@@ -478,10 +504,10 @@ mod tests {
 
     #[test]
     fn rows_are_ordered_by_first_run_and_empty_ones_come_last() {
-        let out = draw(&model(), 140, 30);
+        let out = body(&model(), 142, 30);
         let names: Vec<&str> = out
             .lines()
-            .skip(5)
+            .skip(4)
             .take(10)
             .filter_map(|l| l.split_whitespace().next())
             .collect();
@@ -493,7 +519,7 @@ mod tests {
 
     #[test]
     fn long_names_are_cut_with_an_ellipsis() {
-        let out = draw(&model(), 140, 30);
+        let out = body(&model(), 142, 30);
         assert!(out.contains("internal_timescaledb_daily_back…"), "{out}");
     }
 
@@ -519,26 +545,26 @@ mod tests {
     #[test]
     fn the_cursor_row_is_highlighted_and_scrolls_into_view() {
         let mut m = model();
-        let buf = render_to_buffer(100, 12, |f| crate::ui::render(f, &m));
-        assert!(buf[(2, 5)].modifier.contains(Modifier::REVERSED));
+        let buf = render_to_buffer(100, 19, |f| crate::ui::render(f, &m));
+        assert!(buf[(2, 9)].modifier.contains(Modifier::REVERSED));
         // Four DAG rows fit; the cursor on the 8th pushes the first ones off
         if let Screen::Today { scroll_row, .. } = m.nav.base_mut() {
             *scroll_row = 7;
         }
-        let out = draw(&m, 100, 12);
+        let out = body(&m, 102, 19);
         assert!(out.contains("coast_daily_batc"), "{out}");
         assert!(!out.contains("coast_price_data"), "{out}");
-        let buf = render_to_buffer(100, 12, |f| crate::ui::render(f, &m));
-        assert!(buf[(2, 8)].modifier.contains(Modifier::REVERSED));
+        let buf = render_to_buffer(100, 19, |f| crate::ui::render(f, &m));
+        assert!(buf[(2, 12)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
     fn a_narrow_terminal_shrinks_the_name_then_the_cells() {
         let mut m = model();
-        m.nav.pop();
+        m.nav = crate::model::Nav::new();
         m.ui.width = 80;
-        m.open_today();
-        let out = draw(&m, 80, 30);
+        m.open_tab(crate::model::Tab::Schedule);
+        let out = body(&m, 80, 30);
         assert!(out.contains("30 min"), "{out}");
         for line in out.lines() {
             assert!(line.chars().count() <= 80, "{line}");
@@ -548,7 +574,7 @@ mod tests {
             row.starts_with(" weather_histori… "),
             "name is 16 wide: {row}"
         );
-        let tiny = draw(&model(), 40, 12);
+        let tiny = draw(&model(), 40, 18);
         assert!(tiny.contains("Schedule"), "{tiny}");
     }
 
@@ -556,23 +582,21 @@ mod tests {
     fn loading_is_said_until_the_first_answer() {
         let mut m = model();
         m.instances[0].today.loaded = None;
-        assert!(draw(&m, 140, 30).contains("loading…"));
-        assert!(!draw(&model(), 140, 30).contains("loading…"));
+        assert!(body(&m, 142, 30).contains("loading…"));
+        assert!(!body(&model(), 142, 30).contains("loading…"));
     }
 
     #[test]
     fn the_legend_follows_vim_mode_and_width() {
         let mut m = model();
         m.ui.vim_mode = true;
+        let full = draw(&m, 140, 30);
         assert!(
-            draw(&m, 140, 30)
-                .lines()
-                .last()
-                .unwrap()
-                .starts_with("←→/hl hour")
+            crate::ui::testing::keys_box_rows(&full)[0].starts_with("←→/hl hour"),
+            "{full}"
         );
-        let narrow = draw(&model(), 40, 12);
-        assert!(narrow.lines().last().unwrap().contains("Esc back"));
+        let narrow = draw(&model(), 40, 18);
+        assert!(crate::ui::testing::keys_box_rows(&narrow)[0].contains("? help"));
     }
     #[test]
     fn no_text_is_dark_gray() {

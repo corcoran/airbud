@@ -11,13 +11,17 @@ const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml
 const WAIT: Duration = Duration::from_secs(30);
 
 fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
+    spawn_wide(name, 140)
+}
+
+fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
     let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let tui = Tui::spawn(
         Path::new(BIN),
         &["--config", CONFIG, "--cache-dir", &arg],
-        140,
+        cols,
         40,
         &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
     )
@@ -37,7 +41,7 @@ fn open(tui: &mut Tui, dag_id: &str) {
     }
     assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
     tui.send("Enter").unwrap();
-    tui.wait_for(&format!("demo ▸ {dag_id}"), Duration::from_secs(5))
+    tui.wait_for(&format!("DAGs ▸ {dag_id}"), Duration::from_secs(5))
         .unwrap();
 }
 
@@ -53,8 +57,8 @@ fn reports_ingest_grid_shows_failed_load_rows() {
         let screen = tui.screen();
         let row = screen
             .lines()
-            .find(|l| l.trim_start().starts_with("load_rows"));
-        let ok = row.is_some_and(|l| l.trim_end().ends_with('✗'));
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"));
+        let ok = row.is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
         if !ok {
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -71,6 +75,37 @@ fn first_clock(line: &str) -> Option<String> {
             t.len() == 5 && t.as_bytes()[2] == b':' && t.replace(':', "").parse::<u32>().is_ok()
         })
         .map(str::to_string)
+}
+
+#[test]
+#[ignore]
+fn dag_view_has_grid_and_panel_boxes() {
+    let (mut tui, cache) = spawn_wide("details-boxes", 160);
+    open(&mut tui, "reports_ingest");
+    tui.wait_for("load_rows", WAIT).unwrap();
+    // 160 columns: the grid box and the panel box sit side by side
+    let screen = tui.screen();
+    let top = screen
+        .lines()
+        .find(|l| l.starts_with("┌ DAGs ▸ reports_ingest"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert_eq!(top.matches('┌').count(), 2, "{screen}");
+    assert!(top.contains("┌ DAG reports_ingest"), "{screen}");
+    // The grid box is the one with the focus
+    assert_eq!(
+        tui.fg_at("┌ DAGs ▸"),
+        Some(vt100::Color::Idx(6)),
+        "{screen}"
+    );
+    assert_eq!(
+        tui.fg_at("┌ DAG reports_ingest"),
+        Some(vt100::Color::Idx(244)),
+        "{screen}"
+    );
+    tui.send("Down").unwrap();
+    tui.wait_for("┌ Run 20", Duration::from_secs(5)).unwrap();
+    tui.send("q").unwrap();
+    let _ = std::fs::remove_dir_all(cache);
 }
 
 #[test]
@@ -92,7 +127,10 @@ fn the_newest_grid_column_has_the_lists_last_run_time() {
     let newest = |screen: &str| {
         let lines: Vec<&str> = screen.lines().collect();
         let bars = lines.iter().position(|l| l.contains("duration"))?;
-        let label = lines[bars.checked_sub(1)?].split_whitespace().last()?;
+        let label = lines[bars.checked_sub(1)?]
+            .trim_end_matches(['│', ' '])
+            .split_whitespace()
+            .last()?;
         Some(label.to_string())
     };
     let deadline = std::time::Instant::now() + WAIT;
@@ -114,9 +152,9 @@ fn the_details_header_shows_the_tags_without_hidden_ones() {
     let screen = tui.screen();
     let header = screen
         .lines()
-        .find(|l| l.contains("demo ▸ reports_ingest"))
+        .find(|l| l.contains("DAGs ▸ reports_ingest"))
         .unwrap();
-    assert!(header.ends_with("tags reports"), "{header}");
+    assert!(header.contains("tags reports "), "{header}");
     assert!(!header.contains("DEMO-"), "{header}");
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -144,8 +182,8 @@ fn to_failed_load_rows(tui: &mut Tui) {
         let screen = tui.screen();
         let row = screen
             .lines()
-            .find(|l| l.trim_start().starts_with("load_rows"));
-        let ok = row.is_some_and(|l| l.trim_end().ends_with('✗'));
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"));
+        let ok = row.is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
         if !ok {
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -164,7 +202,10 @@ fn cell_shows_task_instance_fields() {
     // The full task instance has arrived once the panel stops saying it is loading
     tui.wait_gone("loading the rest", WAIT).unwrap();
     let screen = tui.screen();
-    assert!(screen.contains("load_rows · run"), "{screen}");
+    assert!(
+        screen.contains("┌ Run 20") && screen.contains(" · load_rows"),
+        "{screen}"
+    );
     assert!(screen.contains("failed"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -192,8 +233,39 @@ fn code_view_lists_lib_import() {
     tui.wait_for("lib/db_helpers.py", Duration::from_secs(5))
         .unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_gone("Deployed source", Duration::from_secs(5))
+    tui.wait_gone("▸ code", Duration::from_secs(5)).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn code_view_has_source_and_imports_boxes() {
+    let (mut tui, cache) = spawn_wide("details-code-boxes", 120);
+    open(&mut tui, "reports_ingest");
+    tui.send("c").unwrap();
+    tui.wait_for("matches your local copy", WAIT).unwrap();
+    tui.wait_for("lib/db_helpers.py", Duration::from_secs(5))
         .unwrap();
+    let screen = tui.screen();
+    let top = screen
+        .lines()
+        .find(|l| l.starts_with("┌ DAGs ▸ reports_ingest ▸ code"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert_eq!(top.matches('┌').count(), 2, "{screen}");
+    assert!(top.contains("┌ Local imports"), "{screen}");
+    let cyan = Some(vt100::Color::Idx(6));
+    let gray = Some(vt100::Color::Idx(244));
+    assert_eq!(tui.fg_at("┌ DAGs ▸"), cyan, "{screen}");
+    assert_eq!(tui.fg_at("┌ Local imports"), gray, "{screen}");
+    tui.send("Tab").unwrap();
+    for _ in 0..50 {
+        if tui.fg_at("┌ Local imports") == cyan {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(tui.fg_at("┌ Local imports"), cyan, "{}", tui.screen());
+    assert_eq!(tui.fg_at("┌ DAGs ▸"), gray, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -230,11 +302,11 @@ fn i_on_the_code_screen_switches_instance_and_keeps_the_code() {
     let (mut tui, cache) = spawn_two("switch-code");
     open(&mut tui, "reports_ingest");
     tui.send("c").unwrap();
-    tui.wait_for("demo ▸ reports_ingest ▸", WAIT).unwrap();
-    tui.wait_for("Deployed source", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest ▸ code", WAIT).unwrap();
+    assert!(!tui.screen().contains("demo2"), "{}", tui.screen());
     tui.send("i").unwrap();
-    tui.wait_for("demo2 ▸ reports_ingest ▸", WAIT).unwrap();
-    tui.wait_for("Deployed source", WAIT).unwrap();
+    tui.wait_for("demo2", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest ▸ code", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -245,10 +317,11 @@ fn i_on_the_log_screen_switches_instance_and_keeps_the_log() {
     to_failed_load_rows(&mut tui);
     tui.wait_for("Try number", WAIT).unwrap();
     tui.send("l").unwrap();
-    tui.wait_for("demo ▸ reports_ingest ▸", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest ▸", WAIT).unwrap();
     tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
+    assert!(!tui.screen().contains("demo2"), "{}", tui.screen());
     tui.send("i").unwrap();
-    tui.wait_for("demo2 ▸ reports_ingest ▸", WAIT).unwrap();
+    tui.wait_for("demo2", WAIT).unwrap();
     tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -260,7 +333,8 @@ fn switching_instance_keeps_the_open_dag() {
     open(&mut tui, "reports_ingest");
     tui.wait_for("load_rows", WAIT).unwrap();
     tui.send("i").unwrap();
-    tui.wait_for("demo2 ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("demo2", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     tui.wait_for("load_rows", WAIT).unwrap();
     assert!(!tui.screen().contains("isn't on"), "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);

@@ -2,33 +2,33 @@
 source: src/ui/dag_list.rs
 expression: "draw(&loaded(), 120, 30)"
 ---
-airflow-tui   demo                                                                                  UTC · updated 0s ago
- tags  0 all  1 weather 2  2 coast 1  3 dwh 1  4 geo 1  5 isle 1  6 pricing 1
-   DAG                                sched     last run       last 10     next run     tags
- failing now
- ✗ broken_dag.py                      —         import error   —           —            —
-     ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_exist'
- ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗    tmrw 06:00   dwh
- ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗        tmrw 02:05   weather
- failed in the last 24h, ok now
- ! price_data_5_mins                  2m        ■ 09:08 1m     ■           09:12        ✗2 24h  coast pricing
- everything else
-   address_geocoding                  04:00     ■ 04:00 52m    ■           tmrw 04:00   geo
-   never_run                          manual    —              —           —
- ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶          10:05        isle
- ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■           —            weather
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-⏎ open  s schedule  v variables  c connections  W web UI  # tags  T tags  P paused  i instance  ? help  q quit
+┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                        demo   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ DAGs · 7 · 2 failing · 1 broken file ────────────────────────────────────────────────────────────────────────────────┐
+│ tags  all  weather 2  coast 1  dwh 1  geo 1  isle 1  pricing 1                                                       │
+│   DAG                                sched     last run       last 10     next run     tags                          │
+│ failing now                                                                                                          │
+│ ✗ broken_dag.py                      —         import error   —           —            —                             │
+│     ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_exist'                                      │
+│ ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗    tmrw 06:00   dwh                           │
+│ ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗        tmrw 02:05   weather                       │
+│ failed in the last 24h, ok now                                                                                       │
+│ ! price_data_5_mins                  2m        ■ 09:08 1m     ■           09:12        ✗2 24h  coast pricing         │
+│ everything else                                                                                                      │
+│   address_geocoding                  04:00     ■ 04:00 52m    ■           tmrw 04:00   geo                           │
+│   never_run                          manual    —              —           —                                          │
+│ ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶          10:05        isle                          │
+│ ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■           —            weather                       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ⏎ open  W web UI  ↑↓ move  Tab next tag  # tags  T edit tags  P paused  r recheck  S startup  │  1-4 tabs            │
+│ i instance  I instances  z time zone  ? help  q quit                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -277,6 +277,56 @@ impl Rule {
     }
 }
 
+/// The tag filter after `step` stops from `current`. The stops are "all" (`None`), then each
+/// tag of `row`. Stepping past either end wraps. A `current` that is not in `row` counts as "all".
+pub fn cycle(row: &[(String, usize)], current: Option<&str>, step: i32) -> Option<String> {
+    let at = current
+        .and_then(|c| {
+            row.iter()
+                .position(|(label, _)| label.to_lowercase() == c.to_lowercase())
+        })
+        .map_or(0, |i| i + 1);
+    let stops = row.len() as i32 + 1;
+    let next = (at as i32 + step).rem_euclid(stops) as usize;
+    next.checked_sub(1).map(|i| row[i].0.clone())
+}
+
+/// Which of `labels` to draw in `width` columns so `selected` is visible. Each label takes
+/// its length plus 2 for the gap before it. A `‹` or `›` takes 2 more where labels are cut off.
+/// The window starts as far left as it can, so it only scrolls once `selected` runs off the end.
+pub fn row_window(
+    labels: &[String],
+    selected: usize,
+    width: usize,
+) -> (std::ops::Range<usize>, bool, bool) {
+    let cost = |i: usize| labels[i].chars().count() + 2;
+    let end_from = |start: usize, room: usize| {
+        let mut used = 0;
+        let mut end = start;
+        while end < labels.len() && used + cost(end) <= room {
+            used += cost(end);
+            end += 1;
+        }
+        end
+    };
+    for start in 0..=selected.min(labels.len().saturating_sub(1)) {
+        let room = width.saturating_sub(if start > 0 { 2 } else { 0 });
+        let mut end = end_from(start, room);
+        if end < labels.len() {
+            end = end_from(start, room.saturating_sub(2));
+        }
+        if end > selected {
+            return (start..end, start > 0, end < labels.len());
+        }
+    }
+    let at = selected.min(labels.len().saturating_sub(1));
+    (
+        at..(at + 1).min(labels.len()),
+        at > 0,
+        at + 1 < labels.len(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,5 +497,53 @@ mod tests {
         assert_eq!(t.exact("a"), ["y"]);
         t.set_exact("a", Vec::new());
         assert!(t.all.is_empty());
+    }
+
+    fn row_of(names: &[&str]) -> Vec<(String, usize)> {
+        names.iter().map(|n| (n.to_string(), 1)).collect()
+    }
+
+    #[test]
+    fn cycle_visits_all_then_each_tag_and_wraps() {
+        let row = row_of(&["ops", "reports"]);
+        assert_eq!(cycle(&row, None, 1).as_deref(), Some("ops"));
+        assert_eq!(cycle(&row, Some("ops"), 1).as_deref(), Some("reports"));
+        assert_eq!(cycle(&row, Some("reports"), 1), None);
+        assert_eq!(cycle(&row, None, -1).as_deref(), Some("reports"));
+        assert_eq!(cycle(&row, Some("ops"), -1), None);
+        assert_eq!(cycle(&row, Some("REPORTS"), -1).as_deref(), Some("ops"));
+        assert_eq!(cycle(&row_of(&[]), None, 1), None);
+    }
+
+    #[test]
+    fn cycle_from_a_tag_not_in_the_row_starts_at_all() {
+        let row = row_of(&["ops"]);
+        assert_eq!(cycle(&row, Some("gone"), 1).as_deref(), Some("ops"));
+    }
+
+    #[test]
+    fn row_window_shows_everything_that_fits() {
+        let labels: Vec<String> = ["all", "ops 3"].map(String::from).to_vec();
+        assert_eq!(row_window(&labels, 0, 40), (0..2, false, false));
+    }
+
+    #[test]
+    fn row_window_keeps_the_selected_tag_in_view_with_many_tags() {
+        let mut labels = vec!["all".to_string()];
+        labels.extend((1..=30).map(|i| format!("{}{} {i}", "t".repeat(i % 18 + 2), i)));
+        let width = 80 - 4;
+        for selected in 0..labels.len() {
+            let (range, left, right) = row_window(&labels, selected, width);
+            assert!(range.contains(&selected), "{selected}: {range:?}");
+            assert_eq!(left, range.start > 0, "{selected}");
+            assert_eq!(right, range.end < labels.len(), "{selected}");
+            let used: usize = labels[range.clone()]
+                .iter()
+                .map(|l| l.chars().count() + 2)
+                .sum::<usize>()
+                + 2 * usize::from(left)
+                + 2 * usize::from(right);
+            assert!(used <= width, "{selected}: {used} > {width}");
+        }
     }
 }

@@ -2,33 +2,33 @@
 source: src/ui/schedule_week.rs
 expression: "draw(&model(), 120, 30)"
 ---
-airflow-tui   production                                                                            UTC · updated 0s ago
- production ▸ Schedule · Week   did every scheduled run happen, and on time?   UTC
-
-                                          Sun 22     Mon 23     Tue 24     Wed 25     Thu 26     Fri 27     Sat 28
-                                          ────────── ────────── ────────── ────────── ────────── ────────── ──────────
- coast_price_data_5_mins          2m      720 ✓      720 ✓      720 ✓      720 ✓      720 ✓      720 ✗2     276 so far
- sensors_forecast_ingestion       1h      24 ✓       24 ✓       24 ✓       21 ○3      24 ✓       24 ✓       9 so far
- weather_historical_daily         02:05   02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:30 ◷    02:05 ✓
- daily_dwh_raw_ingestion          06:00   06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✗    06:00 ✓    06:00 ✗
- internal_timescaledb_daily_back… 06:00   06:00 ✓    06:00 ✓    missed     06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓
- daily_dwh_transform_staging      10:00   10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ░
- isle_price_plan                  monthly ·          ·          ·          ·          ·          ·          next Dec 1
- manual_only                      manual  ·          ·          ·          ·          ·          ·          ·
- weather_sync_forecast_paused     04:00   ·          ·          ·          ·          ·          ·          ·
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- ✓ ran on time  ◷ started late  ✗ failed  ○ some runs missing  missed no run at all  ░ later today
-←→ day  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back
+┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                  production   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Schedule · Week ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Today · Week                                                                                                         │
+│ did every scheduled run happen, and on time?   UTC                                                                   │
+│                                                                                                                      │
+│                                         Sun 22     Mon 23     Tue 24     Wed 25     Thu 26     Fri 27     Sat 28     │
+│                                         ────────── ────────── ────────── ────────── ────────── ────────── ────────── │
+│ coast_price_data_5_mins         2m      720 ✓      720 ✓      720 ✓      720 ✓      720 ✓      720 ✗2     276 so far │
+│ sensors_forecast_ingestion      1h      24 ✓       24 ✓       24 ✓       21 ○3      24 ✓       24 ✓       9 so far   │
+│ weather_historical_daily        02:05   02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:30 ◷    02:05 ✓    │
+│ daily_dwh_raw_ingestion         06:00   06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✗    06:00 ✓    06:00 ✗    │
+│ internal_timescaledb_daily_bac… 06:00   06:00 ✓    06:00 ✓    missed     06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓    │
+│ daily_dwh_transform_staging     10:00   10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ░    │
+│ isle_price_plan                 monthly ·          ·          ·          ·          ·          ·          next Dec 1 │
+│ manual_only                     manual  ·          ·          ·          ·          ·          ·          ·          │
+│ weather_sync_forecast_paused    04:00   ·          ·          ·          ·          ·          ·          ·          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ ✓ ran on time  ◷ started late  ✗ failed  ○ some runs missing  missed no run at all  ░ later today                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ←→ day  W web UI  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back  │  1-4 tabs  i instance  I instances  z time zone │
+│ ? help  q quit                                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

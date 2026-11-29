@@ -19,12 +19,14 @@ pub fn switch_instance(model: &mut Model, index: usize) {
         return;
     }
     model.select_instance(index);
-    for screen in &mut model.nav.stack {
+    let mut stack = model.nav.active_stack().to_vec();
+    for screen in &mut stack {
         if let Screen::DagDetails { cursor, scroll, .. } = screen {
             *cursor = Default::default();
             *scroll = 0;
         }
     }
+    model.nav.replace_stack(stack);
     model.ui.reset_panel();
     model.ui.pending_run = None;
     model.log = LogState::default();
@@ -35,7 +37,8 @@ pub fn switch_instance(model: &mut Model, index: usize) {
 
 /// Checks the kept screens against the selected instance's data and sends
 /// what they still need. Called after a switch, and again when the instance
-/// sends its DAG list or answers about a run.
+/// sends its DAG list or answers about a run. Only the active tab is checked:
+/// the others hold just their root, which belongs to the whole instance.
 pub fn resume(model: &mut Model) {
     let Some(mut sent) = model.resume.take() else {
         return;
@@ -51,13 +54,13 @@ pub fn resume(model: &mut Model) {
         answer
     };
     let (stack, toast) = resolve_on_switch(
-        &model.nav.stack,
+        model.nav.active_stack(),
         &instance.name,
         &|dag_id| note(dag_known(instance, dag_id)),
         &|dag_id, run_id| note(run_known(instance, &sent, dag_id, run_id)),
     );
-    let dropped = stack != model.nav.stack;
-    model.nav.stack = stack;
+    let dropped = stack != model.nav.active_stack();
+    model.nav.replace_stack(stack);
     if let Some(message) = toast {
         model.ui.toasts.push(Toast::info(message));
     }
@@ -83,7 +86,7 @@ pub fn run_answered(model: &mut Model, dag_id: &str, run_id: &str, error: Option
     sent.runs
         .insert((dag_id.to_string(), run_id.to_string()), check);
     if let Some(error) = error.filter(|_| check == RunCheck::Failed) {
-        let log = model.nav.stack.iter().find_map(|s| match s {
+        let log = model.nav.active_stack().iter().find_map(|s| match s {
             Screen::TaskLog { key, try_number } if key.run_id == run_id => {
                 Some((key.clone(), *try_number))
             }
@@ -122,7 +125,7 @@ fn run_known(instance: &InstanceState, sent: &Resume, dag_id: &str, run_id: &str
 /// Asks the selected instance for what the kept screens show. Each kind of
 /// load goes out once per switch.
 fn send_loads(model: &mut Model, sent: &mut Resume) -> Option<()> {
-    let dag_id = model.nav.stack.iter().find_map(|s| match s {
+    let dag_id = model.nav.active_stack().iter().find_map(|s| match s {
         Screen::DagDetails { dag_id, .. } | Screen::Code { dag_id, .. } => Some(dag_id.clone()),
         Screen::TaskLog { key, .. } => Some(key.dag_id.clone()),
         _ => None,
@@ -138,7 +141,7 @@ fn send_loads(model: &mut Model, sent: &mut Resume) -> Option<()> {
         model.request_dag_loads(dag_id.clone());
         model.request_visible_tis();
     }
-    let has = |wanted: fn(&Screen) -> bool| model.nav.stack.iter().any(wanted);
+    let has = |wanted: fn(&Screen) -> bool| model.nav.active_stack().iter().any(wanted);
     if !sent.code_loaded && has(|s| matches!(s, Screen::Code { .. })) {
         sent.code_loaded = true;
         model.code = CodeState::new(fileloc, source_map(model));
@@ -147,7 +150,7 @@ fn send_loads(model: &mut Model, sent: &mut Resume) -> Option<()> {
             request: Request::LoadSource { dag_id, file_token },
         });
     }
-    let log_key = model.nav.stack.iter().find_map(|s| match s {
+    let log_key = model.nav.active_stack().iter().find_map(|s| match s {
         Screen::TaskLog { key, .. } => Some(key.clone()),
         _ => None,
     });
@@ -184,7 +187,7 @@ mod tests {
     use crate::config::Config;
     use crate::handlers::responses::apply;
     use crate::model::{
-        CodeState, DetailsState, GridCursor, LogState, Screen, ToastKind, WorkerCommand,
+        CodeState, DetailsState, GridCursor, LogState, Screen, Tab, ToastKind, WorkerCommand,
     };
     use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
 
@@ -295,7 +298,7 @@ mod tests {
         switch_instance(&mut m, 1);
         assert_eq!(m.selected, 1);
         assert_eq!(
-            m.nav.stack[1],
+            m.nav.active_stack()[1],
             fresh_details("etl"),
             "no cursor from alpha's runs"
         );
@@ -317,7 +320,7 @@ mod tests {
         m.nav.push(task_log("etl", "r1"));
         old_log(&mut m);
         switch_instance(&mut m, 1);
-        assert_eq!(m.nav.stack.len(), 1);
+        assert_eq!(m.nav.active_stack().len(), 1);
         assert_eq!(toasts(&m), ["etl isn't on beta"]);
         assert_eq!(m.ui.toasts[0].kind, ToastKind::Info);
         assert!(sent(&mut m).is_empty());
@@ -332,7 +335,7 @@ mod tests {
         m.nav.push(task_log("etl", "r1"));
         old_log(&mut m);
         switch_instance(&mut m, 1);
-        assert_eq!(m.nav.stack.len(), 3);
+        assert_eq!(m.nav.active_stack().len(), 3);
         assert!(
             sent(&mut m).is_empty(),
             "nothing to ask a DAG list that hasn't loaded"
@@ -361,7 +364,7 @@ mod tests {
             !requests.contains(&"1:LoadLog".to_string()),
             "the run isn't confirmed yet: {requests:?}"
         );
-        assert_eq!(m.nav.stack.len(), 3);
+        assert_eq!(m.nav.active_stack().len(), 3);
         assert!(m.resume.is_some());
     }
 
@@ -379,7 +382,7 @@ mod tests {
                 import_errors: vec![],
             },
         );
-        assert_eq!(m.nav.stack.len(), 1);
+        assert_eq!(m.nav.active_stack().len(), 1);
         assert_eq!(toasts(&m), ["etl isn't on beta"]);
         assert!(m.resume.is_none());
     }
@@ -392,7 +395,7 @@ mod tests {
         m.instances[1].cached = true;
         m.nav.push(details("etl"));
         switch_instance(&mut m, 1);
-        assert_eq!(m.nav.stack.len(), 2);
+        assert_eq!(m.nav.active_stack().len(), 2);
         reply(
             &mut m,
             1,
@@ -401,7 +404,7 @@ mod tests {
                 import_errors: vec![],
             },
         );
-        assert_eq!(m.nav.stack.len(), 2);
+        assert_eq!(m.nav.active_stack().len(), 2);
         assert!(toasts(&m).is_empty());
     }
 
@@ -465,7 +468,7 @@ mod tests {
         assert_eq!(log_loads(&sent(&mut m)), [(1, "r1".to_string())]);
         assert!(m.log.pending);
         assert!(m.resume.is_none());
-        assert_eq!(m.nav.stack.len(), 3);
+        assert_eq!(m.nav.active_stack().len(), 3);
         assert!(toasts(&m).is_empty());
     }
 
@@ -489,7 +492,7 @@ mod tests {
             },
         );
         run_reply(&mut m, None);
-        assert_eq!(m.nav.stack.len(), 3);
+        assert_eq!(m.nav.active_stack().len(), 3);
         assert!(toasts(&m).is_empty());
         assert!(m.log.pending, "its log is loading");
     }
@@ -500,8 +503,8 @@ mod tests {
         switch_instance(&mut m, 1);
         sent(&mut m);
         run_reply(&mut m, Some(ClientError::NotFound));
-        assert_eq!(m.nav.stack.len(), 2);
-        assert_eq!(m.nav.stack[1], fresh_details("etl"));
+        assert_eq!(m.nav.active_stack().len(), 2);
+        assert_eq!(m.nav.active_stack()[1], fresh_details("etl"));
         assert_eq!(toasts(&m), ["That run isn't on beta"]);
         assert!(log_loads(&sent(&mut m)).is_empty());
         assert!(m.resume.is_none());
@@ -519,7 +522,7 @@ mod tests {
                 body: "boom".into(),
             }),
         );
-        assert_eq!(m.nav.stack.len(), 3);
+        assert_eq!(m.nav.active_stack().len(), 3);
         assert!(toasts(&m).is_empty());
         assert!(m.log.error.is_some(), "the screen says why it has no log");
         assert!(!m.log.pending);
@@ -571,7 +574,7 @@ mod tests {
             .map(|r| r.dag_run_id.as_str())
             .collect();
         assert_eq!(shown, ["new1", "new0"]);
-        assert_eq!(m.nav.stack[1], fresh_details("etl"));
+        assert_eq!(m.nav.active_stack()[1], fresh_details("etl"));
     }
 
     #[test]
@@ -645,13 +648,16 @@ mod tests {
         loaded(&mut m, 0, &["etl"]);
         loaded(&mut m, 1, &["other"]);
         m.now = chrono::Utc::now();
-        m.nav.push(Screen::Today {
+        m.open_tab(Tab::Schedule);
+        *m.nav.base_mut() = Screen::Today {
             start: m.now - chrono::Duration::hours(3),
             cell_minutes: 15,
             scroll_row: 3,
-        });
+        };
         m.nav.push(details("etl"));
+        m.outbox.clear();
         switch_instance(&mut m, 1);
+        assert_eq!(m.nav.tab(), Tab::Schedule);
         assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 0, .. }));
         assert!(
             sent(&mut m)
@@ -667,7 +673,7 @@ mod tests {
         loaded(&mut m, 0, &["etl"]);
         m.nav.push(details("etl"));
         switch_instance(&mut m, 0);
-        assert_eq!(m.nav.stack[1], details("etl"));
+        assert_eq!(m.nav.active_stack()[1], details("etl"));
         assert!(m.outbox.is_empty());
         assert!(m.resume.is_none());
     }
@@ -679,7 +685,46 @@ mod tests {
         m.nav.push(details("etl"));
         switch_instance(&mut m, 1);
         switch_instance(&mut m, 0);
-        assert_eq!(m.nav.stack.len(), 2);
+        assert_eq!(m.nav.active_stack().len(), 2);
+        assert!(toasts(&m).is_empty());
+    }
+
+    #[test]
+    fn switching_instance_keeps_the_tab_and_its_place() {
+        let mut m = model();
+        loaded(&mut m, 0, &["etl"]);
+        loaded(&mut m, 1, &["etl"]);
+        m.open_tab(Tab::Schedule);
+        let Screen::Today { start, .. } = m.nav.base_mut() else {
+            panic!("{:?}", m.nav.base());
+        };
+        *start -= chrono::Duration::hours(5);
+        let window = m.nav.base().clone();
+        m.outbox.clear();
+        switch_instance(&mut m, 1);
+        assert_eq!(m.nav.tab(), Tab::Schedule);
+        assert_eq!(*m.nav.base(), window, "Today keeps its window");
+        assert!(
+            sent(&mut m)
+                .iter()
+                .any(|(i, r)| *i == 1 && matches!(r, Request::LoadToday { .. }))
+        );
+
+        m.open_tab(Tab::Variables);
+        m.outbox.clear();
+        switch_instance(&mut m, 0);
+        assert_eq!(m.nav.tab(), Tab::Variables);
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+        assert_eq!(names(&sent(&mut m)), ["0:LoadVariables"]);
+
+        m.open_tab(Tab::Schedule);
+        m.nav.push(details("etl"));
+        switch_instance(&mut m, 1);
+        assert_eq!(m.nav.tab(), Tab::Schedule);
+        assert_eq!(m.nav.active_stack(), [window, fresh_details("etl")]);
+        for tab in [Tab::Dags, Tab::Variables, Tab::Connections] {
+            assert_eq!(m.nav.stack(tab).len(), 1, "{tab:?} sits at its root");
+        }
         assert!(toasts(&m).is_empty());
     }
 }

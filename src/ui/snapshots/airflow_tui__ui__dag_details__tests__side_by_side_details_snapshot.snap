@@ -1,0 +1,34 @@
+---
+source: src/ui/dag_details.rs
+expression: "draw(&reports_ingest(), 160, 30)"
+---
+┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                                                                demo   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ DAGs ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports ─┐┌ DAG reports_ingest ──────────────────────── PgUp/PgDn scroll ┐
+│                      11-19 11-20 11-21 11-22 11-23 11-24 11-25 11-26 11-27 11-28             ││ Runs shown                      10                           │
+│       duration 41m ┤                                           ██                            ││ Runs by state                   9 success, 1 failed          │
+│                    │             ▁▁                ▁▁    ▃▃    ██    ▄▄    ▂▂                ││ First run started               2026-11-19 06:00:00          │
+│                  0 ┤ ██    ▇▇    ██    ██    ▇▇    ██    ██    ██    ██    ██                ││ Last run started                2026-11-28 06:00:00          │
+│                      13m   12m   15m   13m   12m   16m   19m   41m   21m   17m               ││ Max / Mean / Min run duration   41m / 17m / 12m              │
+│                                                                                              ││ DAG ID                          reports_ingest               │
+│ run                  ■     ■     ■     ■     ■     ■     ■     ■     ■     ✗                 ││ Display name                    reports_ingest               │
+│ extract_reports      ■     ■     ■     ■     ■     ■     ■     ■     ■     ■                 ││ Description                     —                            │
+│ validate_schema      ■     ■     ■     ■     ■     ■     ■     ■     ■     ■                 ││ Owners                          data-eng                     │
+│ fan_out              ■     ■     ■     ■     ■     ■     ■     ■     ■     1✗/12             ││ Tags                            —                            │
+│ load_rows            ■     ■     ■     ■     ■     ■     ■     ■     ■     ✗                 ││ Schedule                        manual (At 06:00)            │
+│                                                                                              ││ Is paused                       no                           │
+│                                                                                              ││ Is active                       —                            │
+│                                                                                              ││ Next run                        —                            │
+│                                                                                              ││ Next run after                  2026-11-29 06:00:00          │
+│                                                                                              ││ Next data interval              — → —                        │
+│                                                                                              ││ Timezone                        —                            │
+│                                                                                              ││ Catchup                         —                            │
+│                                                                                              ││ Start date                      —                            │
+│                                                                                              ││ End date                        —                            │
+│                                                                                              ││ Max active runs                 —                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ l log  ⏎ open  ←→ run  ↑↓ task  c code  R templates  X xcom  E events  [ ] tries  │  Esc back  i instance  I instances  z time zone  W web UI  ? help        │
+│                                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

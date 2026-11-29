@@ -4,6 +4,7 @@ use chrono_tz::Tz;
 use crate::airflow::client::ClientError;
 use crate::logic::format::clock;
 use crate::logic::startup::{CheckError, CheckStep, failure_message};
+use crate::model::InstanceStatus;
 
 /// Where an instance is, for messages that name it.
 pub struct Target<'a> {
@@ -30,6 +31,21 @@ pub fn refresh_banner(
         None => "never".to_string(),
     };
     format!("Couldn't refresh: {short}. Showing data from {time}.")
+}
+
+/// What the instance list says about one instance. A failed refresh (`stale_age`
+/// is the time since the last good one) wins over a good check.
+pub fn instance_status(status: &InstanceStatus, failing: usize, stale_age: Option<&str>) -> String {
+    if let Some(age) = stale_age {
+        return format!("stale · last updated {age}");
+    }
+    match status {
+        InstanceStatus::NotChecked => "not checked yet".to_string(),
+        InstanceStatus::Checking(_) => "checking".to_string(),
+        InstanceStatus::Ok { .. } if failing > 0 => format!("connected · {failing} failing"),
+        InstanceStatus::Ok { .. } => "connected".to_string(),
+        InstanceStatus::Failed(reason) => format!("failed · {reason}"),
+    }
 }
 
 /// The banner for a refresh whose DAG list arrived but another part failed.
@@ -93,6 +109,32 @@ mod tests {
         env: "env1",
         region: "eu-west-1",
     };
+
+    #[test]
+    fn instance_status_copy() {
+        let ok = InstanceStatus::Ok {
+            dag_count: 3,
+            version: "2.10.5".into(),
+        };
+        assert_eq!(
+            instance_status(&InstanceStatus::NotChecked, 0, None),
+            "not checked yet"
+        );
+        assert_eq!(
+            instance_status(&InstanceStatus::Checking(CheckStep::Api), 0, None),
+            "checking"
+        );
+        assert_eq!(instance_status(&ok, 0, None), "connected");
+        assert_eq!(instance_status(&ok, 2, None), "connected · 2 failing");
+        assert_eq!(
+            instance_status(&InstanceStatus::Failed("no answer".into()), 0, None),
+            "failed · no answer"
+        );
+        assert_eq!(
+            instance_status(&ok, 2, Some("5m ago")),
+            "stale · last updated 5m ago"
+        );
+    }
 
     fn at() -> Option<DateTime<Utc>> {
         Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap())

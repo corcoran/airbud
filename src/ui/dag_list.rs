@@ -8,6 +8,7 @@ use ratatui::{
 
 use crate::airflow::types::RunState;
 use crate::logic::dag_list::{DagGroup, DagRow, ListRow, import_summary};
+use crate::logic::failing::failing_dags;
 use crate::logic::failure::{FailureLine, newest_failed_run};
 use crate::logic::format::{next_run_label, run_time_label, short_duration};
 use crate::logic::states::{StateColor, run_symbol};
@@ -69,6 +70,32 @@ fn cell(text: &str, width: usize) -> String {
     fit(text, width.saturating_sub(1)) + " "
 }
 
+/// `DAGs · 17 · 3 failing · 1 broken file`, without the parts that are zero.
+pub fn title(model: &Model) -> Line<'static> {
+    let Some(instance) = model.selected_instance() else {
+        return Line::raw("DAGs");
+    };
+    let mut text = "DAGs".to_string();
+    let count = instance.dags.len();
+    if count > 0 {
+        text += &format!(" · {count}");
+    }
+    let failing = failing_dags(
+        &instance.dags,
+        &instance.recent_runs,
+        &instance.import_errors,
+    );
+    if failing > 0 {
+        text += &format!(" · {failing} failing");
+    }
+    match instance.broken_file_count() {
+        0 => {}
+        1 => text += " · 1 broken file",
+        n => text += &format!(" · {n} broken files"),
+    }
+    Line::raw(text)
+}
+
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     if model.selected_instance().is_none() {
         return;
@@ -82,7 +109,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
     let inset = |r: Rect| Rect {
         x: r.x + 1.min(r.width),
-        width: r.width.saturating_sub(1),
+        width: r.width.saturating_sub(2),
         ..r
     };
     let (tag_row, header, list) = (inset(tag_row), inset(header), inset(list));
@@ -175,8 +202,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     f.render_widget(Paragraph::new(shown), list);
 }
 
-/// `tags  0 all  1 label count …`. Numbers `1`-`9` are the keys that pick a tag.
-/// The row ends in `…` where it ran out of room.
+/// `tags  all  label count …`. The selected tag is reversed. `‹` and `›` mark tags
+/// scrolled out of view.
 fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
     let mut tags = model.tag_row();
     let filter = model.tags.filter.as_deref().map(str::to_lowercase);
@@ -188,52 +215,40 @@ fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
         tags.insert(0, (model.tags.filter.clone().unwrap_or_default(), 0));
     }
 
-    let mut items: Vec<Vec<Span>> = vec![item(None, "all", None, filter.is_none())];
-    for (n, (label, count)) in tags.iter().enumerate() {
-        let picked = filter.as_deref() == Some(label.to_lowercase().as_str());
-        items.push(item(Some(n + 1), label, Some(*count), picked));
-    }
-
-    let width_of = |spans: &[Span]| {
-        spans
+    let mut items: Vec<(String, Option<usize>)> = vec![("all".to_string(), None)];
+    items.extend(tags.into_iter().map(|(label, count)| (label, Some(count))));
+    let selected = filter.as_deref().map_or(0, |wanted| {
+        items
             .iter()
-            .map(|s| s.content.chars().count())
-            .sum::<usize>()
-    };
+            .position(|(label, _)| label.to_lowercase() == wanted)
+            .unwrap_or(0)
+    });
+    let texts: Vec<String> = items
+        .iter()
+        .map(|(label, count)| match count {
+            Some(count) => format!("{label} {count}"),
+            None => label.clone(),
+        })
+        .collect();
+    let (window, more_left, more_right) =
+        crate::logic::tags::row_window(&texts, selected, width.saturating_sub(4));
+
     let mut spans = vec![Span::styled("tags", theme::SECONDARY)];
-    let mut used = 4;
-    let total = items.len();
-    for (i, parts) in items.into_iter().enumerate() {
-        let need = 2 + width_of(&parts);
-        let last = i + 1 == total;
-        if used + need + if last { 0 } else { 2 } > width {
-            spans.push(Span::styled(" …", theme::SECONDARY));
-            break;
-        }
-        used += need;
+    if more_left {
+        spans.push(Span::styled(" ‹", theme::SECONDARY));
+    }
+    for i in window {
         spans.push(Span::raw("  "));
-        spans.extend(parts);
+        spans.extend(item(&items[i].0, items[i].1, i == selected));
+    }
+    if more_right {
+        spans.push(Span::styled(" ›", theme::SECONDARY));
     }
     Line::from(spans)
 }
 
-/// One tag row entry. Number `0` is `all`, which has no count.
-fn item(
-    number: Option<usize>,
-    label: &str,
-    count: Option<usize>,
-    picked: bool,
-) -> Vec<Span<'static>> {
-    let key = match number {
-        None => Some("0".to_string()),
-        Some(n @ 1..=9) => Some(n.to_string()),
-        Some(_) => None,
-    };
-    let mut parts = Vec::new();
-    if let Some(key) = key {
-        parts.push((format!("{key} "), theme::SECONDARY));
-    }
-    parts.push((label.to_string(), Style::new()));
+fn item(label: &str, count: Option<usize>, picked: bool) -> Vec<Span<'static>> {
+    let mut parts = vec![(label.to_string(), Style::new())];
     if let Some(count) = count {
         parts.push((format!(" {count}"), theme::SECONDARY));
     }
@@ -662,6 +677,11 @@ mod tests {
         render_to_string(w, h, |f| crate::ui::render(f, m))
     }
 
+    /// The rows inside the main box.
+    fn body(m: &Model, w: u16, h: u16) -> String {
+        crate::ui::testing::main_box_lines(&draw(m, w, h)).join("\n")
+    }
+
     #[test]
     fn dag_list_snapshot_120x30() {
         insta::assert_snapshot!(draw(&loaded(), 120, 30));
@@ -674,7 +694,7 @@ mod tests {
 
     #[test]
     fn long_dag_id_truncates_with_ellipsis() {
-        let out = draw(&loaded(), 80, 24);
+        let out = body(&loaded(), 80, 24);
         let line = out
             .lines()
             .find(|l| l.contains("weather_sync_forecast"))
@@ -682,14 +702,20 @@ mod tests {
         assert!(line.contains("…"), "{line}");
         assert!(!out.contains("long_name_x"), "{out}");
         // Tags and next run are the first columns to go.
-        let header = out.lines().find(|l| l.contains("DAG")).unwrap();
+        let header = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("DAG "))
+            .unwrap();
         assert!(
             !header.contains("tags") && !header.contains("next run"),
             "{header}"
         );
         assert!(header.contains("sched"), "{header}");
-        let wide = draw(&loaded(), 120, 30);
-        let header = wide.lines().find(|l| l.contains("DAG")).unwrap();
+        let wide = body(&loaded(), 120, 30);
+        let header = wide
+            .lines()
+            .find(|l| l.trim_start().starts_with("DAG "))
+            .unwrap();
         assert!(
             header.contains("tags") && header.contains("next run"),
             "{header}"
@@ -700,23 +726,23 @@ mod tests {
     fn columns_drop_in_order_as_the_terminal_narrows() {
         let m = loaded();
         let header = |w| {
-            draw(&m, w, 24)
+            body(&m, w, 24)
                 .lines()
-                .find(|l| l.contains("DAG"))
+                .find(|l| l.trim_start().starts_with("DAG "))
                 .unwrap()
                 .to_string()
         };
-        let h = header(90);
+        let h = header(92);
         assert!(h.contains("next run") && !h.contains("tags"), "{h}");
-        let h = header(70);
+        let h = header(72);
         assert!(!h.contains("sched") && h.contains("last 10"), "{h}");
-        draw(&m, 40, 10);
-        draw(&m, 20, 5);
+        body(&m, 40, 10);
+        body(&m, 20, 5);
     }
 
     #[test]
     fn dag_list_with_no_runs_shows_dashes() {
-        let out = draw(&loaded(), 120, 30);
+        let out = body(&loaded(), 120, 30);
         let line = out.lines().find(|l| l.contains("never_run")).unwrap();
         assert!(line.matches('—').count() >= 3, "{line}");
         assert!(line.contains("manual"), "{line}");
@@ -728,7 +754,7 @@ mod tests {
         let reversed_row = |m: &Model| -> String {
             let b = render_to_buffer(120, 30, |f| crate::ui::render(f, m));
             (0..b.area.height)
-                .find(|&y| b[(8, y)].modifier.contains(Modifier::REVERSED) && y > 2)
+                .find(|&y| b[(8, y)].modifier.contains(Modifier::REVERSED) && y > 5)
                 .map(|y| {
                     (0..b.area.width)
                         .map(|x| b[(x, y)].symbol())
@@ -765,7 +791,7 @@ mod tests {
 
     #[test]
     fn broken_file_row_text() {
-        let out = draw(&loaded(), 100, 30);
+        let out = body(&loaded(), 100, 30);
         let lines: Vec<&str> = out.lines().collect();
         let at = lines
             .iter()
@@ -808,7 +834,7 @@ mod tests {
 
     #[test]
     fn failure_line_text_states() {
-        let out = draw(&with_failures(), 120, 30);
+        let out = body(&with_failures(), 120, 30);
         let lines: Vec<&str> = out.lines().collect();
         let under = |dag: &str| {
             let at = lines.iter().position(|l| l.contains(dag)).unwrap();
@@ -834,7 +860,7 @@ mod tests {
     fn a_failing_dag_with_an_unknown_task_has_no_line() {
         let mut m = with_failures();
         m.instances[0].failure_lines.clear();
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         assert_eq!(out.lines().filter(|l| l.contains('↳')).count(), 1, "{out}");
     }
 
@@ -844,7 +870,7 @@ mod tests {
         for line in m.instances[0].failure_lines.values_mut() {
             *line = crate::logic::failure::FailureLine::default();
         }
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         assert_eq!(out.lines().filter(|l| l.contains('↳')).count(), 1, "{out}");
         assert!(!out.contains("↳  failed"), "{out}");
     }
@@ -860,7 +886,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         let lines: Vec<&str> = out.lines().collect();
         let at = lines.iter().position(|l| l.contains("never_run")).unwrap();
         assert!(
@@ -932,7 +958,7 @@ mod tests {
             m.selected_dag_id().as_deref(),
             Some("weather_historical_daily")
         );
-        let out = draw(&m, 100, 9);
+        let out = body(&m, 100, 17);
         assert!(out.contains("↳ publish failed"), "{out}");
     }
 
@@ -952,19 +978,19 @@ mod tests {
                 .flat_map(|(_, rows)| rows)
                 .all(|r| r.dag().is_some())
         );
-        assert!(!draw(&m, 100, 30).contains("broken_dag.py"));
+        assert!(!body(&m, 100, 30).contains("broken_dag.py"));
     }
 
     #[test]
     fn the_old_import_error_line_is_gone() {
-        let out = draw(&loaded(), 120, 30);
+        let out = body(&loaded(), 120, 30);
         assert!(!out.contains("⚠ Import error"), "{out}");
         assert!(!out.contains("Import error"), "{out}");
     }
 
     #[test]
     fn the_detail_line_is_cut_to_fit() {
-        let out = draw(&loaded(), 60, 24);
+        let out = body(&loaded(), 60, 24);
         let line = out.lines().find(|l| l.contains("↳")).unwrap();
         assert!(line.trim_end().ends_with('…'), "{line}");
         assert!(line.chars().count() <= 60, "{line}");
@@ -1001,7 +1027,7 @@ mod tests {
             .collect();
         m.instances[0].dags.extend(extra);
         m.sync_list_selection();
-        let out = draw(&m, 100, 12);
+        let out = body(&m, 100, 20);
         assert!(out.contains("broken_dag.py"), "{out}");
         assert!(out.contains("↳ line 2"), "{out}");
     }
@@ -1016,13 +1042,13 @@ mod tests {
             .collect();
         m.instances[0].dags.extend(extra);
         m.sync_list_selection();
-        let out = draw(&m, 100, 20);
+        let out = body(&m, 100, 20);
         assert!(out.contains("more"), "{out}");
         assert!(!out.contains("zz_39"));
         *m.nav.list_mut().0 = 47;
         m.ui.selected_dag = None;
         m.sync_list_selection();
-        let out = draw(&m, 100, 20);
+        let out = body(&m, 100, 20);
         assert!(out.contains("zz_39"), "{out}");
         assert!(!out.contains("more"), "{out}");
         assert_eq!(
@@ -1044,7 +1070,7 @@ mod tests {
                 crossterm::event::KeyModifiers::NONE,
             ),
         );
-        let out = draw(&m, 80, 24);
+        let out = body(&m, 80, 24);
         assert!(out.contains("Import error: broken_dag.py"), "{out}");
         assert!(out.contains("import module_that_does_not_exist"), "{out}");
         assert!(out.contains("Esc closes"), "{out}");
@@ -1055,7 +1081,7 @@ mod tests {
         let mut m = loaded();
         m.instances[0].dags[4].next_dagrun_create_after =
             Some("2026-11-30T06:00:00Z".parse().unwrap());
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         let line = out
             .lines()
             .find(|l| l.contains("address_geocoding"))
@@ -1066,13 +1092,16 @@ mod tests {
 
     #[test]
     fn tag_row_sits_right_above_the_header_with_counts() {
-        let out = draw(&loaded(), 120, 30);
+        let out = body(&loaded(), 120, 30);
         let lines: Vec<&str> = out.lines().collect();
-        let row = lines.iter().position(|l| l.contains("0 all")).unwrap();
-        let header = lines.iter().position(|l| l.contains("DAG")).unwrap();
+        let row = lines.iter().position(|l| l.contains("tags  all")).unwrap();
+        let header = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("DAG "))
+            .unwrap();
         assert_eq!(row + 1, header, "{out}");
         assert!(
-            lines[row].contains("1 weather 2  2 coast 1  3 dwh 1  4 geo 1"),
+            lines[row].contains("weather 2  coast 1  dwh 1  geo 1"),
             "{}",
             lines[row]
         );
@@ -1088,7 +1117,7 @@ mod tests {
         let (x, y) = (0..b.area.height)
             .find_map(|y| {
                 let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
-                row.find("1 weather 2").map(|x| (x as u16, y))
+                row.find("weather 2").map(|x| (x as u16, y))
             })
             .unwrap();
         assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
@@ -1096,7 +1125,7 @@ mod tests {
             .find(|&x| b[(x, y)].symbol() == "a" && b[(x + 1, y)].symbol() == "l")
             .unwrap();
         assert!(!b[(all, y)].modifier.contains(Modifier::REVERSED));
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         assert!(out.contains("weather_historical_daily"), "{out}");
         assert!(!out.contains("price_projected"), "{out}");
     }
@@ -1108,7 +1137,7 @@ mod tests {
         let (x, y) = (0..b.area.height)
             .find_map(|y| {
                 let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
-                row.find("0 all").map(|x| (x as u16, y))
+                row.find("tags  all").map(|x| (x as u16 + 6, y))
             })
             .unwrap();
         assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
@@ -1119,7 +1148,7 @@ mod tests {
         let mut m = loaded();
         m.tags.hide = vec!["PRICING".into()];
         m.tags.local.set_exact("never_run", vec!["mine".into()]);
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         let line = out
             .lines()
             .find(|l| l.contains("price_data_5_mins"))
@@ -1127,7 +1156,7 @@ mod tests {
         assert!(line.ends_with("coast"), "{line}");
         let line = out.lines().find(|l| l.contains("never_run")).unwrap();
         assert!(line.ends_with("mine"), "{line}");
-        let row = out.lines().find(|l| l.contains("0 all")).unwrap();
+        let row = out.lines().find(|l| l.contains("tags  all")).unwrap();
         assert!(!row.contains("pricing") && row.contains("mine 1"), "{row}");
     }
 
@@ -1137,21 +1166,34 @@ mod tests {
         let many: Vec<String> = (1..=12).map(|i| format!("team-{i}")).collect();
         m.tags.local.set_exact("never_run", many);
         for width in [120, 100] {
-            let out = draw(&m, width, 30);
+            let out = body(&m, width, 30);
             let line = out.lines().find(|l| l.contains("never_run")).unwrap();
             assert!(line.ends_with('…'), "{line}");
-            assert_eq!(line.chars().count(), usize::from(width), "{line}");
+            assert_eq!(line.chars().count(), usize::from(width) - 3, "{line}");
         }
-        let out = draw(&m, 300, 30);
+        let out = body(&m, 300, 30);
         let line = out.lines().find(|l| l.contains("never_run")).unwrap();
         assert!(line.contains("team-12") && !line.ends_with('…'), "{line}");
     }
 
     #[test]
-    fn a_tag_row_wider_than_the_screen_ends_with_an_ellipsis() {
-        let out = draw(&loaded(), 40, 24);
-        let row = out.lines().find(|l| l.contains("0 all")).unwrap();
-        assert!(row.ends_with('…'), "{row}");
+    fn a_tag_row_wider_than_the_screen_ends_with_an_arrow() {
+        let out = body(&loaded(), 40, 24);
+        let row = out.lines().find(|l| l.contains("tags  all")).unwrap();
+        assert!(row.trim_end().ends_with('›') && !row.contains('‹'), "{row}");
+        assert!(row.chars().count() <= 40, "{row}");
+    }
+
+    #[test]
+    fn the_tag_row_scrolls_to_keep_the_filtered_tag_in_view() {
+        let mut m = loaded();
+        m.tags.filter = Some("pricing".into());
+        let out = body(&m, 40, 24);
+        let row = out
+            .lines()
+            .find(|l| l.contains("tags") && l.contains("pricing"))
+            .unwrap();
+        assert!(row.contains('‹'), "{row}");
         assert!(row.chars().count() <= 40, "{row}");
     }
 
@@ -1159,15 +1201,15 @@ mod tests {
     fn a_filter_with_no_matching_dags_is_still_shown() {
         let mut m = loaded();
         m.tags.pick("gone");
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 120, 30);
         assert!(out.lines().any(|l| l.contains("gone 0")), "{out}");
     }
 
     #[test]
     fn the_legend_names_the_tag_keys() {
         let out = draw(&loaded(), 160, 30);
-        let legend = out.lines().last().unwrap();
-        for key in ["0–9 tag", "# tags", "T edit tags"] {
+        let legend = crate::ui::testing::keys_box_rows(&out).join(" ");
+        for key in ["Tab next tag", "# tags", "T edit tags"] {
             assert!(legend.contains(key), "{legend}");
         }
     }

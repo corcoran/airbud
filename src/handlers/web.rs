@@ -297,7 +297,7 @@ mod tests {
 
     fn page_on(m: &mut Model, instance: usize, dag: &str) {
         m.selected = instance;
-        m.nav.stack.truncate(1);
+        m.nav = crate::model::Nav::new();
         m.nav.push(Screen::DagDetails {
             dag_id: dag.into(),
             cursor: GridCursor::None,

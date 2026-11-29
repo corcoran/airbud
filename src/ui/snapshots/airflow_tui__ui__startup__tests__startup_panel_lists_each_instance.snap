@@ -2,7 +2,6 @@
 source: src/ui/startup.rs
 expression: out
 ---
- Checking instances…
  ✓ production  prod-env         48 DAGs, 2 failing
  ✗ demo        localhost:18080 not answering
  ⠋ other       o                checking AWS credentials

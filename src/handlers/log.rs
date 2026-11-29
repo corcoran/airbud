@@ -870,6 +870,7 @@ mod tests {
                 try_number: 2
             }
         );
+        m.ui.toasts.clear();
         let out = crate::ui::testing::render_to_string(120, 20, |f| crate::ui::render(f, &m));
         assert!(out.contains("▸ try 2 of 2"), "{out}");
     }

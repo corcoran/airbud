@@ -1,18 +1,26 @@
 ---
 source: src/ui/variables.rs
-expression: "draw(&sample(), 100, 14)"
+expression: "draw(&sample(), 100, 22)"
 ---
-airflow-tui   production                                                        UTC · updated 0s ago
- production ▸ Variables 4   Connections
-────────────────────────────────────────────────────────────────────────────────────────────────────
- key            value                                                    description
- reports_sites  ["north", "south", "east", "west"]                       Sites the report DAGs cover
- season_end     2026-12-31                                               Last day of the reporting …
- demo_api_key   *** hidden · r reveals                                   Placeholder
- alert_channel  #data-alerts
-
-
-
-
- Values come in plain text. Anything in a secrets backend doesn't show up here.
-⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help
+┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections              production   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Variables · 4 ───────────────────────────────────────────────────────────────────────────────────┐
+│ key            value                                                  description                │
+│ reports_sites  ["north", "south", "east", "west"]                     Sites the report DAGs cov… │
+│ season_end     2026-12-31                                             Last day of the reporting… │
+│ demo_api_key   *** hidden · r reveals                                 Placeholder                │
+│ alert_channel  #data-alerts                                                                      │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ Values come in plain text. Anything in a secrets backend doesn't show up here.                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ⏎ view  W web UI  ↑↓ move  r reveal  │  1-4 tabs  i instance  z time zone  ? help  q quit        │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

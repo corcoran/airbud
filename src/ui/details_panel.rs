@@ -15,12 +15,13 @@ use crate::logic::states::ti_symbol;
 use crate::model::{GridCursor, Model, Screen, TiId};
 use crate::ui::theme;
 
-/// Rows of the grid the panel never takes: the grid keeps these first.
-const GRID_MIN: usize = 12;
-const PANEL_MIN: usize = 8;
 /// Dates, three bar rows, durations, a spacer and the run row.
 const GRID_FIXED: usize = 7;
-/// The smallest panel worth drawing: its title and three rows.
+/// Rows of the grid the panel never takes: everything above the tasks and one task row.
+/// The other tasks scroll.
+const GRID_MIN: usize = GRID_FIXED + 1;
+const PANEL_MIN: usize = 8;
+/// The smallest panel worth drawing, in rows inside its box.
 const PANEL_SMALLEST: usize = 4;
 const LABEL_MAX: usize = 30;
 
@@ -36,12 +37,13 @@ pub fn height(body: usize, tasks: usize) -> usize {
     if rows < PANEL_SMALLEST { 0 } else { rows }
 }
 
-pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+/// Draws the panel in a box of its own. `focused` picks the border color.
+pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
     if area.height == 0 || area.width == 0 {
         return;
     }
     let content = content(model);
-    let width = usize::from(area.width);
+    let width = usize::from(area.width.saturating_sub(2));
     let mut lines = Vec::new();
     if let Some(error) = model.current_error() {
         lines.push(Line::styled(error, theme::WARNING));
@@ -54,33 +56,17 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             .map(|n| Line::styled(format!(" {n}"), theme::SECONDARY)),
     );
 
-    let room = usize::from(area.height).saturating_sub(1);
+    let room = usize::from(area.height.saturating_sub(2));
     let top = model
         .ui
         .panel_scroll
         .get()
         .min(lines.len().saturating_sub(room));
     model.ui.panel_scroll.set(top);
-    let more = if lines.len() > room {
-        "  PgUp/PgDn scroll"
-    } else {
-        ""
-    };
-    let mut shown = vec![title(&content.title, more, width)];
-    shown.extend(lines.into_iter().skip(top).take(room));
-    f.render_widget(Paragraph::new(shown), area);
-}
-
-fn title(text: &str, more: &str, width: usize) -> Line<'static> {
-    let head = format!("─ {text} ");
-    let tail = format!("{more} ");
-    let used = head.chars().count() + tail.chars().count();
-    let rule = "─".repeat(width.saturating_sub(used));
-    Line::from(vec![
-        Span::styled(head, theme::HEADER),
-        Span::styled(rule, theme::SECONDARY),
-        Span::styled(tail, theme::SECONDARY),
-    ])
+    let more = (lines.len() > room).then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
+    let inner = crate::ui::frame::render_box(f, area, Line::raw(content.title), more, focused);
+    let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
+    f.render_widget(Paragraph::new(shown), inner);
 }
 
 struct Content {
@@ -124,13 +110,24 @@ fn content(model: &Model) -> Content {
         GridCursor::Run(i) => {
             let run: &DagRun = &state.runs[*i];
             Content {
-                title: format!("Run {}", run.dag_run_id),
+                title: run_heading(model, run),
                 fields: run_fields(run, model.tz, model.now),
                 status_row: "Status".into(),
                 notes: Vec::new(),
             }
         }
         GridCursor::Cell { task, run } => cell(model, dag_id, *task, *run),
+    }
+}
+
+/// `Run 2026-11-29 06:00`: the run's time as the grid labels it, in the display zone.
+fn run_heading(model: &Model, run: &DagRun) -> String {
+    match crate::logic::runs::run_time(run) {
+        Some(t) => format!(
+            "Run {}",
+            t.with_timezone(&model.tz).format("%Y-%m-%d %H:%M")
+        ),
+        None => format!("Run {}", run.dag_run_id),
     }
 }
 
@@ -157,7 +154,7 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
         trigger_rule: None,
         doc_md: None,
     });
-    let title = format!("{task_id} · run {}", run.dag_run_id);
+    let title = format!("{} · {task_id}", run_heading(model, run));
     let Some(sel) = model.selected_ti() else {
         return empty(&title);
     };
@@ -280,7 +277,7 @@ mod tests {
     }
 
     fn draw(m: &Model) -> String {
-        render_to_string(120, 40, |f| crate::ui::render(f, m))
+        render_to_string(119, 40, |f| crate::ui::render(f, m))
     }
 
     fn key(task: &str) -> TiKey {
@@ -306,13 +303,36 @@ mod tests {
     }
 
     #[test]
+    fn the_title_is_the_run_time_and_the_task() {
+        let mut m = details_model();
+        press(&mut m, KeyCode::Down);
+        assert!(
+            draw(&m).contains("┌ Run 2026-11-27 06:00 ─"),
+            "{}",
+            draw(&m)
+        );
+        press(&mut m, KeyCode::Down);
+        assert!(
+            draw(&m).contains("┌ Run 2026-11-27 06:00 · plain"),
+            "{}",
+            draw(&m)
+        );
+        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        assert!(
+            draw(&m).contains("┌ Run 2026-11-27 15:00 · plain"),
+            "{}",
+            draw(&m)
+        );
+    }
+
+    #[test]
     fn a_run_shows_the_queued_at_gap() {
         let mut m = details_model();
         press(&mut m, KeyCode::Down);
         let out = draw(&m);
         assert!(out.contains("Queued at"), "{out}");
         assert!(out.contains("— (not available from the API)"), "{out}");
-        assert!(out.contains("Run r1"), "{out}");
+        assert!(out.contains("┌ Run 2026-11-27 06:00 ─"), "{out}");
     }
 
     #[test]
@@ -339,15 +359,15 @@ mod tests {
         let mut m = details_model();
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
-        let buffer = render_to_buffer(120, 40, |f| crate::ui::render(f, &m));
+        let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         let out = draw(&m);
         let (y, x) = out
             .lines()
             .enumerate()
             .find_map(|(y, l)| {
-                let l = l.trim_start();
-                (l.starts_with("Status") && l.contains("failed"))
-                    .then(|| (y, out.lines().nth(y).unwrap().find("failed").unwrap()))
+                let inside = l.trim_start_matches(['│', ' ']);
+                (inside.starts_with("Status") && l.contains("failed"))
+                    .then(|| (y, l[..l.find("failed").unwrap()].chars().count()))
             })
             .expect("a Status row");
         assert_eq!(buffer[(x as u16, y as u16)].fg, Color::Red);
@@ -395,14 +415,14 @@ mod tests {
         let mut m = details_model();
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
-        let buffer = render_to_buffer(120, 40, |f| crate::ui::render(f, &m));
+        let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         let out = draw(&m);
         let (y, line) = out
             .lines()
             .enumerate()
-            .find(|(_, l)| l.trim_start().starts_with("Status"))
+            .find(|(_, l)| l.trim_start_matches(['│', ' ']).starts_with("Status"))
             .unwrap();
-        let x = line.find("failed").unwrap() as u16;
+        let x = line[..line.find("failed").unwrap()].chars().count() as u16;
         assert!(!buffer[(x, y as u16)].modifier.contains(Modifier::BOLD));
     }
 
@@ -459,7 +479,7 @@ mod tests {
                 ],
             },
         );
-        let buffer = render_to_buffer(120, 40, |f| crate::ui::render(f, &m));
+        let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         let out = draw(&m);
         let (y, line) = out
             .lines()
@@ -495,8 +515,10 @@ mod tests {
         assert_eq!(height(28, 50), 11);
         assert_eq!(height(20, 50), 8);
         assert_eq!(height(60, 50), 24);
-        assert_eq!(height(18, 50), 6, "the grid keeps 12 rows");
-        assert_eq!(height(14, 50), 0, "a panel under four rows is dropped");
+        assert_eq!(height(18, 50), 8);
+        assert_eq!(height(14, 50), 6, "the grid keeps 8 rows");
+        assert_eq!(height(12, 50), 4);
+        assert_eq!(height(11, 50), 0, "a panel under four rows is dropped");
         assert_eq!(height(9, 50), 0);
     }
 

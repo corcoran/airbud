@@ -1,11 +1,15 @@
 use ratatui::{
     Frame,
     layout::Rect,
+    style::{Modifier, Style},
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::model::{Dialog, InstanceStatus, Model};
+use crate::logic::banner::instance_status;
+use crate::logic::format::short_duration;
+use crate::logic::keys::{HelpLine, ScreenKind, help_lines, screen_keys};
+use crate::model::{Dialog, Model};
 use crate::ui::theme;
 
 pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
@@ -36,6 +40,8 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
                 rect,
             );
         }
+        // Needs the model; see `render_instances`.
+        Dialog::Instances { .. } => {}
         Dialog::TagList { items, selected } => render_tag_list(f, area, items, *selected),
         Dialog::TagEdit {
             dag_id,
@@ -114,6 +120,65 @@ fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize)], selecte
     );
 }
 
+pub fn render_instances(f: &mut Frame, area: Rect, model: &Model, selected: usize) {
+    let rows: Vec<(String, String, bool)> = model
+        .instances
+        .iter()
+        .map(|i| {
+            let stale_age = i.stale.then_some(i.last_refreshed).flatten().map(|at| {
+                format!(
+                    "{} ago",
+                    short_duration((model.now - at).num_seconds().max(0) as f64)
+                )
+            });
+            let status = instance_status(&i.status, i.failing_count(), stale_age.as_deref());
+            (i.name.clone(), status, i.production)
+        })
+        .collect();
+    let label = rows
+        .iter()
+        .map(|(n, _, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    let text = rows
+        .iter()
+        .map(|(_, s, _)| s.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = u16::try_from(label + text + 8)
+        .unwrap_or(u16::MAX)
+        .clamp(40, 80)
+        .min(area.width);
+    let rect = centered(area, width, rows.len().max(1) + 2);
+    let room = usize::from(rect.height.saturating_sub(2));
+    let inner = usize::from(rect.width.saturating_sub(2));
+    let lines: Vec<Line> = window(rows.len(), selected, room)
+        .map(|i| {
+            let (name, status, production) = &rows[i];
+            let mark = if i == model.selected { '●' } else { ' ' };
+            let line = format!(" {mark} {name:<label$}  {status}");
+            let chosen = i == selected;
+            let line = if chosen {
+                format!("{line:<inner$}")
+            } else {
+                line
+            };
+            let style = match (*production, chosen) {
+                (true, true) => theme::PRODUCTION.add_modifier(Modifier::REVERSED),
+                (true, false) => theme::PRODUCTION,
+                (false, true) => theme::SELECTED,
+                (false, false) => Style::default(),
+            };
+            Line::styled(line, style)
+        })
+        .collect();
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines).block(frame("Instances", " ↑↓ move  ⏎ switch  Esc closes ")),
+        rect,
+    );
+}
+
 fn render_tag_edit(
     f: &mut Frame,
     area: Rect,
@@ -157,52 +222,21 @@ fn render_tag_edit(
     );
 }
 
+/// The help for the screen under it, inside the main box. It scrolls when it is taller than the room.
 pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
-    let move_keys = if model.ui.vim_mode {
-        "↑/↓ or j/k"
-    } else {
-        "↑/↓"
-    };
-    let rows = [
-        (move_keys, "move (PgUp/PgDn page, g/G first or last)"),
-        ("Enter", "open a DAG, or show an import error"),
-        ("P", "hide or show paused DAGs"),
-        (
-            "1-9, 0",
-            "filter to the Nth tag in the tag row, or clear it",
-        ),
-        ("#", "list every tag"),
-        ("T", "edit this DAG's local tags"),
-        ("R X E [ ]", "on a DAG: templates, XCom, events, tries"),
-        (
-            if model.ui.vim_mode { "L log" } else { "l log" },
-            "on a task: open its log (e error, f follow, o pager)",
-        ),
-        ("c v", "DAG: c source. List: c connections, v variables"),
-        ("s", "schedule: every DAG on one time axis"),
-        ("i", "next instance (Alt-1 to Alt-9 jump)"),
-        ("r", "check the selected instance again (S: startup check)"),
-        ("z", "switch between UTC and local time"),
-        ("W", "open this page in the Airflow web UI"),
-        ("?", "show or hide this help"),
-        ("Esc or q", "close help, or quit"),
-    ];
-    let mut lines: Vec<Line> = rows
-        .iter()
-        .map(|(key, what)| Line::from(format!("{key:<12}{what}")))
+    let kind = ScreenKind::of(model);
+    let lines: Vec<Line> = help_lines(&screen_keys(kind, model.ui.vim_mode), &kind.everywhere())
+        .into_iter()
+        .map(|line| match line {
+            HelpLine::Heading(text) => {
+                Line::styled(text, theme::HEADER.add_modifier(Modifier::BOLD))
+            }
+            HelpLine::Key(hint) => Line::from(format!("{:<11}{}", hint.keys, hint.help)),
+            HelpLine::Blank => Line::default(),
+        })
         .collect();
-    lines.push(Line::styled("Instances", theme::HEADER));
-    for instance in &model.instances {
-        let version = match &instance.status {
-            InstanceStatus::Ok { version, .. } => format!("Airflow {version}"),
-            _ => "not connected".to_string(),
-        };
-        lines.push(Line::from(format!("  {}  {version}", instance.name)));
-        if let Some(warning) = &instance.version_warning {
-            lines.push(Line::styled(format!("    {warning}"), theme::WARNING));
-        }
-    }
 
+    let area = Block::bordered().inner(area);
     let width = 68.min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);
     let rect = Rect {
@@ -211,14 +245,23 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
         width,
         height,
     };
+    let room = usize::from(height.saturating_sub(2));
+    let scroll = model
+        .ui
+        .help_scroll
+        .get()
+        .min(lines.len().saturating_sub(room));
+    model.ui.help_scroll.set(scroll);
+    let hint = if lines.len() > room {
+        " ↑↓ scroll  Esc closes "
+    } else {
+        " Esc closes "
+    };
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Keys ")
-                .border_style(theme::HEADER),
-        ),
+        Paragraph::new(lines)
+            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+            .block(frame("Help", hint)),
         rect,
     );
 }
@@ -248,6 +291,18 @@ mod tests {
         };
         let out = render_to_string(60, 10, |f| render_dialog(f, f.area(), &dialog));
         assert!(out.contains("tag35") && !out.contains("tag00"), "{out}");
+    }
+
+    #[test]
+    fn instance_list_marks_the_current_instance_and_shows_status() {
+        let yaml = "instances:\n  - name: alpha\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: beta\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n    production: true\n";
+        let config = crate::config::Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        model.instances[1].status = crate::model::InstanceStatus::Failed("no answer".into());
+        let out = render_to_string(60, 8, |f| render_instances(f, f.area(), &model, 1));
+        assert!(out.contains("Instances"), "{out}");
+        assert!(out.contains("● alpha  not checked yet"), "{out}");
+        assert!(out.contains("  beta   failed · no answer"), "{out}");
     }
 
     #[test]

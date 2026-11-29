@@ -190,7 +190,7 @@ pub fn apply(model: &mut Model, r: Response) {
         && runs_dag.is_some_and(|dag| {
             model
                 .nav
-                .stack
+                .active_stack()
                 .iter()
                 .any(|s| matches!(s, Screen::DagDetails { dag_id, .. } if *dag_id == dag))
         })

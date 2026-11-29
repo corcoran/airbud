@@ -2,7 +2,7 @@
 
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
@@ -16,64 +16,41 @@ use crate::ui::theme;
 const SIDE_MIN_SCREEN: u16 = 70;
 const SIDE_WIDTH: u16 = 32;
 
+/// Draws the source box and, on a wide enough screen, the imports box beside it,
+/// into `area`, the whole main area.
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let Screen::Code {
-        dag_id,
         scroll,
         selected_import,
         focus_imports,
+        ..
     } = model.nav.base()
     else {
         return;
     };
-    let [head, rule, body, rule_below, hint] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let line = "─".repeat(usize::from(area.width));
-    f.render_widget(Paragraph::new(header(model, dag_id)), head);
-    f.render_widget(
-        Paragraph::new(Line::styled(line.clone(), theme::SECONDARY)),
-        rule,
-    );
-    f.render_widget(
-        Paragraph::new(Line::styled(line, theme::SECONDARY)),
-        rule_below,
-    );
-
     let code = &model.code;
     let (source, side) = if area.width >= SIDE_MIN_SCREEN {
         let [source, side] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(SIDE_WIDTH)]).areas(body);
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(SIDE_WIDTH)]).areas(area);
         (source, Some(side))
     } else {
-        (body, None)
+        (area, None)
     };
-    code.height.set(usize::from(source.height));
-    f.render_widget(Paragraph::new(source_rows(code, *scroll, source)), source);
-    if let Some(side) = side {
-        let bars = vec![Line::styled(" │", theme::SECONDARY); usize::from(side.height)];
-        f.render_widget(Paragraph::new(bars), side);
-        let side = Rect {
-            x: side.x + 3,
-            width: side.width.saturating_sub(3),
-            ..side
-        };
-        f.render_widget(
-            Paragraph::new(import_rows(
-                code,
-                *selected_import,
-                *focus_imports,
-                usize::from(side.height),
-            )),
-            side,
-        );
-    }
+    let focus_imports = *focus_imports && side.is_some();
 
+    let lines_shown = (code.loaded && !code.lines.is_empty()).then(|| {
+        let last = (*scroll + usize::from(source.height.saturating_sub(3))).min(code.lines.len());
+        Line::styled(
+            format!("lines {}–{} of {}", scroll + 1, last, code.lines.len()),
+            theme::SECONDARY,
+        )
+    });
+    let (title, _) = crate::ui::frame::main_title(model);
+    let inner = crate::ui::frame::render_box(f, source, title, lines_shown, !focus_imports);
+    let [body, hint] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
+        .areas(crate::ui::frame::pad(inner));
+    code.height.set(usize::from(body.height));
+    f.render_widget(Paragraph::new(source_rows(code, *scroll, body)), body);
     let left = match (&code.error, code.loaded) {
         (Some(error), _) => Line::styled(error.clone(), theme::WARNING),
         (None, true) if code.local_dag.is_some() => Line::styled(
@@ -83,17 +60,25 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         _ => Line::raw(""),
     };
     f.render_widget(Paragraph::new(left), hint);
-    if code.loaded && !code.lines.is_empty() {
-        let last = (*scroll + source.height as usize).min(code.lines.len());
-        let at = format!("lines {}–{} of {}", scroll + 1, last, code.lines.len());
+
+    if let Some(side) = side {
+        let inner =
+            crate::ui::frame::render_box(f, side, Line::raw("Local imports"), None, focus_imports);
+        let inner = crate::ui::frame::pad(inner);
         f.render_widget(
-            Paragraph::new(Line::styled(at, theme::SECONDARY)).alignment(Alignment::Right),
-            hint,
+            Paragraph::new(import_rows(
+                code,
+                *selected_import,
+                focus_imports,
+                inner.height,
+                inner.width,
+            )),
+            inner,
         );
     }
 }
 
-/// The words after `Deployed source`.
+/// The words after `code ·`.
 pub fn comparison_text(comparison: Comparison) -> &'static str {
     match comparison {
         Comparison::Matches => "matches your local copy",
@@ -102,29 +87,22 @@ pub fn comparison_text(comparison: Comparison) -> &'static str {
     }
 }
 
-fn header(model: &Model, dag_id: &str) -> Line<'static> {
-    let instance = model.selected_instance().map_or("", |i| i.name.as_str());
-    let mut spans = vec![Span::styled(
-        format!(" {instance} ▸ {dag_id} ▸ "),
-        theme::HEADER,
-    )];
+/// `DAGs ▸ dag_id ▸ code`, then how the deployed source compares with the local copy.
+pub fn title(model: &Model, dag_id: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw(format!(
+        "{} ▸ {dag_id} ▸ code",
+        crate::ui::frame::crumb(model)
+    ))];
     if model.code.loaded {
         let style = match model.code.comparison {
             Comparison::Matches => theme::OK,
             Comparison::Differs => theme::WARNING,
             Comparison::NoLocal => theme::SECONDARY,
         };
-        spans.push(Span::raw("Deployed source · "));
+        spans.push(Span::raw(" · "));
         spans.push(Span::styled(comparison_text(model.code.comparison), style));
-    } else {
-        spans.push(Span::styled(
-            model
-                .code
-                .error
-                .as_ref()
-                .map_or("Loading the source…", |_| "Deployed source"),
-            theme::SECONDARY,
-        ));
+    } else if model.code.error.is_none() {
+        spans.push(Span::styled(" · loading…", theme::SECONDARY));
     }
     Line::from(spans)
 }
@@ -160,19 +138,15 @@ fn import_rows(
     code: &CodeState,
     selected: Option<usize>,
     focused: bool,
-    rows: usize,
+    rows: u16,
+    width: u16,
 ) -> Vec<Line<'static>> {
-    let title_style = if focused {
-        theme::HEADER
-    } else {
-        Style::new().add_modifier(Modifier::BOLD)
-    };
-    let mut lines = vec![Line::styled("Local imports", title_style)];
+    let mut lines = Vec::new();
     if code.loaded && code.imports.is_empty() {
         lines.push(Line::styled("none found", theme::SECONDARY));
         return lines;
     }
-    let room = rows.saturating_sub(1).max(1);
+    let room = usize::from(rows).max(1);
     let at = selected.unwrap_or(0);
     let first = (at + 1).saturating_sub(room);
     for (i, path) in code.imports.iter().enumerate().skip(first).take(room) {
@@ -182,7 +156,7 @@ fn import_rows(
             .and_then(|root| path.strip_prefix(root).ok())
             .unwrap_or(path);
         let name = shown.display().to_string();
-        let width = usize::from(SIDE_WIDTH).saturating_sub(4).max(2);
+        let width = usize::from(width).max(2);
         let name = if name.chars().count() > width {
             let tail: String = name
                 .chars()
@@ -216,6 +190,7 @@ mod tests {
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{details_model, render_to_buffer, render_to_string};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::style::Color;
 
     const DEPLOYED: &str = "import os\n\ndef f():\n    from lib.x import X\n    return X\n";
 
@@ -251,31 +226,64 @@ mod tests {
     }
 
     #[test]
+    fn code_view_has_two_boxes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = opened(dir.path(), Some(DEPLOYED), DEPLOYED);
+        let screen = draw(&m, 100, 20);
+        let top: Vec<&str> = screen.lines().filter(|l| l.starts_with("┌")).collect();
+        let row = top.iter().find(|l| l.contains("code ·")).unwrap();
+        assert_eq!(row.matches('┌').count(), 2, "{screen}");
+        assert!(row.contains("┌ Local imports "), "{screen}");
+        let x_of = |buf: &ratatui::buffer::Buffer, y: u16| {
+            (0..100u16)
+                .find(|x| buf[(*x, y)].symbol() == "┌" && *x > 0)
+                .unwrap()
+        };
+        let buf = render_to_buffer(100, 20, |f| crate::ui::render(f, &m));
+        let imports = x_of(&buf, 3);
+        assert_eq!(buf[(0, 3)].fg, Color::Cyan);
+        assert_eq!(buf[(imports, 3)].fg, theme::GRAY);
+        press(&mut m, KeyCode::Tab);
+        let buf = render_to_buffer(100, 20, |f| crate::ui::render(f, &m));
+        assert_eq!(buf[(0, 3)].fg, theme::GRAY);
+        assert_eq!(buf[(imports, 3)].fg, Color::Cyan);
+    }
+
+    #[test]
+    fn at_80_columns_the_title_keeps_its_match_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 80, 24);
+        let title = screen.lines().nth(3).unwrap();
+        assert!(title.contains("code · matches"), "{screen}");
+        assert!(!title.contains("lines "), "{screen}");
+        // With room, the line range is back
+        let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 100, 24);
+        assert!(screen.lines().nth(3).unwrap().contains("lines 1–5 of 5"));
+    }
+
+    #[test]
     fn header_reports_match_differs_missing() {
         let dir = tempfile::tempdir().unwrap();
         let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 100, 14);
         assert!(
-            screen.contains("Deployed source · matches your local copy"),
+            screen.contains("code · matches your local copy"),
             "{screen}"
         );
         let dir = tempfile::tempdir().unwrap();
         let screen = draw(&opened(dir.path(), Some("x = 1\n"), DEPLOYED), 100, 14);
         assert!(
-            screen.contains("Deployed source · differs from your local copy"),
+            screen.contains("code · differs from your local copy"),
             "{screen}"
         );
         let dir = tempfile::tempdir().unwrap();
         let screen = draw(&opened(dir.path(), None, DEPLOYED), 100, 14);
-        assert!(
-            screen.contains("Deployed source · no local copy"),
-            "{screen}"
-        );
+        assert!(screen.contains("code · no local copy"), "{screen}");
     }
 
     #[test]
     fn it_shows_numbered_lines_and_the_import_list() {
         let dir = tempfile::tempdir().unwrap();
-        let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 100, 14);
+        let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 100, 20);
         assert!(screen.contains("1  import os"), "{screen}");
         assert!(screen.contains("4      from lib.x import X"), "{screen}");
         assert!(screen.contains("Local imports"), "{screen}");
@@ -345,7 +353,7 @@ mod tests {
     fn a_failed_load_shows_why_and_a_pending_one_says_loading() {
         let mut m = details_model();
         press(&mut m, KeyCode::Char('c'));
-        assert!(draw(&m, 100, 12).contains("Loading the source…"));
+        assert!(draw(&m, 100, 12).contains("code · loading…"));
         m.code.error = Some("Could not load the source.".into());
         let screen = draw(&m, 100, 12);
         assert!(screen.contains("Could not load the source."), "{screen}");

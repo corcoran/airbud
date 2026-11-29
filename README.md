@@ -28,7 +28,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 ## Features
 
 - **Several instances, one key to switch.** Every instance's failure count stays visible in the bar at the top. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
-- **DAG list.** Failing DAGs first. A banner shows files that fail to import. Tags come from Airflow and from a local file, and you pick them with the number keys.
+- **DAG list.** Failing DAGs first. A banner shows files that fail to import. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab.
 - **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
 - **Task logs.** Jump to the first error. Follow a running task. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with a note on whether it matches your local copy, and the local modules it imports.
@@ -201,7 +201,7 @@ Press `?` on any screen for the full list. Footers show the keys for the screen 
 ## Limits
 
 - **Read-only.** Version 1 has no trigger, clear, pause, or editing. Use `W` to open the page in Airflow's web UI.
-- **No search.** There is no `/` and no typing to filter. Tags use the number keys and a picker. In a log, press `o` and search in your pager.
+- **No search.** There is no `/` and no typing to filter. Tags use Tab and a picker. In a log, press `o` and search in your pager.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.
 - **Secrets Manager.** Variables and connections kept in AWS Secrets Manager, or any other secrets backend, do not show up. The API sees only Airflow's database.

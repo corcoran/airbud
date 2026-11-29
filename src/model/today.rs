@@ -76,19 +76,30 @@ impl TodayState {
 }
 
 impl Model {
-    /// Opens the Today screen on the current day and asks for its runs.
-    pub fn open_today(&mut self) {
-        if matches!(self.nav.base(), Screen::Today { .. }) {
-            return;
-        }
-        self.ui.today_offset.set(0);
-        self.ui.today_selected = None;
-        self.nav.push(Screen::Today {
-            start: today::midnight(self.now, self.tz),
-            cell_minutes: today::default_cell_minutes(self.ui.width),
-            scroll_row: 0,
+    /// Puts Today and Week on the current day in the display zone, wherever
+    /// they are. The first time, Today also gets the zoom that fits the terminal.
+    pub fn place_schedule(&mut self) {
+        let first = !self.nav.schedule_placed();
+        let start = today::midnight(self.now, self.tz);
+        let cells = today::default_cell_minutes(self.ui.width);
+        let today = self.today_date();
+        self.nav.place_schedule(|view| match view {
+            Screen::Today {
+                start: s,
+                cell_minutes,
+                ..
+            } => {
+                *s = start;
+                if first {
+                    *cell_minutes = cells;
+                }
+            }
+            Screen::Week { end_day, col, .. } => {
+                *end_day = today;
+                *col = crate::logic::week::DAYS - 1;
+            }
+            _ => {}
         });
-        self.request_today(false);
     }
 
     /// Asks for the runs of the open Today screen. A fetch that only adds what

@@ -13,9 +13,7 @@ use crate::airflow::types::Connection;
 use crate::logic::varconn::{HIDDEN, PASSWORD, connection_rows, host_port, one_line};
 use crate::model::{Detail, Loaded, Model, Screen};
 use crate::ui::theme;
-use crate::ui::variables::{
-    frame, header, hidden_style, message, row, selected_line, tabs, window_offset,
-};
+use crate::ui::variables::{hidden_style, loading, message, row, selected_line, window_offset};
 
 /// Said under the list: Airflow's API only knows connections it stores itself.
 const BACKEND_NOTE: &str =
@@ -24,26 +22,38 @@ const BACKEND_NOTE: &str =
 /// Width of the label column in the detail view.
 const LABEL: usize = 12;
 
+/// `Connections · 4`, or `Connections ▸ id` in the detail view, and `loading…` at the right.
+pub fn title(model: &Model) -> (Line<'static>, Option<Line<'static>>) {
+    let state = &model.varconn;
+    if let Some(Detail::Connection { id, .. }) = &state.detail {
+        return (Line::raw(format!("Connections ▸ {}", one_line(id))), None);
+    }
+    let text = match state.connection_count() {
+        Some(n) => format!("Connections · {n}"),
+        None => "Connections".to_string(),
+    };
+    (
+        Line::raw(text),
+        loading(matches!(state.connections, Loaded::Loading)),
+    )
+}
+
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let Screen::Connections { selected } = *model.nav.base() else {
         return;
     };
     let state = &model.varconn;
-    let (head, body) = frame(f, area);
+    let body = area;
     if let Some(Detail::Connection {
-        id,
         connection,
         revealed,
         scroll,
+        ..
     }) = &state.detail
     {
-        let title = format!("Connections ▸ {}", one_line(id));
-        f.render_widget(Paragraph::new(header(model, &title)), head);
         render_detail(f, body, model, connection, *revealed, *scroll);
         return;
     }
-    let loading = matches!(state.connections, Loaded::Loading);
-    f.render_widget(Paragraph::new(tabs(model, false, loading)), head);
     let Loaded::Ready(connections) = &state.connections else {
         f.render_widget(
             Paragraph::new(message(model, &state.connections, "connections")),
@@ -73,7 +83,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     }
-    let width = usize::from(area.width);
+    let width = usize::from(area.width).saturating_sub(1);
     let [id_w, type_w, host_w, login_w] = columns(connections, width);
     let title = format!(
         " {:<id_w$}  {:<type_w$}  {:<host_w$}  {:<login_w$}  password",
@@ -210,7 +220,7 @@ mod tests {
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
         m.instances[0].last_refreshed = Some(m.now);
-        key(&mut m, KeyCode::Char('c'));
+        key(&mut m, KeyCode::Char('4'));
         send(
             &mut m,
             ResponseBody::Connections(vec![
@@ -238,12 +248,12 @@ mod tests {
 
     #[test]
     fn connections_snapshot() {
-        insta::assert_snapshot!(draw(&sample(), 100, 12));
+        insta::assert_snapshot!(draw(&sample(), 100, 20));
     }
 
     #[test]
     fn every_password_cell_says_it_cannot_be_read_and_the_backend_limit_is_stated() {
-        let out = draw(&sample(), 100, 12);
+        let out = draw(&sample(), 100, 20);
         assert_eq!(out.matches("can't be read").count(), 3, "{out}");
         assert!(
             out.contains(
@@ -256,9 +266,13 @@ mod tests {
 
     #[test]
     fn the_backend_note_wraps_on_a_narrow_screen_instead_of_being_cut() {
-        let out = draw(&sample(), 80, 14);
+        let out = draw(&sample(), 80, 22);
         assert!(out.contains("Secrets Manager"), "{out}");
-        assert!(out.lines().any(|l| l.trim() == "show up here"), "{out}");
+        assert!(
+            out.lines()
+                .any(|l| l.contains("show up here") && !l.contains("Secrets")),
+            "{out}"
+        );
     }
 
     #[test]
@@ -274,7 +288,7 @@ mod tests {
                 Some(r#"{"sslmode": "require"}"#),
             ))),
         );
-        let out = draw(&m, 100, 16);
+        let out = draw(&m, 100, 24);
         assert!(out.contains("Connections ▸ warehouse"), "{out}");
         for field in ["etl_user", "5432", "analytics", "postgres", "can't be read"] {
             assert!(out.contains(field), "{field} in\n{out}");
@@ -282,7 +296,7 @@ mod tests {
         assert!(out.contains("*** hidden · r reveals"), "{out}");
         assert!(!out.contains("sslmode"), "{out}");
         key(&mut m, KeyCode::Char('r'));
-        let out = draw(&m, 100, 16);
+        let out = draw(&m, 100, 24);
         assert!(out.contains("\"sslmode\": \"require\""), "{out}");
         assert!(!out.contains("*** hidden"), "{out}");
     }
@@ -300,7 +314,7 @@ mod tests {
         c.login = Some("lo\x07gin".into());
         send(&mut m, ResponseBody::Connection(Box::new(c)));
         key(&mut m, KeyCode::Char('r'));
-        let out = draw(&m, 100, 16);
+        let out = draw(&m, 100, 24);
         assert!(!out.contains('\x1b') && !out.contains('\x07'), "{out:?}");
         assert!(out.contains("host"), "{out}");
     }
@@ -308,8 +322,8 @@ mod tests {
     #[test]
     fn a_403_names_the_instance() {
         let mut m = sample();
-        key(&mut m, KeyCode::Tab);
-        key(&mut m, KeyCode::Tab);
+        key(&mut m, KeyCode::Char('1'));
+        key(&mut m, KeyCode::Char('4'));
         send(
             &mut m,
             ResponseBody::Error {
@@ -318,18 +332,15 @@ mod tests {
             },
         );
         assert!(
-            draw(&m, 100, 12)
+            draw(&m, 100, 20)
                 .contains("You don't have permission to see connections on production."),
         );
     }
 
     #[test]
-    fn the_header_shows_the_count_of_the_open_tab() {
-        let out = draw(&sample(), 100, 12);
-        assert!(
-            out.contains("production ▸ Variables   Connections 3"),
-            "{out}"
-        );
+    fn the_title_shows_the_count() {
+        let out = draw(&sample(), 100, 20);
+        assert!(out.contains("┌ Connections · 3 "), "{out}");
     }
     #[test]
     fn no_text_is_dark_gray() {

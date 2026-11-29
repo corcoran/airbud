@@ -133,18 +133,20 @@ mod tests {
 
     #[test]
     fn instance_wide_screens_always_survive() {
-        let stack = vec![list(), details("a"), today(), Screen::Help];
+        let stack = vec![today(), details("a"), log("a", "r1"), Screen::Help];
         let (out, toast) = resolve_on_switch(&stack, "beta", &|_| Some(false), RUN_YES);
-        assert_eq!(out, vec![list(), today(), Screen::Help]);
+        assert_eq!(out, vec![today(), Screen::Help]);
         assert_eq!(toast.as_deref(), Some("a isn't on beta"));
-        let wide = vec![
-            list(),
+        for root in [
             Screen::Variables { selected: 2 },
             Screen::Connections { selected: 1 },
-        ];
-        let (out, toast) = resolve_on_switch(&wide, "beta", &|_| Some(false), &|_, _| Some(false));
-        assert_eq!(out, wide);
-        assert_eq!(toast, None);
+        ] {
+            let wide = vec![root];
+            let (out, toast) =
+                resolve_on_switch(&wide, "beta", &|_| Some(false), &|_, _| Some(false));
+            assert_eq!(out, wide);
+            assert_eq!(toast, None);
+        }
     }
 
     #[test]

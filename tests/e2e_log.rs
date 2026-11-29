@@ -58,15 +58,15 @@ fn e_jumps_to_error_and_enter_opens_editor() {
         tui.screen()
     );
     tui.send("Enter").unwrap();
-    tui.wait_for("demo ▸ reports_ingest", Duration::from_secs(5))
+    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
         .unwrap();
     tui.wait_for("load_rows", WAIT).unwrap();
     let on_failed = (0..100).any(|_| {
         let screen = tui.screen();
         let ok = screen
             .lines()
-            .find(|l| l.trim_start().starts_with("load_rows"))
-            .is_some_and(|l| l.trim_end().ends_with('✗'));
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
         if !ok {
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -134,14 +134,14 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
         std::thread::sleep(Duration::from_millis(150));
     }
     tui.send("Enter").unwrap();
-    tui.wait_for("demo ▸ reports_ingest", Duration::from_secs(5))
+    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
         .unwrap();
     let on_failed = (0..100).any(|_| {
         let ok = tui
             .screen()
             .lines()
-            .find(|l| l.trim_start().starts_with("load_rows"))
-            .is_some_and(|l| l.trim_end().ends_with('✗'));
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
         if !ok {
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -177,6 +177,6 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
 
     // Still alive and responding
     tui.send("Esc").unwrap();
-    tui.wait_for("demo ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

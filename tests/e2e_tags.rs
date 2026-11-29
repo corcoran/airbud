@@ -14,17 +14,27 @@ const SHORT: Duration = Duration::from_secs(5);
 fn tag_row(tui: &Tui) -> String {
     tui.screen()
         .lines()
-        .find(|l| l.contains("0 all"))
+        .find(|l| l.contains("tags  all"))
         .unwrap_or_default()
         .to_string()
 }
 
-/// The number key of `tag` in the tag row.
-fn key_for(row: &str, tag: &str) -> char {
-    let at = row
-        .find(&format!(" {tag} "))
-        .unwrap_or_else(|| panic!("{tag} not in {row:?}"));
-    row[..at].chars().next_back().unwrap()
+/// Filters the list to `tag` through the `#` list.
+fn pick_tag(tui: &mut Tui, tag: &str) {
+    tui.send("#").unwrap();
+    tui.wait_for("Esc closes", SHORT).unwrap();
+    // Only the list pads a name with two spaces; the tag row puts its count after one.
+    let row = format!("{tag}  ");
+    for _ in 0..30 {
+        if tui.inverse_at(&row) == Some(true) {
+            tui.send("Enter").unwrap();
+            tui.wait_gone("Esc closes", SHORT).unwrap();
+            return;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{tag} never got the cursor:\n{}", tui.screen());
 }
 
 #[test]
@@ -55,34 +65,30 @@ fn tag_filter_and_local_tag() {
     )
     .unwrap();
 
-    tui.wait_for("0 all", WAIT).unwrap();
+    tui.wait_for("tags  all", WAIT).unwrap();
     tui.wait_for("reports_ingest", WAIT).unwrap();
     let row = tag_row(&tui);
     // `Prices`/`prices` merge into one tag and `DEMO-101` is hidden by the config.
     assert_eq!(row.matches("prices").count(), 1, "{row}");
     assert_eq!(row.to_lowercase().matches("reports").count(), 1, "{row}");
     assert!(!row.contains("DEMO"), "{row}");
-    assert_eq!(tui.inverse_at("0 all"), Some(true));
+    assert_eq!(tui.inverse_at("all"), Some(true));
 
-    let key = key_for(&row, "reports");
-    tui.send(&key.to_string()).unwrap();
+    pick_tag(&mut tui, "reports");
     tui.wait_gone("weather_hourly", SHORT).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("reports_ingest"), "{screen}");
     assert!(screen.contains("reports_publish"), "{screen}");
     assert!(!screen.contains("prices_every_5m"), "{screen}");
-    // The row keeps its order while the filter is on, so the same key still means the same tag.
+    // The row keeps its order while the filter is on.
     let during = tag_row(&tui);
-    assert_eq!(key_for(&during, "reports"), key, "{during}");
-    assert_eq!(tui.inverse_at(&format!("{key} reports")), Some(true));
-    tui.send(&key.to_string()).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(tui.inverse_at(&format!("{key} reports")), Some(true));
+    assert_eq!(during, row, "{during}");
+    assert_eq!(tui.inverse_at("reports"), Some(true));
 
-    // Clearing the filter puts the tag used last first.
-    tui.send("0").unwrap();
+    // Esc clears the filter, and the tag used last comes first.
+    tui.send("Esc").unwrap();
     tui.wait_for("weather_hourly", SHORT).unwrap();
-    tui.wait_for("1 reports", SHORT).unwrap();
+    tui.wait_for("tags  all  reports", SHORT).unwrap();
 
     tui.send("#").unwrap();
     tui.wait_for("Esc closes", SHORT).unwrap();
@@ -122,6 +128,66 @@ fn tag_filter_and_local_tag() {
     .unwrap();
     again.wait_for("mine 1", WAIT).unwrap();
     drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore]
+fn tab_cycles_tags_on_the_dag_list() {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("airflow-tui-e2e-tabtags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (tags_arg, cache_arg) = (
+        dir.join("tags.yaml").to_string_lossy().into_owned(),
+        dir.join("cache").to_string_lossy().into_owned(),
+    );
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            CONFIG,
+            "--tags",
+            &tags_arg,
+            "--cache-dir",
+            &cache_arg,
+        ],
+        160,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("tags  all", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
+    let row = tag_row(&tui);
+    let labels: Vec<&str> = row
+        .split("  ")
+        .skip(2)
+        .map(|item| item.rsplit_once(' ').map_or(item, |(label, _)| label))
+        .collect();
+    let second = labels[1].to_string();
+
+    tui.send("Tab").unwrap();
+    tui.send("Tab").unwrap();
+    for _ in 0..50 {
+        if tui.inverse_at(&second) == Some(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(tui.inverse_at(&second), Some(true), "{}", tui.screen());
+    assert_eq!(tui.inverse_at("all  "), Some(false), "{}", tui.screen());
+    let tagged = tui
+        .screen()
+        .lines()
+        .filter(|l| l.contains(&format!(" {second}")))
+        .count();
+    assert!(tagged > 1, "no DAG row shows {second}:\n{}", tui.screen());
+
+    tui.send("BackTab").unwrap();
+    tui.send("BackTab").unwrap();
+    tui.wait_for_runs(SHORT).unwrap();
+    assert_eq!(tui.inverse_at("all  "), Some(true), "{}", tui.screen());
+    drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

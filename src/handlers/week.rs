@@ -16,17 +16,14 @@ const PAGE: usize = 10;
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     let vim = model.ui.vim_mode;
     match code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            model.nav.pop();
-        }
         KeyCode::Left => move_day(model, -1),
         KeyCode::Right => move_day(model, 1),
         KeyCode::Char('h') if vim => move_day(model, -1),
         KeyCode::Char('l') if vim => move_day(model, 1),
         KeyCode::Char('t') => go_to_today(model),
-        KeyCode::Tab => {
-            model.nav.pop();
-            model.open_today();
+        KeyCode::Tab | KeyCode::BackTab => {
+            model.nav.toggle_schedule_view();
+            model.request_today(false);
         }
         KeyCode::Up => move_row(model, -1),
         KeyCode::Down => move_row(model, 1),
@@ -82,16 +79,11 @@ fn move_row(model: &mut Model, by: isize) {
     model.ui.week_selected = Some(rows[to].dag_id.clone());
 }
 
-/// `z` changes the zone the days are cut in: back to today there, and
-/// everything is loaded again for it.
+/// `z` changes the zone the days are cut in. `Model::place_schedule` has put
+/// the week back on today there, and everything is loaded again for it.
 pub fn zone_changed(model: &mut Model) {
     if !matches!(model.nav.base(), Screen::Week { .. }) {
         return;
-    }
-    let today = model.today_date();
-    if let Screen::Week { end_day, col, .. } = model.nav.base_mut() {
-        *end_day = today;
-        *col = DAYS - 1;
     }
     if let Some(instance) = model.instances.get_mut(model.selected) {
         instance.week.reset_runs();
@@ -233,7 +225,7 @@ mod tests {
     }
 
     fn open_week(m: &mut Model) {
-        press(m, KeyCode::Char('s'));
+        press(m, KeyCode::Char('2'));
         press(m, KeyCode::Tab);
         m.outbox.clear();
     }
@@ -279,7 +271,7 @@ mod tests {
     #[test]
     fn tab_on_today_opens_the_week_and_asks_for_runs_and_counts() {
         let mut m = model();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         m.outbox.clear();
         press(&mut m, KeyCode::Tab);
         let Screen::Week { end_day, .. } = m.nav.base() else {
@@ -314,12 +306,27 @@ mod tests {
     }
 
     #[test]
+    fn tab_toggles_today_and_week() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        press(&mut m, KeyCode::BackTab);
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+        press(&mut m, KeyCode::BackTab);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+    }
+
+    #[test]
     fn finished_days_come_from_cache() {
         let mut m = model();
         for d in 22..=27 {
             put_counts(&mut m, d, true);
         }
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Tab);
         let days = count_days(&sent(&mut m));
         assert_eq!(days, [(day(28), false)], "only today is asked for");
@@ -332,7 +339,7 @@ mod tests {
         for d in 22..=27 {
             put_counts(&mut m, d, d < 27);
         }
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Tab);
         let days = count_days(&sent(&mut m));
         assert_eq!(days, [(day(27), false), (day(28), false)]);
@@ -524,7 +531,7 @@ mod tests {
     fn zone_lookups_go_out_on_open_and_are_retried_only_by_the_tick() {
         let mut m = model();
         m.instances[0].details.clear();
-        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Char('2'));
         zone_requests(&mut m);
         press(&mut m, KeyCode::Tab);
         // Today already asked: the week does not ask a second time

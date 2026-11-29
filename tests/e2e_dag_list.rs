@@ -123,21 +123,22 @@ fn paused_legacy_sits_in_everything_else() {
 
 #[test]
 #[ignore]
-fn the_footers_name_the_schedule_and_the_web_ui() {
+fn the_footers_name_the_tabs_and_the_web_ui() {
     for cols in [80, 120] {
         let mut tui = spawn(&format!("footer-{cols}"), cols, 24);
         tui.wait_for("failing now", WAIT).unwrap();
-        let footer = tui.screen().lines().last().unwrap().to_string();
-        for key in ["s schedule", "W web UI", "? help", "q quit"] {
+        let footer = tui.screen().lines().nth_back(1).unwrap().to_string();
+        for key in ["1-4 tabs", "W web UI", "? help", "q quit"] {
             assert!(footer.contains(key), "{cols}: {footer}");
         }
         // The first row is the broken file. The second is a DAG.
         tui.send("Down Enter").unwrap();
         tui.wait_for("Esc back", Duration::from_secs(5)).unwrap();
-        let footer = tui.screen().lines().last().unwrap().to_string();
-        for key in ["s schedule", "W web UI"] {
+        let footer = tui.screen().lines().nth_back(1).unwrap().to_string();
+        for key in ["Esc back", "W web UI", "? help"] {
             assert!(footer.contains(key), "{cols}: {footer}");
         }
+        assert!(!footer.contains("1-4"), "{cols}: {footer}");
     }
 }
 
@@ -162,12 +163,28 @@ fn enter_opens_details() {
         tui.screen()
     );
     tui.send("Enter").unwrap();
-    tui.wait_for("demo ▸ reports_ingest", Duration::from_secs(5))
+    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
         .unwrap();
     tui.wait_gone("failing now", Duration::from_secs(5))
         .unwrap();
     tui.send("Esc").unwrap();
     tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+#[ignore]
+fn the_main_box_title_counts_the_dags() {
+    let mut tui = spawn("title", 120, 40);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
+    let screen = tui.screen();
+    let title = screen.lines().nth(3).unwrap();
+    assert!(title.starts_with("┌ DAGs · 17 · "), "{title}");
+    assert!(title.contains(" failing"), "{title}");
+    assert!(title.contains("1 broken file"), "{title}");
+    // The focused box has a cyan border, the others gray
+    assert_eq!(tui.fg_at("┌ DAGs"), Some(vt100::Color::Idx(6)));
+    assert_eq!(tui.fg_at("┌ airflow-tui"), Some(vt100::Color::Idx(244)));
 }
 
 #[test]

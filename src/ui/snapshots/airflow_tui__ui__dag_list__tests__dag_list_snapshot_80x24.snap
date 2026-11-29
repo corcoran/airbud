@@ -1,28 +1,29 @@
 ---
 source: src/ui/dag_list.rs
+assertion_line: 692
 expression: "draw(&loaded(), 80, 24)"
 ---
-airflow-tui   demo                                          UTC · updated 0s ago
- tags  0 all  1 weather 2  2 coast 1  3 dwh 1  4 geo 1  5 isle 1  6 pricing 1
-   DAG                                sched     last run       last 10
- failing now
- ✗ broken_dag.py                      —         import error   —
-     ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_exist'
- ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗
- ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗
- failed in the last 24h, ok now
- ! price_data_5_mins                  2m        ■ 09:08 1m     ■
- everything else
-   address_geocoding                  04:00     ■ 04:00 52m    ■
-   never_run                          manual    —              —
- ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶
- ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■
-
-
-
-
-
-
-
-
-⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit
+┌ airflow-tui ─────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                 demo   UTC │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ DAGs · 7 · 2 failing · 1 broken file ────────────────────────────────────────┐
+│ tags  all  weather 2  coast 1  dwh 1  geo 1  isle 1  pricing 1               │
+│   DAG                                sched     last run       last 10        │
+│ failing now                                                                  │
+│ ✗ broken_dag.py                      —         import error   —              │
+│     ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_ex… │
+│ ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗       │
+│ ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗           │
+│ failed in the last 24h, ok now                                               │
+│ ! price_data_5_mins                  2m        ■ 09:08 1m     ■              │
+│ everything else                                                              │
+│   address_geocoding                  04:00     ■ 04:00 52m    ■              │
+│   never_run                          manual    —              —              │
+│ ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶             │
+│ ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────┐
+│ ⏎ open  W web UI  │  1-4 tabs  i instance  z time zone  ? help  q quit       │
+└──────────────────────────────────────────────────────────────────────────────┘

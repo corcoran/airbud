@@ -17,18 +17,22 @@ pub fn visible(model: &Model) -> bool {
     model.shows_startup()
 }
 
-/// The check results, one line per instance.
-pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+/// The main box title.
+pub fn title(model: &Model) -> Line<'static> {
     let checking = model
         .instances
         .iter()
         .any(|i| matches!(i.status, InstanceStatus::Checking(_)));
-    let heading = if checking {
+    Line::raw(if checking {
         "Checking instances…"
     } else {
         "Instances"
-    };
-    let mut lines = vec![Line::styled(format!(" {heading}"), theme::HEADER)];
+    })
+}
+
+/// The check results, one line per instance.
+pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    let mut lines = Vec::new();
     for instance in &model.instances {
         lines.extend(instance_lines(model, instance));
     }
@@ -171,7 +175,7 @@ mod tests {
         m.instances[1].status = InstanceStatus::Failed("localhost:18080 not answering".into());
         m.instances[2].status = InstanceStatus::Checking(CheckStep::Credentials);
         let out = render_to_string(100, 8, |f| render(f, f.area(), &m));
-        assert!(out.contains("Checking instances…"), "{out}");
+        assert_eq!(title(&m).to_string(), "Checking instances…");
         let squashed = squash(&out);
         assert!(
             squashed.contains("✓ production prod-env 48 DAGs, 2 failing"),

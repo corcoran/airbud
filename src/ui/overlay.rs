@@ -435,8 +435,10 @@ mod tests {
         let rows: Vec<&str> = out
             .lines()
             .filter(|l| {
-                l.trim_start_matches(['│', ' '])
-                    .starts_with(['0', '1', '2'])
+                l.starts_with('│')
+                    && !l.contains("1 DAGs")
+                    && l.trim_start_matches(['│', ' '])
+                        .starts_with(['0', '1', '2'])
             })
             .collect();
         assert_eq!(rows.len(), 3, "{out}");

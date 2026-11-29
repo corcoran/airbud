@@ -27,7 +27,7 @@ use crate::handlers::{
 };
 use crate::logic;
 use crate::logic::tags::LocalTags;
-use crate::model::{InstanceStatus, Model, TerminalRequest, WorkerCommand};
+use crate::model::{InstanceStatus, Model, Screen, TerminalRequest, WorkerCommand};
 use crate::services::instance::{Response, ResponseBody, WorkerHandle, spawn_instance_worker};
 use crate::ui;
 
@@ -241,7 +241,11 @@ where
         model.now = chrono::Utc::now();
         model.tick();
         if let Ok(size) = terminal.size() {
-            model.ui.width = size.width;
+            // The width screens get inside their box
+            model.ui.width = match model.nav.base() {
+                Screen::DagDetails { .. } => crate::ui::dag_details::grid_width(size.width),
+                _ => size.width.saturating_sub(2),
+            };
         }
         while let Ok(response) = responses.try_recv() {
             let index = response.instance;

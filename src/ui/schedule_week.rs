@@ -15,6 +15,7 @@ use crate::ui::theme;
 const CHROME_ROWS: u16 = 6;
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    let area = crate::ui::frame::render_schedule_tabs(f, area, false);
     let Screen::Week {
         end_day, col: cur, ..
     } = *model.nav.base()
@@ -103,7 +104,6 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
 fn header(model: &Model, width: usize) -> Line<'static> {
     let instance = model.selected_instance();
-    let name = instance.map_or("", |i| i.name.as_str());
     let zone = if model.tz == chrono_tz::Tz::UTC {
         "UTC".to_string()
     } else {
@@ -111,15 +111,13 @@ fn header(model: &Model, width: usize) -> Line<'static> {
     };
     let loading = instance.is_some_and(|i| i.week.loaded.is_none());
     let suffix = if loading { "   loading…" } else { "" };
-    let long = format!(
-        " {name} ▸ Schedule · Week   did every scheduled run happen, and on time?   {zone}"
-    );
+    let long = format!(" did every scheduled run happen, and on time?   {zone}");
     let text = if (long.chars().count() + suffix.chars().count()) <= width {
         long
     } else {
-        format!(" {name} ▸ Schedule · Week   {zone}")
+        format!(" {zone}")
     };
-    let mut spans = vec![Span::styled(text, theme::HEADER)];
+    let mut spans = vec![Span::styled(text, theme::SECONDARY)];
     spans.push(Span::styled(suffix, theme::SECONDARY));
     Line::from(spans)
 }
@@ -389,16 +387,25 @@ mod tests {
             );
         }
         m.instances[0].last_refreshed = Some(m.now);
-        m.nav.push(Screen::Week {
+        m.nav.set_tab(crate::model::Tab::Schedule);
+        m.nav.toggle_schedule_view();
+        *m.nav.base_mut() = Screen::Week {
             end_day: day(28),
             col: 6,
             scroll_row: 0,
-        });
+        };
         m
     }
 
     fn draw(m: &Model, w: u16, h: u16) -> String {
         render_to_string(w, h, |f| crate::ui::render(f, m))
+    }
+
+    /// The rows inside the main box, under the `Today · Week` row.
+    fn body(m: &Model, w: u16, h: u16) -> String {
+        let lines = crate::ui::testing::main_box_lines(&draw(m, w, h));
+        assert_eq!(lines[0], " Today · Week");
+        lines[1..].join("\n")
     }
 
     fn row<'a>(out: &'a str, name: &str) -> &'a str {
@@ -408,40 +415,56 @@ mod tests {
     }
 
     #[test]
+    fn schedule_sub_row_shows_today_week() {
+        let m = model();
+        let full = draw(&m, 120, 30);
+        let lines: Vec<&str> = full.lines().collect();
+        assert!(lines[4].starts_with("│ Today · Week"), "{full}");
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        assert!(!b[(2, 4)].modifier.contains(Modifier::REVERSED), "Today");
+        assert!(b[(10, 4)].modifier.contains(Modifier::REVERSED), "Week");
+    }
+
+    #[test]
     fn week_snapshot() {
         insta::assert_snapshot!(draw(&model(), 120, 30));
     }
 
     #[test]
     fn the_header_names_the_tab_and_the_zone() {
-        let out = draw(&model(), 120, 30);
+        let out = body(&model(), 122, 30);
         assert_eq!(
-            out.lines().nth(1).unwrap(),
-            " production ▸ Schedule · Week   did every scheduled run happen, and on time?   UTC"
+            out.lines().next().unwrap(),
+            " did every scheduled run happen, and on time?   UTC"
         );
-        let narrow = draw(&model(), 60, 30);
-        assert_eq!(
-            narrow.lines().nth(1).unwrap(),
-            " production ▸ Schedule · Week   UTC"
+        let narrow = body(&model(), 52, 30);
+        assert_eq!(narrow.lines().next().unwrap(), " UTC");
+        let full = draw(&model(), 122, 30);
+        assert!(
+            full.lines()
+                .nth(3)
+                .unwrap()
+                .starts_with("┌ Schedule · Week "),
+            "{full}"
         );
     }
 
     #[test]
     fn the_columns_are_the_seven_days_with_today_on_the_right() {
-        let out = draw(&model(), 120, 30);
-        let labels = out.lines().nth(3).unwrap();
+        let out = body(&model(), 122, 30);
+        let labels = out.lines().nth(2).unwrap();
         for d in [
             "Sun 22", "Mon 23", "Tue 24", "Wed 25", "Thu 26", "Fri 27", "Sat 28",
         ] {
             assert!(labels.contains(d), "{labels}");
         }
         assert!(labels.find("Sun 22").unwrap() < labels.find("Sat 28").unwrap());
-        assert!(out.lines().nth(4).unwrap().contains("──────────"));
+        assert!(out.lines().nth(3).unwrap().contains("──────────"));
     }
 
     #[test]
     fn cells_read_like_the_mockup() {
-        let out = draw(&model(), 120, 30);
+        let out = body(&model(), 122, 30);
         let busy = row(&out, "coast_price_data");
         assert!(busy.contains("720 ✓"), "{busy}");
         assert!(busy.contains("718 ✗2") || busy.contains("720 ✗2"), "{busy}");
@@ -465,10 +488,10 @@ mod tests {
 
     #[test]
     fn rows_are_frequent_first_then_by_time_then_the_rest() {
-        let out = draw(&model(), 120, 30);
+        let out = body(&model(), 122, 30);
         let names: Vec<&str> = out
             .lines()
-            .skip(5)
+            .skip(4)
             .take(9)
             .filter_map(|l| l.split_whitespace().next())
             .collect();
@@ -513,18 +536,18 @@ mod tests {
     #[test]
     fn the_cursor_cell_is_highlighted() {
         let mut m = model();
-        let buf = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
-        // Row 0, the last day: name column 32 + schedule 7 + the first six days
-        let x = (1 + 32 + 1 + 7 + 1 + 6 * 11) as u16;
-        assert!(buf[(x, 5)].modifier.contains(Modifier::REVERSED));
-        assert!(!buf[(x - 11, 5)].modifier.contains(Modifier::REVERSED));
-        assert!(buf[(2, 5)].modifier.contains(Modifier::REVERSED));
+        let buf = render_to_buffer(122, 30, |f| crate::ui::render(f, &m));
+        // Row 0, the last day: border + name column 32 + schedule 7 + the first six days
+        let x = (1 + 1 + 32 + 1 + 7 + 1 + 6 * 11) as u16;
+        assert!(buf[(x, 9)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(x - 11, 9)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(2, 9)].modifier.contains(Modifier::REVERSED));
         if let Screen::Week { col, .. } = m.nav.base_mut() {
             *col = 0;
         }
-        let buf = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let buf = render_to_buffer(122, 30, |f| crate::ui::render(f, &m));
         assert!(
-            buf[(1 + 32 + 1 + 7 + 1, 5)]
+            buf[(1 + 1 + 32 + 1 + 7 + 1, 9)]
                 .modifier
                 .contains(Modifier::REVERSED)
         );
@@ -532,40 +555,41 @@ mod tests {
 
     #[test]
     fn the_legend_and_key_hints_match_the_mockup() {
-        let out = draw(&model(), 120, 30);
-        let lines: Vec<&str> = out.lines().collect();
+        let out = body(&model(), 122, 30);
         assert_eq!(
-            lines[lines.len() - 2],
+            out.lines().last().unwrap(),
             " ✓ ran on time  ◷ started late  ✗ failed  ○ some runs missing  missed no run at all  ░ later today"
         );
+        let full = draw(&model(), 122, 30);
         assert_eq!(
-            lines[lines.len() - 1],
-            "←→ day  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back"
+            crate::ui::testing::keys_box_rows(&full).join("  "),
+            "←→ day  W web UI  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit"
         );
     }
 
     #[test]
     fn a_narrow_terminal_keeps_every_column_the_legend_and_the_keys() {
-        let out = draw(&model(), 80, 24);
-        for line in out.lines() {
+        let screen = draw(&model(), 80, 24);
+        for line in screen.lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
+        let out = body(&model(), 80, 24);
         let busy = row(&out, "coast_price");
         assert!(
             busy.contains("720 ✓") && busy.trim_end().ends_with("276+"),
             "{busy}"
         );
-        let ign = row(&out, "internal_time");
+        let ign = row(&out, "internal_ti");
         assert!(ign.contains('…') && ign.contains("06:00 ✓"), "{ign}");
         let monthly = row(&out, "isle_price");
         assert!(monthly.trim_end().ends_with("Dec 1"), "{monthly}");
-        let lines: Vec<&str> = out.lines().collect();
+        let lines: Vec<&str> = screen.lines().collect();
         assert!(
-            lines[lines.len() - 2].contains("░ later"),
+            lines[lines.len() - 5].contains("░ later"),
             "{}",
-            lines[lines.len() - 2]
+            lines[lines.len() - 5]
         );
-        assert!(lines[lines.len() - 1].contains("Esc back"));
+        assert!(lines[lines.len() - 2].contains("? help"));
         assert!(out.contains("Sun 22") && out.contains("Sat 28"), "{out}");
     }
 
@@ -573,7 +597,7 @@ mod tests {
     fn a_dag_with_no_known_zone_is_marked_everywhere_and_explained() {
         let mut m = model();
         m.instances[0].details.remove("daily_dwh_raw_ingestion");
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 122, 30);
         let raw = row(&out, "daily_dwh_raw");
         assert!(raw.contains("06:00~"), "{raw}");
         assert_eq!(raw.matches('~').count(), 8, "{raw}");
@@ -584,14 +608,14 @@ mod tests {
         );
         // The frequent DAGs need no zone
         assert!(!row(&out, "coast_price").contains('~'));
-        assert!(!draw(&model(), 120, 30).contains("time zone loading"));
+        assert!(!body(&model(), 122, 30).contains("time zone loading"));
     }
 
     #[test]
     fn nothing_is_judged_before_the_runs_arrive() {
         let mut m = model();
         m.instances[0].week.loaded = None;
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 122, 30);
         assert!(out.contains("loading…"), "{out}");
         assert!(
             !row(&out, "internal_timescaledb").contains("missed"),
@@ -619,7 +643,7 @@ mod tests {
                 manual("d", "2026-11-26T09:15:00Z", "failed"),
             ],
         );
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 122, 30);
         let r = row(&out, "manual_only");
         assert!(
             r.contains("08:15 ✓") && r.contains("08:15 ✗") && r.contains("2 ✗1"),

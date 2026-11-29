@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Paragraph, Wrap},
 };
 
 use crate::airflow::types::Variable;
@@ -23,20 +23,16 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         return;
     };
     let state = &model.varconn;
-    let (head, body) = frame(f, area);
+    let body = area;
     if let Some(Detail::Variable {
         variable,
         revealed,
         scroll,
     }) = &state.detail
     {
-        let title = format!("Variables ▸ {}", one_line(&variable.key));
-        f.render_widget(Paragraph::new(header(model, &title)), head);
         render_variable_detail(f, body, model, variable, *revealed, *scroll);
         return;
     }
-    let loading = matches!(state.variables, Loaded::Loading);
-    f.render_widget(Paragraph::new(tabs(model, true, loading)), head);
     let Loaded::Ready(variables) = &state.variables else {
         f.render_widget(
             Paragraph::new(message(model, &state.variables, "variables")),
@@ -44,9 +40,18 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     };
-    let [body, note] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
+    // The note wraps on a narrow screen
+    let note_rows = LIMITS_NOTE
+        .chars()
+        .count()
+        .div_ceil(usize::from(area.width).max(1));
+    let [body, note] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(u16::try_from(note_rows).unwrap_or(u16::MAX)),
+    ])
+    .areas(body);
     f.render_widget(
-        Paragraph::new(Line::styled(LIMITS_NOTE, theme::SECONDARY)),
+        Paragraph::new(Line::styled(LIMITS_NOTE, theme::SECONDARY)).wrap(Wrap { trim: false }),
         note,
     );
     if variables.is_empty() {
@@ -56,7 +61,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     }
-    let width = usize::from(area.width);
+    let width = usize::from(area.width).saturating_sub(1);
     let [key_w, value_w, desc_w] = columns(variables, width);
     let [titles, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
     let title = format!(
@@ -124,55 +129,28 @@ fn render_variable_detail(
     f.render_widget(Paragraph::new(lines), body);
 }
 
-/// The header row and the body, with a rule between them.
-pub fn frame(f: &mut Frame, area: Rect) -> (Rect, Rect) {
-    let [head, rule, body] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    f.render_widget(
-        Paragraph::new(Line::styled(
-            "─".repeat(usize::from(area.width)),
-            theme::SECONDARY,
-        )),
-        rule,
-    );
-    (head, body)
-}
-
-/// ` production ▸ <title>` for a detail view.
-pub fn header(model: &Model, title: &str) -> Line<'static> {
-    Line::styled(
-        format!(" {} ▸ {title}", instance_name(model)),
-        theme::HEADER,
+/// `Variables · 23`, or `Variables ▸ key` in the detail view, and `loading…` at the right.
+pub fn title(model: &Model) -> (Line<'static>, Option<Line<'static>>) {
+    let state = &model.varconn;
+    if let Some(Detail::Variable { variable, .. }) = &state.detail {
+        return (
+            Line::raw(format!("Variables ▸ {}", one_line(&variable.key))),
+            None,
+        );
+    }
+    let text = match state.variable_count() {
+        Some(n) => format!("Variables · {n}"),
+        None => "Variables".to_string(),
+    };
+    (
+        Line::raw(text),
+        loading(matches!(state.variables, Loaded::Loading)),
     )
 }
 
-/// ` production ▸ Variables 23   Connections`, with the open tab bright.
-pub fn tabs(model: &Model, on_variables: bool, loading: bool) -> Line<'static> {
-    let state = &model.varconn;
-    let with_count = |name: &str, count: Option<usize>| match count {
-        Some(n) => format!("{name} {n}"),
-        None => name.to_string(),
-    };
-    let (variables, connections) = (
-        with_count("Variables", state.variable_count()),
-        with_count("Connections", state.connection_count()),
-    );
-    let (on, off) = (theme::HEADER, theme::SECONDARY);
-    let (v_style, c_style) = if on_variables { (on, off) } else { (off, on) };
-    let mut spans = vec![
-        Span::styled(format!(" {} ▸ ", instance_name(model)), theme::HEADER),
-        Span::styled(variables, v_style),
-        Span::raw("   "),
-        Span::styled(connections, c_style),
-    ];
-    if loading {
-        spans.push(Span::styled("   loading…", theme::SECONDARY));
-    }
-    Line::from(spans)
+/// `loading…` in the secondary color, while a list is on its way.
+pub fn loading(loading: bool) -> Option<Line<'static>> {
+    loading.then(|| Line::styled("loading…", theme::SECONDARY))
 }
 
 fn instance_name(model: &Model) -> String {
@@ -307,7 +285,7 @@ mod tests {
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
         m.instances[0].last_refreshed = Some(m.now);
-        press(&mut m, 'v');
+        press(&mut m, '3');
         apply(
             &mut m,
             Response {
@@ -349,24 +327,24 @@ mod tests {
 
     #[test]
     fn variables_snapshot() {
-        insta::assert_snapshot!(draw(&sample(), 100, 14));
+        insta::assert_snapshot!(draw(&sample(), 100, 22));
     }
 
     #[test]
     fn a_hidden_value_reads_hidden_until_r_and_only_for_the_selected_row() {
         let mut m = sample();
-        let out = draw(&m, 100, 14);
+        let out = draw(&m, 100, 22);
         assert!(out.contains("*** hidden · r reveals"), "{out}");
         assert!(!out.contains("demo-not-a-real-key"), "{out}");
         press(&mut m, 'r');
         assert!(
-            !draw(&m, 100, 14).contains("demo-not-a-real-key"),
+            !draw(&m, 100, 22).contains("demo-not-a-real-key"),
             "row 0 is selected"
         );
         handle_key(&mut m, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
         handle_key(&mut m, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         press(&mut m, 'r');
-        let out = draw(&m, 100, 14);
+        let out = draw(&m, 100, 22);
         assert!(out.contains("demo-not-a-real-key"), "{out}");
         assert!(!out.contains("*** hidden"), "{out}");
     }
@@ -378,17 +356,18 @@ mod tests {
             Some("first\x1b[2J\nsecond\x07"),
             Some("d\x1b]0;title\x07esc"),
         )]);
-        let out = draw(&m, 100, 12);
+        let out = draw(&m, 100, 20);
         assert!(!out.contains('\x1b'), "{out:?}");
         assert!(!out.contains('\x07'), "{out:?}");
         let row = out.lines().find(|l| l.contains("notes")).unwrap();
         assert!(row.contains("first second"), "{row:?}");
         let mut m = m;
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        let out = draw(&m, 100, 12);
+        let out = draw(&m, 100, 20);
         assert!(!out.contains('\x1b'), "{out:?}");
-        assert!(out.lines().any(|l| l.trim() == "first"), "{out}");
-        assert!(out.lines().any(|l| l.trim() == "second"), "{out}");
+        let inside = |l: &str| l.trim_matches(|c| c == '│' || c == ' ').to_string();
+        assert!(out.lines().any(|l| inside(l) == "first"), "{out}");
+        assert!(out.lines().any(|l| inside(l) == "second"), "{out}");
     }
 
     #[test]
@@ -396,11 +375,8 @@ mod tests {
         let mut m = sample();
         press(&mut m, 'r');
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        let out = draw(&m, 100, 14);
-        assert!(
-            out.contains("production ▸ Variables ▸ reports_sites"),
-            "{out}"
-        );
+        let out = draw(&m, 100, 22);
+        assert!(out.contains("┌ Variables ▸ reports_sites "), "{out}");
         assert!(
             out.contains("  \"north\"") || out.contains("\"north\","),
             "{out}"
@@ -409,10 +385,10 @@ mod tests {
         handle_key(&mut m, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         handle_key(&mut m, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        let out = draw(&m, 100, 14);
+        let out = draw(&m, 100, 22);
         assert!(out.contains("*** hidden · r reveals"), "{out}");
         press(&mut m, 'r');
-        assert!(draw(&m, 100, 14).contains("demo-not-a-real-key"));
+        assert!(draw(&m, 100, 22).contains("demo-not-a-real-key"));
     }
 
     #[test]
@@ -428,7 +404,7 @@ mod tests {
                 },
             },
         );
-        let out = draw(&m, 100, 12);
+        let out = draw(&m, 100, 20);
         assert!(
             out.contains("You don't have permission to see variables on production."),
             "{out}"
@@ -442,17 +418,17 @@ mod tests {
             .collect();
         let mut m = model_with(vars);
         handle_key(&mut m, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
-        let out = draw(&m, 80, 12);
+        let out = draw(&m, 80, 20);
         assert!(out.contains("key_59"), "{out}");
         assert!(!out.contains("key_00"), "{out}");
         handle_key(&mut m, KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-        assert!(draw(&m, 80, 12).contains("key_00"));
+        assert!(draw(&m, 80, 20).contains("key_00"));
     }
 
     #[test]
     fn an_empty_list_says_so() {
         let m = model_with(vec![]);
-        assert!(draw(&m, 100, 12).contains("No variables."));
+        assert!(draw(&m, 100, 20).contains("No variables."));
     }
 
     const NOTE: &str =
@@ -461,7 +437,7 @@ mod tests {
     #[test]
     fn the_list_states_its_limits_on_one_line() {
         for m in [sample(), model_with(vec![])] {
-            let out = draw(&m, 80, 14);
+            let out = draw(&m, 100, 22);
             assert!(out.contains(NOTE), "{out}");
         }
     }
@@ -473,7 +449,7 @@ mod tests {
             .collect();
         let mut m = model_with(vars);
         handle_key(&mut m, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
-        let out = draw(&m, 80, 12);
+        let out = draw(&m, 100, 28);
         let lines: Vec<&str> = out.lines().collect();
         let last = lines.iter().position(|l| l.contains("key_59")).unwrap();
         let note = lines.iter().position(|l| l.contains(NOTE)).unwrap();

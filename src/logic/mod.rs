@@ -7,6 +7,7 @@ pub mod failure;
 pub mod format;
 pub mod grid;
 pub mod imports;
+pub mod keys;
 pub mod nav;
 pub mod paths;
 pub mod runs;

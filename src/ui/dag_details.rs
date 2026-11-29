@@ -6,7 +6,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::airflow::types::{Dag, DagRun, RunState};
+use crate::airflow::types::{DagRun, RunState};
 use crate::logic::format::{clock, next_run_label, short_duration};
 use crate::logic::grid::{
     BAR_ROWS, COL_WIDTH, cell, duration_bars, label_width, run_duration, visible_run_count,
@@ -15,45 +15,94 @@ use crate::logic::grid::{
 use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
+use crate::ui::frame::fit_spans;
 use crate::ui::{details_panel, theme};
 
-/// Rows above the tasks: header, rule, dates, bars, durations, spacer, run row.
-const FIXED_ROWS: usize = 6 + BAR_ROWS as usize;
+/// Rows above the tasks: dates, bars, durations, spacer, run row.
+const FIXED_ROWS: usize = 4 + BAR_ROWS as usize;
 const BAR: Style = Style::new().fg(Color::Cyan);
 
+/// From this width on, the grid and the panel sit side by side.
+const SIDE_BY_SIDE: u16 = 160;
+const PANEL_MIN_WIDTH: u16 = 48;
+
+/// The panel box's width when the boxes sit side by side.
+fn side_panel_width(total: u16) -> u16 {
+    (total * 2 / 5).max(PANEL_MIN_WIDTH)
+}
+
+/// The width of the room inside the grid box for a screen `total` columns wide.
+/// `Model::ui.width` holds this on the DAG view.
+pub fn grid_width(total: u16) -> u16 {
+    let outer = if total >= SIDE_BY_SIDE {
+        total - side_panel_width(total)
+    } else {
+        total
+    };
+    outer.saturating_sub(2)
+}
+
+/// The grid box and, when there is room, the panel box.
+fn boxes(area: Rect, head: usize, tasks: usize) -> (Rect, Option<Rect>) {
+    if area.width >= SIDE_BY_SIDE {
+        let panel = side_panel_width(area.width);
+        let grid = Rect {
+            width: area.width - panel,
+            ..area
+        };
+        let panel = Rect {
+            x: grid.x + grid.width,
+            width: panel,
+            ..area
+        };
+        return (grid, Some(panel));
+    }
+    let body = usize::from(area.height).saturating_sub(4 + head);
+    let rows = details_panel::height(body, tasks) as u16;
+    if rows == 0 {
+        return (area, None);
+    }
+    let panel_height = rows + 2;
+    let grid = Rect {
+        height: area.height - panel_height,
+        ..area
+    };
+    let panel = Rect {
+        y: grid.y + grid.height,
+        height: panel_height,
+        ..area
+    };
+    (grid, Some(panel))
+}
+
+/// Draws the grid box and the panel box into `area`, the whole main area.
+/// The grid box has the focus.
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let head = head_rows(model);
-    let body = usize::from(area.height).saturating_sub(head);
     let tasks = model
         .details(match model.nav.base() {
             Screen::DagDetails { dag_id, .. } => dag_id,
             _ => "",
         })
         .map_or(0, |d| d.order.len());
-    let panel = details_panel::height(body, tasks);
-    let top_height = area.height - panel as u16;
-    let top = Rect {
-        height: top_height,
-        ..area
-    };
-    f.render_widget(Paragraph::new(lines(model, area.width, top_height)), top);
-    if panel > 0 {
-        let below = Rect {
-            y: area.y + top_height,
-            height: panel as u16,
-            ..area
-        };
-        details_panel::render(f, below, model);
+    let (grid, panel) = boxes(area, head_rows(model), tasks);
+    let (title, _) = crate::ui::frame::main_title(model);
+    let inner = crate::ui::frame::render_box(f, grid, title, None, true);
+    f.render_widget(
+        Paragraph::new(lines(model, inner.width, inner.height)),
+        inner,
+    );
+    if let Some(panel) = panel {
+        details_panel::render(f, panel, model, false);
     }
 }
 
-/// Rows above the grid: header, rule, and the load error and DAG warnings when there are any.
+/// Rows above the grid: the load error and DAG warnings, when there are any.
 fn head_rows(model: &Model) -> usize {
     let Screen::DagDetails { dag_id, .. } = model.nav.base() else {
         return 0;
     };
     let state = model.details(dag_id);
-    2 + usize::from(state.is_some_and(|s| s.error.is_some()))
+    usize::from(state.is_some_and(|s| s.error.is_some()))
         + usize::from(state.is_some_and(|s| !s.warnings.is_empty()))
 }
 
@@ -66,26 +115,19 @@ fn lines(model: &Model, width: u16, height: u16) -> Vec<Line<'static>> {
     else {
         return Vec::new();
     };
-    let instance = model.selected_instance();
     let state = model.details(dag_id);
-    let dag = state
-        .and_then(|s| s.details.as_ref().map(|d| &d.dag))
-        .or_else(|| instance.and_then(|i| i.dags.iter().find(|d| d.dag_id == *dag_id)));
-    let mut out = vec![
-        header(model, dag_id, dag, usize::from(width)),
-        Line::styled("─".repeat(usize::from(width)), theme::SECONDARY),
-    ];
+    let mut out = Vec::new();
     let empty = DetailsState::default();
     let state = state.unwrap_or(&empty);
     if let Some(error) = &state.error {
-        out.push(Line::styled(error.clone(), theme::WARNING));
+        out.push(Line::styled(format!(" {error}"), theme::WARNING));
     }
     if let Some(first) = state.warnings.first() {
         let more = match state.warnings.len() {
             1 => String::new(),
             n => format!(" (+{} more)", n - 1),
         };
-        out.push(fit(
+        out.push(fit_spans(
             vec![Span::styled(
                 format!(" ⚠ {}: {}{more}", first.warning_type, first.message),
                 theme::WARNING,
@@ -104,12 +146,20 @@ fn lines(model: &Model, width: u16, height: u16) -> Vec<Line<'static>> {
     out
 }
 
-fn header(model: &Model, dag_id: &str, dag: Option<&Dag>, width: usize) -> Line<'static> {
-    let instance = model.selected_instance().map_or("", |i| i.name.as_str());
-    let mut parts: Vec<Span<'static>> = vec![Span::styled(
-        format!(" {instance} ▸ {dag_id}"),
-        theme::HEADER,
-    )];
+/// `DAGs ▸ dag_id   active   At 06:00   next tmrw 06:00   owner airflow   tags reports`.
+pub fn title(model: &Model, dag_id: &str) -> Line<'static> {
+    let dag = model
+        .details(dag_id)
+        .and_then(|s| s.details.as_ref().map(|d| &d.dag))
+        .or_else(|| {
+            model
+                .selected_instance()
+                .and_then(|i| i.dags.iter().find(|d| d.dag_id == dag_id))
+        });
+    let mut parts: Vec<Span<'static>> = vec![Span::raw(format!(
+        "{} ▸ {dag_id}",
+        crate::ui::frame::crumb(model)
+    ))];
     if let Some(dag) = dag {
         let gap = |text: String, style: Style| Span::styled(format!("   {text}"), style);
         parts.push(if dag.is_paused {
@@ -133,7 +183,7 @@ fn header(model: &Model, dag_id: &str, dag: Option<&Dag>, width: usize) -> Line<
             ));
         }
     }
-    // Last, so a narrow header loses the tags first
+    // Last, so a narrow title loses the tags first
     let tags = model.tag_index().tags_for(dag_id);
     if !tags.is_empty() {
         parts.push(Span::styled(
@@ -141,30 +191,7 @@ fn header(model: &Model, dag_id: &str, dag: Option<&Dag>, width: usize) -> Line<
             theme::SECONDARY,
         ));
     }
-    fit(parts, width)
-}
-
-/// Cuts the spans to `width` columns and ends with `…` where text was lost.
-fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    if total <= width {
-        return Line::from(spans);
-    }
-    let mut room = width.saturating_sub(1);
-    let mut out = Vec::new();
-    for span in spans {
-        let len = span.content.chars().count();
-        if len <= room {
-            room -= len;
-            out.push(span);
-            continue;
-        }
-        let kept: String = span.content.chars().take(room).collect();
-        out.push(Span::styled(kept, span.style));
-        break;
-    }
-    out.push(Span::styled("…", theme::SECONDARY));
-    Line::from(out)
+    Line::from(parts)
 }
 
 fn pad(text: &str, width: usize) -> String {
@@ -341,7 +368,7 @@ impl Grid<'_> {
     /// scrolled so the cursor's task is the last one shown at most.
     fn task_rows(&self, height: usize) -> Vec<Line<'static>> {
         let state = self.state;
-        let room = height.saturating_sub(FIXED_ROWS - 2).max(1);
+        let room = height.saturating_sub(FIXED_ROWS).max(1);
         let top = match self.cursor {
             GridCursor::Cell { task, .. } => (task + 1).saturating_sub(room),
             _ => 0,
@@ -507,6 +534,125 @@ mod tests {
         render_to_string(w, h, |f| crate::ui::render(f, m))
     }
 
+    /// The rows inside the main box.
+    fn body(m: &Model, w: u16, h: u16) -> String {
+        crate::ui::testing::main_box_lines(&draw(m, w, h)).join("\n")
+    }
+
+    /// Columns of the `┌` that start each box on screen row `y`.
+    fn box_starts(out: &str, y: usize) -> Vec<usize> {
+        out.lines()
+            .nth(y)
+            .unwrap()
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '┌')
+            .map(|(x, _)| x)
+            .collect()
+    }
+
+    #[test]
+    fn dag_view_side_by_side_at_160_stacked_below() {
+        let m = reports_ingest();
+        let wide = draw(&m, 160, 30);
+        assert_eq!(box_starts(&wide, 3).len(), 2, "{wide}");
+        let narrow = draw(&m, 159, 30);
+        assert_eq!(box_starts(&narrow, 3).len(), 1, "{narrow}");
+        let top = narrow
+            .lines()
+            .position(|l| l.starts_with("┌ DAG reports"))
+            .unwrap();
+        assert!(top > 3, "{narrow}");
+        // The grid box is on top, the panel box under it, both whole
+        let lines: Vec<&str> = narrow.lines().collect();
+        assert!(lines[top - 1].starts_with('└'), "{narrow}");
+        assert!(lines[top].ends_with('┐'), "{narrow}");
+    }
+
+    /// `reports_ingest` with `n` tasks in a row.
+    fn with_tasks(n: usize) -> Model {
+        let mut m = reports_ingest();
+        let tasks = (0..n).map(|i| task(&format!("t{i}"), &[], false)).collect();
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: serde_json::from_value(serde_json::json!({
+                    "dag_id": "reports_ingest", "is_paused": false, "fileloc": "/r.py",
+                    "file_token": "t",
+                }))
+                .unwrap(),
+                tasks,
+            },
+        );
+        m
+    }
+
+    #[test]
+    fn at_80_by_24_the_panel_keeps_four_rows_and_the_grid_its_run_row() {
+        for n in [2, 3, 4, 10] {
+            let out = draw(&with_tasks(n), 80, 24);
+            let lines: Vec<&str> = out.lines().collect();
+            let top = lines
+                .iter()
+                .position(|l| l.starts_with("┌ DAG reports"))
+                .unwrap_or_else(|| panic!("{n} tasks, no panel box:\n{out}"));
+            let bottom = top
+                + lines[top..]
+                    .iter()
+                    .position(|l| l.starts_with('└'))
+                    .unwrap();
+            assert!(bottom - top > 4, "{n} tasks:\n{out}");
+            assert!(lines[bottom + 1].starts_with("┌ Keys"), "{n}:\n{out}");
+            assert!(lines[top - 1].starts_with('└'), "{n}:\n{out}");
+            let grid = &lines[3..top];
+            assert!(grid.iter().any(|l| l.starts_with("│ run ")), "{n}:\n{out}");
+            assert!(grid.iter().any(|l| l.starts_with("│ t")), "{n}:\n{out}");
+        }
+    }
+
+    #[test]
+    fn the_grid_width_the_handlers_use_is_the_grid_boxs_inner_width() {
+        for width in [80_u16, 119, 159, 160, 200] {
+            let m = reports_ingest();
+            let out = draw(&m, width, 30);
+            let first_box_end = out
+                .lines()
+                .nth(3)
+                .unwrap()
+                .chars()
+                .position(|c| c == '┐')
+                .unwrap();
+            assert_eq!(
+                usize::from(grid_width(width)),
+                first_box_end - 1,
+                "{width}\n{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_with_tags_fits_the_grid_box_at_160() {
+        let out = draw(&reports_ingest(), 160, 30);
+        let line = out.lines().nth(3).unwrap();
+        assert!(line.contains("tags reports"), "{line}");
+        assert!(!line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn focused_box_is_cyan() {
+        let m = reports_ingest();
+        for (w, h) in [(160, 30), (100, 30)] {
+            let buf = render_to_buffer(w, h, |f| crate::ui::render(f, &m));
+            // The grid box starts under the top box, at row 3
+            assert_eq!(buf[(0, 3)].fg, Color::Cyan, "{w}");
+            let panel = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .find(|&(x, y)| (x, y) != (0, 3) && buf[(x, y)].symbol() == "┌" && y >= 3)
+                .unwrap();
+            assert_eq!(buf[panel].fg, theme::GRAY, "{w}");
+        }
+    }
+
     fn find(out: &str, needle: &str) -> (usize, usize) {
         for (y, line) in out.lines().enumerate() {
             if let Some(i) = line.find(needle) {
@@ -522,12 +668,19 @@ mod tests {
     }
 
     #[test]
+    fn side_by_side_details_snapshot() {
+        insta::assert_snapshot!(draw(&reports_ingest(), 160, 30));
+    }
+
+    #[test]
     fn header_names_the_dag_and_its_schedule() {
-        let out = draw(&reports_ingest(), 120, 30);
-        let line = out.lines().nth(1).unwrap();
-        assert_eq!(
-            line,
-            " demo ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports"
+        let out = draw(&reports_ingest(), 119, 30);
+        let line = out.lines().nth(3).unwrap();
+        assert!(
+            line.starts_with(
+                "┌ DAGs ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports "
+            ),
+            "{line}"
         );
     }
 
@@ -535,28 +688,29 @@ mod tests {
     fn a_dag_without_tags_shows_no_tags_in_the_header() {
         let mut m = reports_ingest();
         m.instances[0].dags[0].tags.clear();
-        let out = draw(&m, 120, 30);
-        let line = out.lines().nth(1).unwrap();
-        assert!(line.ends_with("owner data-eng"), "{line}");
+        let out = draw(&m, 119, 30);
+        let line = out.lines().nth(3).unwrap();
+        assert!(line.contains("owner data-eng ─"), "{line}");
+        assert!(!line.contains("tags"), "{line}");
     }
 
     #[test]
     fn the_tags_are_cut_first_in_a_narrow_header() {
-        let out = draw(&reports_ingest(), 80, 30);
-        let line = out.lines().nth(1).unwrap();
+        let out = draw(&reports_ingest(), 82, 30);
+        let line = out.lines().nth(3).unwrap();
         assert!(
             line.contains("owner data-eng") && !line.contains("tags"),
             "{line}"
         );
-        assert!(line.ends_with('…'), "{line}");
+        assert!(line.contains("… "), "{line}");
     }
 
     #[test]
     fn a_narrow_header_ends_in_an_ellipsis() {
         let out = draw(&reports_ingest(), 50, 30);
-        let line = out.lines().nth(1).unwrap();
+        let line = out.lines().nth(3).unwrap();
         assert_eq!(line.chars().count(), 50, "{line}");
-        assert!(line.ends_with('…'), "{line}");
+        assert!(line.contains('…'), "{line}");
     }
 
     #[test]
@@ -571,13 +725,13 @@ mod tests {
             .unwrap()
             .dag
             .is_paused = true;
-        let line = draw(&m, 120, 30).lines().nth(1).unwrap().to_string();
+        let line = draw(&m, 119, 30).lines().nth(3).unwrap().to_string();
         assert!(line.contains("paused") && !line.contains("next"), "{line}");
     }
 
     #[test]
     fn each_bar_sits_over_its_runs_column() {
-        let out = draw(&reports_ingest(), 120, 30);
+        let out = body(&reports_ingest(), 119, 30);
         let run_row = out.lines().find(|l| l.starts_with(" run")).unwrap();
         let run_col = run_row.chars().position(|c| c == '✗').unwrap();
         let bottom = out.lines().find(|l| l.contains("0 ┤")).unwrap();
@@ -595,24 +749,24 @@ mod tests {
     #[test]
     fn the_failed_run_has_a_red_bar_and_a_red_cell() {
         let m = reports_ingest();
-        let buffer = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let buffer = render_to_buffer(119, 30, |f| crate::ui::render(f, &m));
         let at = |needle: &str| {
-            let out = draw(&m, 120, 30);
+            let out = draw(&m, 119, 30);
             let (y, x) = find(&out, needle);
             (x as u16, y as u16)
         };
         let (x, y) = at("✗");
         assert_eq!(buffer[(x, y)].fg, Color::Red);
         // 28th is the failed run; its bar is the only red one in the chart
-        let out = draw(&m, 120, 30);
+        let out = draw(&m, 119, 30);
         let bar_row = out.lines().position(|l| l.contains("0 ┤")).unwrap() as u16;
-        let reds = (0..120)
+        let reds = (0..119)
             .filter(|x| {
                 buffer[(*x, bar_row)].fg == Color::Red && buffer[(*x, bar_row)].symbol() != " "
             })
             .count();
         assert_eq!(reds, 2, "one failed bar is two cells wide");
-        let cyans = (0..120)
+        let cyans = (0..119)
             .filter(|x| {
                 buffer[(*x, bar_row)].fg == Color::Cyan && buffer[(*x, bar_row)].symbol() != " "
             })
@@ -622,7 +776,7 @@ mod tests {
 
     #[test]
     fn mapped_cells_show_the_failure_count() {
-        let out = draw(&reports_ingest(), 120, 30);
+        let out = body(&reports_ingest(), 119, 30);
         let line = out.lines().find(|l| l.contains("fan_out")).unwrap();
         assert!(line.trim_end().ends_with("1✗/12"), "{line}");
         assert!(line.contains('■'), "{line}");
@@ -630,7 +784,7 @@ mod tests {
 
     #[test]
     fn tasks_are_listed_upstream_first() {
-        let out = draw(&reports_ingest(), 120, 30);
+        let out = body(&reports_ingest(), 119, 30);
         let rows: Vec<usize> = ["extract_reports", "validate_schema", "fan_out", "load_rows"]
             .iter()
             .map(|t| find(&out, t).0)
@@ -646,10 +800,10 @@ mod tests {
             cursor: GridCursor::Cell { task: 3, run: 0 },
             scroll: 0,
         };
-        let buffer = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
-        let out = draw(&m, 120, 30);
+        let buffer = render_to_buffer(119, 30, |f| crate::ui::render(f, &m));
+        let out = draw(&m, 119, 30);
         let (row, _) = find(&out, "load_rows");
-        let reversed = (0..120)
+        let reversed = (0..119)
             .filter(|x| {
                 buffer[(*x, row as u16)]
                     .modifier
@@ -668,7 +822,7 @@ mod tests {
             cursor: GridCursor::Run(9),
             scroll: 0,
         };
-        let out = draw(&m, 40, 24);
+        let out = body(&m, 42, 24);
         assert!(out.contains("11-19") && out.contains("11-21"), "{out}");
         assert!(!out.contains("11-28") && !out.contains('✗'), "{out}");
     }
@@ -682,7 +836,7 @@ mod tests {
             run.data_interval_end = Some(start);
             run.logical_date = Some(start - chrono::Duration::days(1));
         }
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 119, 30);
         let (_, newest) = find(&out, "11-28");
         let run_row = out.lines().find(|l| l.starts_with(" run")).unwrap();
         assert_eq!(
@@ -714,7 +868,7 @@ mod tests {
                 runs: vec![],
             },
         );
-        let out = draw(&m, 100, 20);
+        let out = body(&m, 100, 20);
         assert!(out.contains("no runs yet"), "{out}");
         let line = out.lines().find(|l| l.contains("only")).unwrap();
         assert!(line.contains('·'), "{line}");
@@ -732,7 +886,7 @@ mod tests {
                 error: crate::airflow::client::ClientError::NotFound,
             },
         );
-        assert!(!draw(&m, 100, 20).contains("loading"));
+        assert!(!body(&m, 100, 20).contains("loading"));
     }
 
     #[test]
@@ -746,10 +900,10 @@ mod tests {
                 error: crate::airflow::client::ClientError::NotFound,
             },
         );
-        let out = draw(&m, 100, 20);
+        let out = body(&m, 100, 20);
         assert_eq!(
-            out.lines().nth(3).unwrap(),
-            "Couldn't load this DAG: Airflow doesn't have that page."
+            out.lines().next().unwrap(),
+            " Couldn't load this DAG: Airflow doesn't have that page."
         );
         assert!(!out.contains("NotFound"), "{out}");
     }
@@ -770,7 +924,7 @@ mod tests {
                 runs: vec![r],
             },
         );
-        let out = draw(&m, 120, 30);
+        let out = body(&m, 119, 30);
         assert!(out.contains("30m"), "{out}");
         assert!(out.contains('▶'), "{out}");
     }
@@ -784,7 +938,7 @@ mod tests {
             scroll: 0,
         };
         // Body is 11 rows: 9 fixed, 2 for tasks
-        let out = draw(&m, 120, 13);
+        let out = body(&m, 120, 17);
         assert!(out.contains("load_rows"), "{out}");
         assert!(!out.contains("extract_reports"), "{out}");
     }
@@ -793,12 +947,12 @@ mod tests {
     fn small_terminals_do_not_panic() {
         let m = reports_ingest();
         for (w, h) in [(80, 24), (40, 10), (20, 5), (1, 1)] {
-            draw(&m, w, h);
+            body(&m, w, h);
         }
     }
     #[test]
     fn no_text_is_dark_gray() {
-        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &model()));
+        let b = render_to_buffer(119, 30, |f| crate::ui::render(f, &model()));
         crate::ui::testing::assert_no_dark_gray_text(&b, "details");
     }
 }

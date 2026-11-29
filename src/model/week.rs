@@ -69,21 +69,6 @@ impl WeekState {
 }
 
 impl Model {
-    /// Replaces the Today screen with the Week tab on today's date.
-    pub fn open_week(&mut self) {
-        if matches!(self.nav.base(), Screen::Today { .. }) {
-            self.nav.pop();
-        }
-        self.ui.week_offset.set(0);
-        self.ui.week_selected = None;
-        self.nav.push(Screen::Week {
-            end_day: self.today_date(),
-            col: week::DAYS - 1,
-            scroll_row: 0,
-        });
-        self.request_week(false);
-    }
-
     /// Today's date in the display zone.
     pub fn today_date(&self) -> NaiveDate {
         self.now.with_timezone(&self.tz).date_naive()

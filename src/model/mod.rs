@@ -30,7 +30,7 @@ use crate::services::instance::{Request, RequestKey};
 
 pub use code::CodeState;
 pub use log::LogState;
-pub use nav::{GridCursor, Nav, Resume, RunCheck, Screen};
+pub use nav::{GridCursor, Nav, Resume, RunCheck, Screen, Tab};
 pub use today::{TodayLoad, TodayState};
 pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
 pub use varconn::{Detail, Loaded, VarConnState};
@@ -80,7 +80,7 @@ pub struct TagState {
     pub filter: Option<String>,
     pub hide: Vec<String>,
     pub hide_matching: Option<regex::Regex>,
-    /// Tag order while a filter is on, so number keys keep their meaning.
+    /// Tag order while a filter is on, so Tab steps through a stable row.
     /// Set when the filter goes on and dropped when it is cleared.
     pub frozen: Option<Vec<String>>,
     /// Why `tags.yaml` could not be used. `T` refuses to save over it.
@@ -446,6 +446,27 @@ impl Model {
         self.reload_base_screen();
     }
 
+    /// Shows `tab` and asks for what it shows. The Schedule tab starts on
+    /// the current day the first time it opens.
+    pub fn open_tab(&mut self, tab: Tab) {
+        if tab == self.nav.tab() {
+            return;
+        }
+        self.varconn = VarConnState::default();
+        self.nav.set_tab(tab);
+        match tab {
+            Tab::Dags => {}
+            Tab::Schedule => {
+                if !self.nav.schedule_placed() {
+                    self.place_schedule();
+                }
+                self.request_today(false);
+                self.request_week(false);
+            }
+            Tab::Variables | Tab::Connections => self.reload_varconn(),
+        }
+    }
+
     /// Starts the instance-wide screen on top from the beginning, with the selected instance's data.
     pub fn reload_base_screen(&mut self) {
         if let Screen::Today { scroll_row, .. } = self.nav.base_mut() {
@@ -490,7 +511,7 @@ impl Model {
         }
     }
 
-    /// The tag row: tags with DAG counts, in the order the number keys use.
+    /// The tag row: tags with DAG counts, in the order Tab steps through them.
     pub fn tag_row(&self) -> Vec<(String, usize)> {
         let row = self.tag_index().row(&self.tags.recent);
         let Some(order) = &self.tags.frozen else {
@@ -915,7 +936,7 @@ impl Model {
             scroll,
         }) = self
             .nav
-            .stack
+            .active_stack()
             .iter()
             .rev()
             .find(|s| matches!(s, Screen::DagDetails { .. }))

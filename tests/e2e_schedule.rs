@@ -27,10 +27,29 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
 
 #[test]
 #[ignore]
+fn the_schedule_has_a_today_week_row_and_tab_switches() {
+    let (mut tui, cache) = spawn("sched-subrow");
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("│ Today · Week", WAIT).unwrap();
+    assert_eq!(tui.inverse_at("Today ·"), Some(true));
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(tui.inverse_at("Today ·"), Some(false), "{}", tui.screen());
+    tui.send("BackTab").unwrap();
+    tui.wait_for("Schedule · Today", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(tui.inverse_at("Today ·"), Some(true), "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
 fn today_shows_now_line_and_failure() {
     let (mut tui, cache) = spawn("today");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("s").unwrap();
+    tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.wait_for("15 min per cell", WAIT).unwrap();
     tui.wait_for("now ", WAIT).unwrap();
@@ -46,8 +65,8 @@ fn today_shows_now_line_and_failure() {
 fn row_name(tui: &Tui, n: usize) -> String {
     tui.screen()
         .lines()
-        .nth(5 + n)
-        .and_then(|l| l.split_whitespace().next())
+        .nth(9 + n)
+        .and_then(|l| l.trim_start_matches(['│', ' ']).split_whitespace().next())
         .unwrap_or("")
         .to_string()
 }
@@ -57,9 +76,10 @@ fn row_name(tui: &Tui, n: usize) -> String {
 fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
     let (mut tui, cache) = spawn("today-enter");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("s").unwrap();
+    tui.send("2").unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     // Let the answers reorder the rows before picking one
+    tui.wait_gone("time zone loading", WAIT).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     tui.send("Down Down Down").unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -67,20 +87,21 @@ fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
     assert!(!name.is_empty(), "{}", tui.screen());
     assert_eq!(tui.inverse_at(&name), Some(true), "{}", tui.screen());
     tui.send("Enter").unwrap();
+    let no_run = format!("{name} has no run to open");
+    let mut told = false;
     let opened = (0..100).any(|_| {
         let screen = tui.screen();
-        let ok = screen.contains(&format!("demo ▸ {name}")) && !screen.contains("Schedule · Today");
-        if !ok {
+        told |= screen.contains(&no_run);
+        let ok =
+            screen.contains(&format!("Schedule ▸ {name}")) && !screen.contains("Schedule · Today");
+        if !ok && !told {
             std::thread::sleep(Duration::from_millis(100));
         }
-        ok
+        ok || told
     });
+    let opened = opened && !told;
     // A DAG with no run in the window says so instead
-    assert!(
-        opened || tui.screen().contains(&format!("{name} has no run to open")),
-        "{}",
-        tui.screen()
-    );
+    assert!(opened || told, "{}", tui.screen());
     if opened {
         tui.send("Esc").unwrap();
         tui.wait_for("Schedule · Today", Duration::from_secs(5))
@@ -94,7 +115,7 @@ fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
 fn today_rows_keep_their_order_when_the_window_moves() {
     let (mut tui, cache) = spawn("today-order");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("s").unwrap();
+    tui.send("2").unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     tui.wait_for("weather_6h", WAIT).unwrap();
     let names = |tui: &Tui| -> Vec<String> { (0..16).map(|n| row_name(tui, n)).collect() };
@@ -122,7 +143,7 @@ fn today_rows_keep_their_order_when_the_window_moves() {
 fn arrow_keys_move_the_window_by_an_hour() {
     let (mut tui, cache) = spawn("today-hours");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("s").unwrap();
+    tui.send("2").unwrap();
     tui.wait_for("00:00 →", WAIT).unwrap();
     tui.send("Right").unwrap();
     tui.wait_for("01:00 →", Duration::from_secs(5)).unwrap();
@@ -138,7 +159,7 @@ fn arrow_keys_move_the_window_by_an_hour() {
 fn week_shows_planted_cases() {
     let (mut tui, cache) = spawn("week");
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.send("s").unwrap();
+    tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Week", WAIT).unwrap();

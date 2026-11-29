@@ -55,6 +55,8 @@ pub enum Dialog {
         items: Vec<(String, usize)>,
         selected: usize,
     },
+    /// Every instance with its status. Enter switches to `selected`.
+    Instances { selected: usize },
     /// The local tags of one DAG. `input` is the name being typed after `a`.
     TagEdit {
         dag_id: String,
@@ -121,6 +123,8 @@ pub struct UiState {
     pub overlay: Option<Overlay>,
     /// Scroll of the open overlay. Drawing clamps it to the content and writes it back.
     pub overlay_scroll: Cell<usize>,
+    /// Scroll of the help screen, clamped the same way.
+    pub help_scroll: Cell<usize>,
     /// Scroll of the details panel, clamped the same way.
     pub panel_scroll: Cell<usize>,
     /// The mapped instance picked from the list, for the selected mapped cell.
@@ -151,6 +155,7 @@ impl UiState {
             width: 120,
             overlay: None,
             overlay_scroll: Cell::new(0),
+            help_scroll: Cell::new(0),
             panel_scroll: Cell::new(0),
             mapped_pick: None,
             try_pick: None,

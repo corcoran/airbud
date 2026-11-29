@@ -16,12 +16,11 @@ use crate::model::{LogState, Model, Screen, TiId};
 use crate::ui::theme;
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let Screen::TaskLog { key, try_number } = model.nav.base() else {
+    if !matches!(model.nav.base(), Screen::TaskLog { .. }) {
         return;
-    };
-    let [head, rule, body, rule_below, hint] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
+    }
+    let area = crate::ui::frame::pad(area);
+    let [body, rule_below, hint] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -30,18 +29,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let width = usize::from(area.width);
     let line = "─".repeat(width);
 
-    f.render_widget(Paragraph::new(header(model, key, *try_number)), head);
     f.render_widget(
-        Paragraph::new(Line::styled(status(model, key), theme::SECONDARY))
-            .alignment(Alignment::Right),
-        head,
-    );
-    f.render_widget(
-        Paragraph::new(Line::styled(line.clone(), theme::SECONDARY)),
-        rule,
-    );
-    f.render_widget(
-        Paragraph::new(Line::styled(line, theme::SECONDARY)),
+        Paragraph::new(Line::styled(line, theme::BORDER)),
         rule_below,
     );
 
@@ -92,8 +81,7 @@ fn window_top(log: &LogState, rows: usize) -> usize {
     top.min(log.lines.len().saturating_sub(rows))
 }
 
-fn header(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -> Line<'static> {
-    let instance = model.selected_instance().map_or("", |i| i.name.as_str());
+pub fn title(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -> Line<'static> {
     let state = model.details(&key.dag_id);
     let run = state
         .and_then(|d| d.runs.iter().find(|r| r.dag_run_id == key.run_id))
@@ -114,16 +102,22 @@ fn header(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -
         None => key.task_id.clone(),
     };
     Line::from(vec![
-        Span::styled(
-            format!(" {instance} ▸ {} ▸ {run} ▸ ", key.dag_id),
-            theme::HEADER,
-        ),
+        Span::raw(format!(
+            "{} ▸ {} ▸ {run} ▸ ",
+            crate::ui::frame::crumb(model),
+            key.dag_id
+        )),
         Span::styled(task, Style::new().fg(Color::Blue)),
-        Span::styled(format!(" ▸ try {try_number}{tries}"), theme::HEADER),
+        Span::raw(format!(" ▸ try {try_number}{tries}")),
     ])
 }
 
 /// The state of the task instance, with how long it took when it is over, and follow.
+pub fn status_line(model: &Model, key: &crate::airflow::client::TiKey) -> Option<Line<'static>> {
+    let text = status(model, key);
+    (!text.is_empty()).then(|| Line::styled(text.trim_end().to_string(), theme::SECONDARY))
+}
+
 fn status(model: &Model, key: &crate::airflow::client::TiKey) -> String {
     let mut parts = Vec::new();
     let known = model
@@ -255,12 +249,16 @@ mod tests {
         render_to_string(w, h, |f| render(f, f.area(), m))
     }
 
+    fn full(m: &Model, w: u16, h: u16) -> String {
+        render_to_string(w, h, |f| crate::ui::render(f, m))
+    }
+
     #[test]
     fn shows_where_you_are_the_text_and_the_hint() {
         let m = opened(TRACE);
-        let out = draw(&m, 100, 14);
+        let out = full(&m, 100, 24);
         assert!(
-            out.contains("demo ▸ d ▸ 11-27 06:00 ▸ plain ▸ try 1"),
+            out.contains("┌ DAGs ▸ d ▸ 11-27 06:00 ▸ plain ▸ try 1 of 1 "),
             "{out}"
         );
         assert!(out.contains("host"), "{out}");
@@ -280,19 +278,19 @@ mod tests {
         let state = m.instances[0].details.get_mut("d").unwrap();
         state.runs[0].logical_date = Some("2026-11-26T06:00:00Z".parse().unwrap());
         state.runs[0].data_interval_end = Some("2026-11-27T06:00:00Z".parse().unwrap());
-        let out = draw(&m, 100, 14);
-        assert!(out.contains("demo ▸ d ▸ 11-27 06:00 ▸ plain"), "{out}");
+        let out = full(&m, 100, 24);
+        assert!(out.contains("┌ DAGs ▸ d ▸ 11-27 06:00 ▸ plain"), "{out}");
     }
 
     #[test]
     fn errors_are_red_and_the_header_lines_are_not() {
         let m = opened(TRACE);
         let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
-        let at = |row: u16| buf[(1, row)].fg;
-        assert_eq!(at(2 + 3), Color::Red, "the ERROR line");
-        assert_eq!(at(2 + 8), Color::Red, "the exception line");
-        assert_ne!(at(2 + 2), Color::Red, "an INFO line");
-        assert_eq!(at(2 + 1), theme::GRAY, "the remote log line");
+        let at = |row: u16| buf[(2, row)].fg;
+        assert_eq!(at(3), Color::Red, "the ERROR line");
+        assert_eq!(at(8), Color::Red, "the exception line");
+        assert_ne!(at(2), Color::Red, "an INFO line");
+        assert_eq!(at(1), theme::GRAY, "the remote log line");
     }
 
     #[test]
@@ -303,13 +301,13 @@ mod tests {
         let underlined =
             |row: u16, col: u16| buf[(col, row)].modifier.contains(Modifier::UNDERLINED);
         let first = m.log.scan.file_refs[0].span.clone();
-        assert!(underlined(2 + 5, first.start as u16));
-        assert!(underlined(2 + 5, first.end as u16 - 1));
-        assert!(!underlined(2 + 5, first.start as u16 - 1));
-        assert!(!underlined(2 + 5, first.end as u16));
+        assert!(underlined(5, first.start as u16 + 1));
+        assert!(underlined(5, first.end as u16));
+        assert!(!underlined(5, first.start as u16));
+        assert!(!underlined(5, first.end as u16 + 1));
         assert!(!underlined(
-            2 + 7,
-            m.log.scan.file_refs[1].span.start as u16
+            7,
+            m.log.scan.file_refs[1].span.start as u16 + 1
         ));
     }
 
@@ -318,17 +316,17 @@ mod tests {
         let mut m = opened(TRACE);
         m.log.cursor = 2;
         let buf = render_to_buffer(60, 14, |f| render(f, f.area(), &m));
-        assert!(buf[(0, 4)].modifier.contains(Modifier::REVERSED));
-        assert!(buf[(59, 4)].modifier.contains(Modifier::REVERSED));
-        assert!(!buf[(0, 5)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(1, 2)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(58, 2)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(1, 3)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
     fn long_lines_are_cut_with_an_ellipsis() {
         let m = opened(&format!("h\nr\n{}\n", "x".repeat(300)));
         let out = draw(&m, 40, 10);
-        let row = out.lines().nth(4).unwrap();
-        assert_eq!(row.chars().count(), 40);
+        let row = out.lines().nth(2).unwrap();
+        assert_eq!(row.chars().count(), 39);
         assert!(row.ends_with('…'), "{row}");
     }
 
@@ -371,7 +369,7 @@ mod tests {
     fn follow_shows_in_the_header() {
         let mut m = opened(TRACE);
         m.log.follow = true;
-        assert!(draw(&m, 100, 10).contains("following"));
+        assert!(full(&m, 100, 24).contains("following"));
     }
 
     #[test]
