@@ -323,6 +323,7 @@ pub fn apply_error(model: &mut Model, key: &TiKey, try_number: u32, error: &Clie
         host: &instance.host,
         env: &instance.env,
         region: &instance.region,
+        has_login: instance.login.is_some(),
     };
     let message = panel_banner("the log", error, &target);
     model.log.pending = false;

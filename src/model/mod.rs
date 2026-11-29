@@ -8,7 +8,7 @@ pub mod varconn;
 pub mod web;
 pub mod week;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -77,6 +77,8 @@ pub struct Model {
     pub prefetched: bool,
     /// How long the cursor has stayed on one DAG.
     pub rest: Option<prefetch::Rest>,
+    /// Login name to the command `A` runs.
+    pub logins: BTreeMap<String, String>,
 }
 
 pub struct TagState {
@@ -153,6 +155,8 @@ pub struct InstanceState {
     pub remote_dags: Option<String>,
     /// Where the same files are on this machine.
     pub source: Option<SourceConfig>,
+    /// A name from `Model::logins`.
+    pub login: Option<String>,
     /// Naming for failure messages. For MWAA `host` is the environment name.
     pub host: String,
     pub env: String,
@@ -404,6 +408,11 @@ impl Model {
             refresh_seconds: i64::try_from(config.refresh_seconds).unwrap_or(i64::MAX),
             prefetched: false,
             rest: None,
+            logins: config
+                .logins
+                .iter()
+                .map(|(name, login)| (name.clone(), login.command.clone()))
+                .collect(),
         }
     }
 
@@ -1042,6 +1051,7 @@ impl InstanceState {
             host: detail.clone(),
             detail,
             source: instance.source.clone(),
+            login: instance.login.clone(),
             web_base: match &instance.kind {
                 InstanceKind::Airflow { url, .. } => Some(url.trim_end_matches('/').to_string()),
                 InstanceKind::Mwaa { .. } => None,
@@ -1115,5 +1125,15 @@ mod tests {
                 request: Request::LoadVariables
             }]
         ));
+    }
+
+    #[test]
+    fn logins_reach_the_model() {
+        let yaml = "logins:\n  work:\n    command: \"aws-login-op -K\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        assert_eq!(m.instances[0].login.as_deref(), Some("work"));
+        assert_eq!(m.instances[1].login, None);
+        assert_eq!(m.logins["work"], "aws-login-op -K");
     }
 }

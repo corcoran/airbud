@@ -98,24 +98,30 @@ fn classify_plain(call: Call, err: &ClientError) -> (CheckStep, CheckError) {
 }
 
 /// `host` is the webserver host for plain Airflow. `env` and `region` name the
-/// MWAA environment and are used only by MWAA messages.
+/// MWAA environment and are used only by MWAA messages. `has_login` offers `A`
+/// in the messages about missing or expired AWS credentials.
 pub fn failure_message(
     _step: CheckStep,
     err: &CheckError,
     host: &str,
     env: &str,
     region: &str,
+    has_login: bool,
 ) -> String {
+    let fix = if has_login {
+        "Press A to log in, or log in and press r"
+    } else {
+        "Log in, then press r"
+    };
     match err {
         CheckError::Login(LoginError::CredentialsExpired) => {
-            "AWS credentials expired. Log in again (for example with aws-azure-login), then press r"
-                .into()
+            format!("AWS credentials expired. {fix}")
         }
         CheckError::Login(LoginError::CredentialsMissing(Some(p))) => {
-            format!("No AWS credentials found for profile '{p}'. Log in, then press r")
+            format!("No AWS credentials found for profile '{p}'. {fix}")
         }
         CheckError::Login(LoginError::CredentialsMissing(None)) => {
-            "No AWS credentials found. Log in, then press r".into()
+            format!("No AWS credentials found. {fix}")
         }
         CheckError::Login(LoginError::AccessDenied) => {
             "Your AWS identity can't open this MWAA environment".into()
@@ -175,36 +181,76 @@ mod tests {
     use super::*;
 
     fn msg(step: CheckStep, err: CheckError) -> String {
-        failure_message(step, &err, "h:1", "env1", "eu-west-1")
+        failure_message(step, &err, "h:1", "env1", "eu-west-1", false)
+    }
+
+    fn creds(err: LoginError, has_login: bool) -> String {
+        failure_message(
+            CheckStep::Credentials,
+            &CheckError::Login(err),
+            "h:1",
+            "env1",
+            "eu-west-1",
+            has_login,
+        )
     }
 
     #[test]
-    fn expired_credentials_message() {
-        assert_eq!(
-            msg(
-                CheckStep::Credentials,
-                CheckError::Login(LoginError::CredentialsExpired)
+    fn credential_messages_offer_a_only_with_a_login() {
+        let cases = [
+            (
+                LoginError::CredentialsExpired,
+                true,
+                "AWS credentials expired. Press A to log in, or log in and press r",
             ),
-            "AWS credentials expired. Log in again (for example with aws-azure-login), then press r"
-        );
+            (
+                LoginError::CredentialsExpired,
+                false,
+                "AWS credentials expired. Log in, then press r",
+            ),
+            (
+                LoginError::CredentialsMissing(Some("p".into())),
+                true,
+                "No AWS credentials found for profile 'p'. Press A to log in, or log in and press r",
+            ),
+            (
+                LoginError::CredentialsMissing(Some("p".into())),
+                false,
+                "No AWS credentials found for profile 'p'. Log in, then press r",
+            ),
+            (
+                LoginError::CredentialsMissing(None),
+                true,
+                "No AWS credentials found. Press A to log in, or log in and press r",
+            ),
+            (
+                LoginError::CredentialsMissing(None),
+                false,
+                "No AWS credentials found. Log in, then press r",
+            ),
+        ];
+        for (err, has_login, expected) in cases {
+            assert_eq!(
+                creds(err.clone(), has_login),
+                expected,
+                "{err:?} {has_login}"
+            );
+        }
     }
 
     #[test]
-    fn missing_credentials_message() {
-        assert_eq!(
-            msg(
-                CheckStep::Credentials,
-                CheckError::Login(LoginError::CredentialsMissing(Some("p".into())))
-            ),
-            "No AWS credentials found for profile 'p'. Log in, then press r"
-        );
-        assert_eq!(
-            msg(
-                CheckStep::Credentials,
-                CheckError::Login(LoginError::CredentialsMissing(None))
-            ),
-            "No AWS credentials found. Log in, then press r"
-        );
+    fn other_messages_ignore_the_login() {
+        let denied = |has_login| {
+            failure_message(
+                CheckStep::LoginToken,
+                &CheckError::Login(LoginError::AccessDenied),
+                "h:1",
+                "env1",
+                "eu-west-1",
+                has_login,
+            )
+        };
+        assert_eq!(denied(true), denied(false));
     }
 
     #[test]
@@ -345,7 +391,7 @@ mod tests {
 
     fn plain_msg(err: &ClientError, call: Call) -> String {
         let (step, e) = classify(false, call, err);
-        failure_message(step, &e, "h:1", "", "")
+        failure_message(step, &e, "h:1", "", "", false)
     }
 
     #[test]
@@ -436,7 +482,7 @@ mod tests {
             for call in [Call::Health, Call::Version, Call::ListDags] {
                 for err in &errors {
                     let (step, e) = classify(mwaa, call, err);
-                    let m = failure_message(step, &e, "h:1", "env1", "eu-west-1");
+                    let m = failure_message(step, &e, "h:1", "env1", "eu-west-1", false);
                     for bad in ["{", "}", "Http {", "Decode(", "Network(", "Unbounded"] {
                         assert!(!m.contains(bad), "{m:?} from {err:?}");
                     }

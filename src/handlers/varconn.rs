@@ -252,6 +252,7 @@ pub fn apply_error(model: &mut Model, request: &RequestKey, error: &ClientError)
         host: &instance.host,
         env: &instance.env,
         region: &instance.region,
+        has_login: instance.login.is_some(),
     };
     fn failed<T>(what: &str, error: &ClientError, target: &Target) -> Loaded<T> {
         match error {

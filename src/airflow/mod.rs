@@ -90,7 +90,7 @@ pub async fn check_instance(
         CheckReport {
             ok: false,
             failed_step: Some(step),
-            message: startup::failure_message(step, &e, &host, &env, &region),
+            message: startup::failure_message(step, &e, &host, &env, &region, cfg.login.is_some()),
             version: None,
             version_warning: None,
             dag_count: None,

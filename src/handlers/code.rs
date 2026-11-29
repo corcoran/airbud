@@ -234,6 +234,7 @@ pub fn apply_error(model: &mut Model, dag_id: &str, error: &ClientError) {
         host: &instance.host,
         env: &instance.env,
         region: &instance.region,
+        has_login: instance.login.is_some(),
     };
     model.code.error = Some(panel_banner("the source", error, &target));
 }

@@ -75,7 +75,14 @@ pub fn on_login_error(model: &mut Model, instance: usize, error: &ClientError) {
         return;
     };
     let (step, check) = classify(true, Call::Version, error);
-    let message = failure_message(step, &check, &state.host, &state.env, &state.region);
+    let message = failure_message(
+        step,
+        &check,
+        &state.host,
+        &state.env,
+        &state.region,
+        state.login.is_some(),
+    );
     model.ui.toasts.push(Toast::error(message));
 }
 

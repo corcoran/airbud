@@ -11,6 +11,8 @@ pub struct Target<'a> {
     pub host: &'a str,
     pub env: &'a str,
     pub region: &'a str,
+    /// The instance has a `login`, so `A` can fix a credentials failure.
+    pub has_login: bool,
 }
 
 /// The yellow line shown when a refresh fails. Login problems use the same
@@ -82,6 +84,7 @@ fn login_message(error: &ClientError, target: &Target) -> String {
         target.host,
         target.env,
         target.region,
+        target.has_login,
     )
 }
 
@@ -108,6 +111,7 @@ mod tests {
         host: "h:1",
         env: "env1",
         region: "eu-west-1",
+        has_login: false,
     };
 
     #[test]
@@ -165,9 +169,20 @@ mod tests {
             at(),
             Tz::UTC,
         );
+        assert_eq!(text, "AWS credentials expired. Log in, then press r");
+        let with_login = Target {
+            has_login: true,
+            ..T
+        };
+        let text = refresh_banner(
+            &ClientError::Login(LoginError::CredentialsExpired),
+            &with_login,
+            at(),
+            Tz::UTC,
+        );
         assert_eq!(
             text,
-            "AWS credentials expired. Log in again (for example with aws-azure-login), then press r"
+            "AWS credentials expired. Press A to log in, or log in and press r"
         );
     }
 

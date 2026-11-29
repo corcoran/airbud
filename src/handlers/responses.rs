@@ -496,6 +496,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
                 host: &instance.host,
                 env: &instance.env,
                 region: &instance.region,
+                has_login: instance.login.is_some(),
             };
             if let RequestKey::DagDetails(dag_id) = request {
                 instance.today.zone_settled(&dag_id);
@@ -508,6 +509,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
                     host: &instance.host,
                     env: &instance.env,
                     region: &instance.region,
+                    has_login: instance.login.is_some(),
                 };
                 let state = instance.details.entry(dag_id).or_default();
                 if let Some(ask) = ask {
