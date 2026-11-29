@@ -1,5 +1,5 @@
-use std::io;
-use std::process::ExitStatus;
+use std::io::{self, Write};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::model::{Model, Toast};
 
@@ -12,6 +12,33 @@ pub fn handle_run_result(model: &mut Model, program: &str, result: io::Result<Ex
             .toasts
             .push(Toast::error(format!("{program} exited with {status}."))),
         Err(err) => handle_spawn_error(model, program, &err),
+    }
+}
+
+/// Runs the user's `clipboard_command` and hands it `text` on standard input.
+pub fn copy_with_command(command: &str, text: &str) -> io::Result<()> {
+    let words = shell_words::split(command)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let Some((program, args)) = words.split_first() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(text.as_bytes()),
+        None => Ok(()),
+    };
+    // Always reaped, even when the write failed because the command exited early
+    let status = child.wait()?;
+    written?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("exited with {status}")))
     }
 }
 
@@ -35,6 +62,19 @@ mod tests {
             &Config::from_yaml(yaml, &|_| None).unwrap(),
             chrono_tz::Tz::UTC,
         )
+    }
+
+    #[test]
+    fn copy_command_gets_the_text_on_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let command = format!("sh -c 'cat > {}'", out.display());
+        copy_with_command(&command, "a line").unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "a line");
+        assert!(copy_with_command("", "x").is_err());
+        assert!(copy_with_command("sh -c 'exit 3'", "x").is_err());
+        let big = "x".repeat(1 << 20);
+        assert!(copy_with_command("sh -c 'exit 0'", &big).is_err());
     }
 
     #[test]

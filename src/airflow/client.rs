@@ -88,7 +88,7 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TiKey {
     pub dag_id: String,
     pub run_id: String,
@@ -164,6 +164,8 @@ pub trait AirflowClient: Send + Sync {
     async fn task_instance(&self, key: &TiKey) -> Result<TaskInstance, ClientError>;
     async fn list_mapped(&self, key: &TiKey) -> Result<Vec<TaskInstance>, ClientError>;
     async fn task_tries(&self, key: &TiKey) -> Result<Vec<TaskInstance>, ClientError>;
+    /// Why a task instance has not run yet, as `(name, reason)` pairs.
+    async fn ti_dependencies(&self, key: &TiKey) -> Result<Vec<(String, String)>, ClientError>;
     async fn task_log(
         &self,
         key: &TiKey,

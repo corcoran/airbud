@@ -20,6 +20,7 @@ serde_json = "1"
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["full"] }
 url = "2"
+tempfile = "3.27.0"
 urlencoding = "2.1"
 
 portable-pty = { version = "0.9", optional = true }
@@ -28,6 +29,8 @@ aws-config = { version = "1.8.13", features = ["behavior-version-latest"] }
 aws-sdk-mwaa = "1.99.0"
 glob = "0.3.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+shell-words = "1.1.1"
+signal-hook = "0.4.6"
 
 [features]
 e2e = ["dep:portable-pty", "dep:vt100"]
@@ -41,4 +44,3 @@ required-features = ["e2e"]
 insta = "1.49.0"
 wiremock = "0.6"
 tokio = { version = "1", features = ["test-util"] }
-tempfile = "3.27.0"

@@ -18,6 +18,12 @@
 //!   step: `ImportErrors` (the `DagList` carries an empty list), `DagRuns`
 //!   (some per-DAG or batch calls failed) or `Failures24h`. Only a failed DAG
 //!   list ends a refresh with `Error { RefreshDagList }`.
+//! - `LoadDagDetails`, `LoadRuns`, `LoadGridTis` and the task instance loads
+//!   (`LoadTi`, `LoadMapped`, `LoadTries`, `LoadXcom`, `LoadXcomValue`,
+//!   `LoadEventLog`, `LoadDagWarnings`, `LoadLog`, `LoadSource`) answer one request each and never
+//!   refresh by themselves. Their keys carry the DAG id (and the page, run
+//!   ids or task instance), so loads for different DAGs are not duplicates. A
+//!   failed load sends `Error` keyed by that request.
 //! - Failures in the last 24 h come from one batch call and are sent as
 //!   per-DAG counts. A refresh's last response is sent after its request key
 //!   is freed, so the app may re-send the request at once.
@@ -30,25 +36,95 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::{Semaphore, mpsc, watch};
 
-use crate::airflow::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery};
-use crate::airflow::types::{Dag, DagRun, ImportError};
+use crate::airflow::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey};
+use crate::airflow::types::{
+    Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance, XComEntry,
+};
 use crate::config::InstanceConfig;
 use crate::logic::startup::CheckReport;
 
 pub const MAX_IN_FLIGHT: usize = 4;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
+const EVENT_LOG_LIMIT: u32 = 100;
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(60);
 
 #[derive(Clone, Debug)]
 pub enum Request {
     Check,
     RefreshDagList,
+    /// The DAG's details and its task list, for the details screen.
+    LoadDagDetails {
+        dag_id: String,
+    },
+    /// Runs of one DAG, newest first. With `before`, only runs whose logical
+    /// date is earlier than it. At most 100 come back whatever `limit` says.
+    LoadRuns {
+        dag_id: String,
+        before: Option<DateTime<Utc>>,
+        limit: u32,
+    },
+    /// Every task instance of the given runs in one bounded call.
+    LoadGridTis {
+        dag_id: String,
+        run_ids: Vec<String>,
+    },
+    /// One task instance with its rendered fields. `map_index` is `None` for an unmapped task.
+    LoadTi(TiKey),
+    /// Every mapped instance of a task. The key's `map_index` is not used.
+    LoadMapped(TiKey),
+    LoadTries(TiKey),
+    /// Why the task instance has not run yet.
+    LoadDeps(TiKey),
+    /// The XCom keys of one task instance.
+    LoadXcom(TiKey),
+    LoadXcomValue(TiKey, String),
+    /// The latest 100 events of the DAG.
+    LoadEventLog {
+        dag_id: String,
+    },
+    LoadDagWarnings {
+        dag_id: String,
+    },
+    /// The whole log text of one try.
+    LoadLog {
+        key: TiKey,
+        try_number: u32,
+    },
+    /// The source the DAG file had when Airflow last parsed it.
+    LoadSource {
+        dag_id: String,
+        file_token: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RequestKey {
     Check,
     RefreshDagList,
+    /// The three loads carry what tells two of them apart, so another DAG's
+    /// load, or another page of runs, is not dropped as a duplicate.
+    DagDetails(String),
+    Runs {
+        dag_id: String,
+        before: Option<DateTime<Utc>>,
+    },
+    GridTis {
+        dag_id: String,
+        run_ids: Vec<String>,
+    },
+    Ti(TiKey),
+    Mapped(TiKey),
+    Tries(TiKey),
+    Deps(TiKey),
+    Xcom(TiKey),
+    XcomValue(TiKey, String),
+    EventLog(String),
+    DagWarnings(String),
+    Log(TiKey, u32),
+    Source {
+        dag_id: String,
+        file_token: String,
+    },
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
     ImportErrors,
@@ -61,6 +137,28 @@ impl Request {
         match self {
             Request::Check => RequestKey::Check,
             Request::RefreshDagList => RequestKey::RefreshDagList,
+            Request::LoadDagDetails { dag_id } => RequestKey::DagDetails(dag_id.clone()),
+            Request::LoadRuns { dag_id, before, .. } => RequestKey::Runs {
+                dag_id: dag_id.clone(),
+                before: *before,
+            },
+            Request::LoadGridTis { dag_id, run_ids } => RequestKey::GridTis {
+                dag_id: dag_id.clone(),
+                run_ids: run_ids.clone(),
+            },
+            Request::LoadTi(k) => RequestKey::Ti(k.clone()),
+            Request::LoadMapped(k) => RequestKey::Mapped(k.clone()),
+            Request::LoadTries(k) => RequestKey::Tries(k.clone()),
+            Request::LoadDeps(k) => RequestKey::Deps(k.clone()),
+            Request::LoadXcom(k) => RequestKey::Xcom(k.clone()),
+            Request::LoadXcomValue(k, name) => RequestKey::XcomValue(k.clone(), name.clone()),
+            Request::LoadEventLog { dag_id } => RequestKey::EventLog(dag_id.clone()),
+            Request::LoadDagWarnings { dag_id } => RequestKey::DagWarnings(dag_id.clone()),
+            Request::LoadLog { key, try_number } => RequestKey::Log(key.clone(), *try_number),
+            Request::LoadSource { dag_id, file_token } => RequestKey::Source {
+                dag_id: dag_id.clone(),
+                file_token: file_token.clone(),
+            },
         }
     }
 }
@@ -80,6 +178,57 @@ pub enum ResponseBody {
     },
     RecentRuns(Vec<DagRun>),
     Failures24h(HashMap<String, u32>),
+    DagDetails {
+        details: Box<DagDetails>,
+        tasks: Vec<Task>,
+    },
+    /// Newest first.
+    Runs {
+        dag_id: String,
+        runs: Vec<DagRun>,
+    },
+    GridTis {
+        dag_id: String,
+        tis: Vec<TaskInstance>,
+    },
+    Ti(Box<TaskInstance>),
+    Mapped {
+        key: TiKey,
+        tis: Vec<TaskInstance>,
+    },
+    Tries {
+        key: TiKey,
+        tries: Vec<TaskInstance>,
+    },
+    Deps {
+        key: TiKey,
+        deps: Vec<(String, String)>,
+    },
+    Xcom {
+        key: TiKey,
+        entries: Vec<XComEntry>,
+    },
+    XcomValue {
+        key: TiKey,
+        entry: XComEntry,
+    },
+    EventLog {
+        dag_id: String,
+        events: Vec<EventLog>,
+    },
+    DagWarnings {
+        dag_id: String,
+        warnings: Vec<DagWarning>,
+    },
+    Log {
+        key: TiKey,
+        try_number: u32,
+        text: String,
+    },
+    Source {
+        dag_id: String,
+        text: String,
+    },
     Error {
         request: RequestKey,
         error: ClientError,
@@ -261,7 +410,7 @@ async fn run(
             continue;
         }
         let guard = Done {
-            key,
+            key: key.clone(),
             tx: done_tx.clone(),
         };
         let ctx = ctx.clone();
@@ -269,6 +418,81 @@ async fn run(
             let last = match request {
                 Request::Check => check(&ctx).await,
                 Request::RefreshDagList => refresh_dag_list(&ctx).await,
+                Request::LoadDagDetails { dag_id } => {
+                    or_error(key, load_details(&ctx, &dag_id).await)
+                }
+                Request::LoadRuns {
+                    dag_id,
+                    before,
+                    limit,
+                } => or_error(key, load_runs(&ctx, dag_id, before, limit).await),
+                Request::LoadGridTis { dag_id, run_ids } => {
+                    or_error(key, load_grid_tis(&ctx, dag_id, &run_ids).await)
+                }
+                Request::LoadTi(k) => or_error(
+                    key,
+                    ctx.gated(ctx.client.task_instance(&k))
+                        .await
+                        .map(|ti| ResponseBody::Ti(Box::new(ti))),
+                ),
+                Request::LoadMapped(k) => or_error(
+                    key,
+                    ctx.gated(ctx.client.list_mapped(&k))
+                        .await
+                        .map(|tis| ResponseBody::Mapped { key: k, tis }),
+                ),
+                Request::LoadTries(k) => or_error(
+                    key,
+                    ctx.gated(ctx.client.task_tries(&k))
+                        .await
+                        .map(|tries| ResponseBody::Tries { key: k, tries }),
+                ),
+                Request::LoadDeps(k) => or_error(
+                    key,
+                    ctx.gated(ctx.client.ti_dependencies(&k))
+                        .await
+                        .map(|deps| ResponseBody::Deps { key: k, deps }),
+                ),
+                Request::LoadXcom(k) => or_error(
+                    key,
+                    ctx.gated(ctx.client.xcom_entries(&k))
+                        .await
+                        .map(|entries| ResponseBody::Xcom { key: k, entries }),
+                ),
+                Request::LoadXcomValue(k, name) => or_error(
+                    key,
+                    ctx.gated(ctx.client.xcom_value(&k, &name))
+                        .await
+                        .map(|entry| ResponseBody::XcomValue { key: k, entry }),
+                ),
+                Request::LoadEventLog { dag_id } => or_error(
+                    key,
+                    ctx.gated(ctx.client.event_logs(&dag_id, EVENT_LOG_LIMIT))
+                        .await
+                        .map(|events| ResponseBody::EventLog { dag_id, events }),
+                ),
+                Request::LoadDagWarnings { dag_id } => or_error(
+                    key,
+                    ctx.gated(ctx.client.dag_warnings(&dag_id))
+                        .await
+                        .map(|warnings| ResponseBody::DagWarnings { dag_id, warnings }),
+                ),
+                Request::LoadLog { key: k, try_number } => or_error(
+                    key,
+                    ctx.gated(ctx.client.task_log_text(&k, try_number))
+                        .await
+                        .map(|text| ResponseBody::Log {
+                            key: k,
+                            try_number,
+                            text,
+                        }),
+                ),
+                Request::LoadSource { dag_id, file_token } => or_error(
+                    key,
+                    ctx.gated(ctx.client.dag_source(&file_token))
+                        .await
+                        .map(|text| ResponseBody::Source { dag_id, text }),
+                ),
             };
             drop(guard);
             let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
@@ -278,6 +502,59 @@ async fn run(
             }
         });
     }
+}
+
+fn or_error(request: RequestKey, result: Result<ResponseBody, ClientError>) -> ResponseBody {
+    result.unwrap_or_else(|error| ResponseBody::Error { request, error })
+}
+
+async fn load_details(ctx: &Ctx, dag_id: &str) -> Result<ResponseBody, ClientError> {
+    let (details, tasks) = tokio::join!(
+        ctx.gated(ctx.client.dag_details(dag_id)),
+        ctx.gated(ctx.client.list_tasks(dag_id))
+    );
+    Ok(ResponseBody::DagDetails {
+        details: Box::new(details?),
+        tasks: tasks?,
+    })
+}
+
+async fn load_runs(
+    ctx: &Ctx,
+    dag_id: String,
+    before: Option<DateTime<Utc>>,
+    limit: u32,
+) -> Result<ResponseBody, ClientError> {
+    let query = RunQuery {
+        limit: limit.clamp(1, 100),
+        order_by: Some("-execution_date".into()),
+        // The filter includes its bound; one microsecond keeps the run at `before` out
+        execution_date_lte: before.map(|b| b - chrono::Duration::microseconds(1)),
+        ..Default::default()
+    };
+    let page = ctx.gated(ctx.client.list_dag_runs(&dag_id, &query)).await?;
+    Ok(ResponseBody::Runs {
+        dag_id,
+        runs: page.items,
+    })
+}
+
+async fn load_grid_tis(
+    ctx: &Ctx,
+    dag_id: String,
+    run_ids: &[String],
+) -> Result<ResponseBody, ClientError> {
+    // The client refuses an empty slice, and an empty window has nothing to load
+    let tis = if run_ids.is_empty() {
+        Vec::new()
+    } else {
+        ctx.gated(
+            ctx.client
+                .list_task_instances(std::slice::from_ref(&dag_id), run_ids),
+        )
+        .await?
+    };
+    Ok(ResponseBody::GridTis { dag_id, tis })
 }
 
 async fn check(ctx: &Ctx) -> ResponseBody {
@@ -872,5 +1149,314 @@ mod tests {
         )));
         assert!(out.iter().any(|b| matches!(b, ResponseBody::RecentRuns(_))));
         assert!(matches!(out.last(), Some(ResponseBody::Failures24h(_))));
+    }
+
+    fn details_value(id: &str) -> DagDetails {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+        }))
+        .unwrap()
+    }
+
+    fn task(id: &str) -> Task {
+        serde_json::from_value(serde_json::json!({"task_id": id})).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_dag_details_returns_the_dag_and_its_tasks() {
+        let f = fake(0);
+        f.set_dag_details(Ok(details_value("x")));
+        f.set_list_tasks(Ok(vec![task("a"), task("b")]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadDagDetails { dag_id: "x".into() });
+        let r = rx.recv().await.unwrap();
+        let ResponseBody::DagDetails { details, tasks } = r.body else {
+            panic!("{:?}", r.body)
+        };
+        assert_eq!(details.dag.dag_id, "x");
+        assert_eq!(tasks.len(), 2);
+        let calls = f.calls();
+        assert!(
+            calls.contains(&"dag_details dag_id=x".to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"list_tasks dag_id=x".to_string()),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_tasks_call_fails_the_whole_details_load() {
+        let f = fake(0);
+        f.set_dag_details(Ok(details_value("x")));
+        f.set_list_tasks(Err(ClientError::Forbidden));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadDagDetails { dag_id: "x".into() });
+        let r = rx.recv().await.unwrap();
+        assert!(
+            matches!(
+                r.body,
+                ResponseBody::Error {
+                    request: RequestKey::DagDetails(ref id),
+                    error: ClientError::Forbidden
+                } if id == "x"
+            ),
+            "{:?}",
+            r.body
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_runs_asks_for_older_runs_and_caps_the_page_at_100() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadRuns {
+            dag_id: "x".into(),
+            before: None,
+            limit: 500,
+        });
+        let r = rx.recv().await.unwrap();
+        assert!(matches!(r.body, ResponseBody::Runs { ref dag_id, .. } if dag_id == "x"));
+        let before = Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap();
+        h.send(Request::LoadRuns {
+            dag_id: "x".into(),
+            before: Some(before),
+            limit: 8,
+        });
+        rx.recv().await.unwrap();
+        let calls = f.calls();
+        assert_eq!(calls[0], "list_dag_runs dag_id=x limit=100 offset=0");
+        assert_eq!(
+            calls[1],
+            "list_dag_runs dag_id=x limit=8 offset=0 execution_date_lte=2026-11-20T05:59:59.999999+00:00"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ti_batch_is_bounded_to_visible_runs() {
+        let f = fake(0);
+        f.set_list_task_instances(Ok(vec![]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadGridTis {
+            dag_id: "x".into(),
+            run_ids: vec!["r2".into(), "r1".into()],
+        });
+        let r = rx.recv().await.unwrap();
+        assert!(matches!(r.body, ResponseBody::GridTis { ref dag_id, .. } if dag_id == "x"));
+        assert_eq!(
+            f.calls(),
+            vec!["list_task_instances dag_ids=[x] run_ids=[r2,r1]"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_runs_means_no_task_instance_call() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadGridTis {
+            dag_id: "x".into(),
+            run_ids: vec![],
+        });
+        let r = rx.recv().await.unwrap();
+        assert!(matches!(r.body, ResponseBody::GridTis { ref tis, .. } if tis.is_empty()));
+        assert!(f.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loads_for_different_dags_or_pages_are_not_duplicates() {
+        let f = fake(0);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let runs = |dag: &str, before| Request::LoadRuns {
+            dag_id: dag.into(),
+            before,
+            limit: 10,
+        };
+        let page = Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap());
+        for request in [
+            runs("x", None),
+            runs("x", None),
+            runs("y", None),
+            runs("x", page),
+        ] {
+            h.send(request);
+        }
+        for _ in 0..3 {
+            rx.recv().await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(rx.try_recv().is_err(), "the second x load was a duplicate");
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id="), 3);
+    }
+
+    #[test]
+    fn request_keys_tell_loads_apart() {
+        let a = Request::LoadGridTis {
+            dag_id: "x".into(),
+            run_ids: vec!["r1".into()],
+        };
+        let b = Request::LoadGridTis {
+            dag_id: "x".into(),
+            run_ids: vec!["r2".into()],
+        };
+        assert_ne!(a.key(), b.key());
+        assert_eq!(a.key(), a.clone().key());
+        assert_ne!(
+            Request::LoadDagDetails { dag_id: "x".into() }.key(),
+            Request::LoadDagDetails { dag_id: "y".into() }.key()
+        );
+    }
+
+    fn tikey(map_index: Option<i64>) -> TiKey {
+        TiKey {
+            dag_id: "x".into(),
+            run_id: "r".into(),
+            task_id: "t".into(),
+            map_index,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn panel_requests_call_their_client_methods() {
+        let f = fake(0);
+        f.set_task_instance(Ok(serde_json::from_value(serde_json::json!({
+            "dag_id": "x", "dag_run_id": "r", "task_id": "t", "map_index": 4,
+            "state": "failed", "try_number": 1,
+        }))
+        .unwrap()));
+        f.set_list_mapped(Ok(vec![]));
+        f.set_task_tries(Ok(vec![]));
+        f.set_ti_dependencies(Ok(vec![("Trigger Rule".into(), "r".into())]));
+        f.set_xcom_entries(Ok(vec![]));
+        f.set_xcom_value(Ok(XComEntry {
+            key: "k".into(),
+            value: None,
+        }));
+        f.set_event_logs(Ok(vec![]));
+        f.set_dag_warnings(Ok(vec![]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let key = tikey(Some(4));
+        for request in [
+            Request::LoadTi(key.clone()),
+            Request::LoadMapped(tikey(None)),
+            Request::LoadTries(key.clone()),
+            Request::LoadDeps(key.clone()),
+            Request::LoadXcom(key.clone()),
+            Request::LoadXcomValue(key.clone(), "k".into()),
+            Request::LoadEventLog { dag_id: "x".into() },
+            Request::LoadDagWarnings { dag_id: "x".into() },
+        ] {
+            h.send(request);
+        }
+        let mut bodies = Vec::new();
+        for _ in 0..8 {
+            bodies.push(rx.recv().await.unwrap().body);
+        }
+        let calls = f.calls();
+        for want in [
+            "task_instance dag_id=x run_id=r task_id=t map_index=4",
+            "list_mapped dag_id=x run_id=r task_id=t",
+            "task_tries dag_id=x run_id=r task_id=t map_index=4",
+            "ti_dependencies dag_id=x run_id=r task_id=t map_index=4",
+            "xcom_entries dag_id=x run_id=r task_id=t map_index=4",
+            "xcom_value dag_id=x run_id=r task_id=t map_index=4 key=k",
+            "event_logs dag_id=x limit=100",
+            "dag_warnings dag_id=x",
+        ] {
+            assert!(calls.contains(&want.to_string()), "{want} not in {calls:?}");
+        }
+        let has = |f: fn(&ResponseBody) -> bool| bodies.iter().any(f);
+        assert!(has(
+            |b| matches!(b, ResponseBody::Ti(t) if t.map_index == 4)
+        ));
+        assert!(has(
+            |b| matches!(b, ResponseBody::Mapped { key, .. } if key.map_index.is_none())
+        ));
+        assert!(has(|b| matches!(b, ResponseBody::Tries { .. })));
+        assert!(has(
+            |b| matches!(b, ResponseBody::Deps { deps, .. } if deps.len() == 1)
+        ));
+        assert!(has(|b| matches!(b, ResponseBody::Xcom { .. })));
+        assert!(has(
+            |b| matches!(b, ResponseBody::XcomValue { entry, .. } if entry.key == "k")
+        ));
+        assert!(has(
+            |b| matches!(b, ResponseBody::EventLog { dag_id, .. } if dag_id == "x")
+        ));
+        assert!(has(|b| matches!(b, ResponseBody::DagWarnings { .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_log_asks_for_the_text_of_one_try() {
+        let f = fake(0);
+        f.set_task_log_text(Ok("host\nline\n".into()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadLog {
+            key: tikey(None),
+            try_number: 2,
+        });
+        let body = rx.recv().await.unwrap().body;
+        assert!(matches!(
+            body,
+            ResponseBody::Log { try_number: 2, ref text, .. } if text == "host\nline\n"
+        ));
+        assert!(
+            f.calls()
+                .contains(&"task_log_text dag_id=x run_id=r task_id=t try=2".to_string()),
+            "{:?}",
+            f.calls()
+        );
+        let log = |t| {
+            Request::LoadLog {
+                key: tikey(None),
+                try_number: t,
+            }
+            .key()
+        };
+        assert_ne!(log(1), log(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_source_asks_for_the_text_by_file_token() {
+        let f = fake(0);
+        f.set_dag_source(Ok("print(1)\n".into()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadSource {
+            dag_id: "x".into(),
+            file_token: "tok".into(),
+        });
+        let body = rx.recv().await.unwrap().body;
+        assert!(matches!(
+            body,
+            ResponseBody::Source { ref dag_id, ref text } if dag_id == "x" && text == "print(1)\n"
+        ));
+        assert!(f.calls().contains(&"dag_source file_token=tok".to_string()));
+        let source = |d: &str, t: &str| {
+            Request::LoadSource {
+                dag_id: d.into(),
+                file_token: t.into(),
+            }
+            .key()
+        };
+        assert_ne!(source("x", "a"), source("y", "a"));
+        assert_ne!(source("x", "a"), source("x", "b"));
+    }
+
+    #[test]
+    fn panel_request_keys_carry_their_identity() {
+        let ti = |i| Request::LoadTi(tikey(i)).key();
+        assert_ne!(ti(Some(1)), ti(Some(2)));
+        assert_eq!(ti(Some(1)), ti(Some(1)));
+        assert_ne!(
+            Request::LoadTi(tikey(None)).key(),
+            Request::LoadXcom(tikey(None)).key()
+        );
+        let value = |k: &str| Request::LoadXcomValue(tikey(None), k.into()).key();
+        assert_ne!(value("a"), value("b"));
+        assert_ne!(
+            Request::LoadEventLog { dag_id: "x".into() }.key(),
+            Request::LoadEventLog { dag_id: "y".into() }.key()
+        );
     }
 }

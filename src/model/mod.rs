@@ -1,23 +1,32 @@
+pub mod code;
+pub mod log;
 pub mod nav;
 pub mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
+use crate::airflow::client::TiKey;
 use crate::airflow::plain_host;
-use crate::airflow::types::{Dag, DagRun, ImportError};
-use crate::config::{Config, InstanceConfig, InstanceKind};
+use crate::airflow::types::{
+    Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance, TiState,
+    XComEntry,
+};
+use crate::config::{Config, InstanceConfig, InstanceKind, SourceConfig};
 use crate::logic::dag_list::{DagGroup, DagRow, build_rows};
 use crate::logic::failing::failing_dags;
+use crate::logic::grid::{self, COL_WIDTH};
 use crate::logic::startup::CheckStep;
 use crate::logic::tags::{LocalTags, TagIndex};
-use crate::services::instance::Request;
+use crate::services::instance::{Request, RequestKey};
 
-pub use nav::{Nav, Screen};
-pub use ui::{Dialog, TerminalRequest, Toast, ToastKind, UiState};
+pub use code::CodeState;
+pub use log::LogState;
+pub use nav::{GridCursor, Nav, Screen};
+pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
 
 pub struct Model {
     pub instances: Vec<InstanceState>,
@@ -32,6 +41,15 @@ pub struct Model {
     pub now: DateTime<Utc>,
     /// Work for the instance workers. The main loop sends it after each event.
     pub outbox: Vec<WorkerCommand>,
+    /// The log of the open task log screen.
+    pub log: LogState,
+    /// The source of the open code screen.
+    pub code: CodeState,
+    /// `editor` from the config. `$VISUAL` and `$EDITOR` come after it.
+    pub editor: Option<String>,
+    pub clipboard_command: Option<String>,
+    /// Where the pager's temporary file goes.
+    pub cache_dir: PathBuf,
 }
 
 pub struct TagState {
@@ -93,6 +111,8 @@ pub struct InstanceState {
     pub detail: String,
     /// Where the DAG files live on the Airflow side. Import error paths are shown relative to it.
     pub remote_dags: Option<String>,
+    /// Where the same files are on this machine.
+    pub source: Option<SourceConfig>,
     /// Naming for failure messages. For MWAA `host` is the environment name.
     pub host: String,
     pub env: String,
@@ -109,6 +129,160 @@ pub struct InstanceState {
     pub cached: bool,
     pub banner: Option<String>,
     pub version_warning: Option<String>,
+    /// What the details screen loaded, per DAG, so going back and forth does not refetch.
+    pub details: HashMap<String, DetailsState>,
+}
+
+/// One task instance of one run. An unmapped task has map index -1, as in Airflow.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TiId {
+    pub run_id: String,
+    pub task_id: String,
+    pub map_index: i64,
+}
+
+impl TiId {
+    pub fn of(key: &TiKey) -> TiId {
+        TiId {
+            run_id: key.run_id.clone(),
+            task_id: key.task_id.clone(),
+            map_index: key.map_index.unwrap_or(-1),
+        }
+    }
+
+    pub fn of_ti(ti: &TaskInstance) -> TiId {
+        TiId {
+            run_id: ti.dag_run_id.clone(),
+            task_id: ti.task_id.clone(),
+            map_index: ti.map_index,
+        }
+    }
+}
+
+/// A panel load that is sent once per task instance.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Ask {
+    Ti(TiId),
+    Tries(TiId),
+    Deps(TiId),
+}
+
+/// The task instance the grid cursor is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTi {
+    /// Its `map_index` is `None` for an unmapped task and for a mapped cell
+    /// with no instance picked.
+    pub key: TiKey,
+    /// The cell is a mapped task and no instance is picked: it shows the summary.
+    pub mapped_summary: bool,
+}
+
+/// One DAG's details screen data.
+#[derive(Debug, Clone, Default)]
+pub struct DetailsState {
+    pub details: Option<DagDetails>,
+    pub tasks: Vec<Task>,
+    /// Task ids from upstream to downstream. The grid's rows.
+    pub order: Vec<String>,
+    /// Newest first. A refresh replaces a run with the same `dag_run_id`.
+    pub runs: Vec<DagRun>,
+    /// Task instances by `dag_run_id`.
+    pub tis: HashMap<String, Vec<TaskInstance>>,
+    /// Why the details could not be loaded.
+    pub error: Option<String>,
+    /// The `before` of an older-runs request that has not been answered.
+    pub older_pending: Option<DateTime<Utc>>,
+    /// The `limit` that request used.
+    pub older_limit: usize,
+    /// An older-runs request came back with no more runs than it asked for.
+    pub history_end: bool,
+    /// Task instances loaded one by one. They carry the rendered fields the grid batch lacks.
+    pub ti_full: HashMap<TiId, TaskInstance>,
+    /// The instances of a mapped task, under its map-index -1 id.
+    pub mapped: HashMap<TiId, Vec<TaskInstance>>,
+    pub tries: HashMap<TiId, Vec<TaskInstance>>,
+    pub xcom: HashMap<TiId, Vec<XComEntry>>,
+    pub xcom_values: HashMap<(TiId, String), XComEntry>,
+    /// Newest first.
+    pub events: Option<Vec<EventLog>>,
+    pub warnings: Vec<DagWarning>,
+    pub asked: HashSet<Ask>,
+    /// Why each panel or overlay load failed, until the same load succeeds.
+    pub panel_errors: HashMap<RequestKey, String>,
+    /// Why a task instance has not run yet.
+    pub deps: HashMap<TiId, Vec<(String, String)>>,
+}
+
+impl DetailsState {
+    /// Takes a `Runs` reply into account for the pending older-runs request.
+    /// A reply whose runs are all older than the request's bound is its answer:
+    /// it clears the request, and ends the history when it is short. Any other
+    /// reply is a refresh and changes nothing. Returns whether it was the answer.
+    pub fn take_older_reply(&mut self, runs: &[DagRun]) -> bool {
+        let Some(bound) = self.older_pending else {
+            return false;
+        };
+        if !runs
+            .iter()
+            .all(|r| r.logical_date.is_some_and(|d| d < bound))
+        {
+            return false;
+        }
+        self.older_pending = None;
+        self.history_end = runs.len() < self.older_limit;
+        true
+    }
+
+    pub fn task(&self, task_id: &str) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.task_id == task_id)
+    }
+
+    /// A mapped task, or a cell whose instances have map indexes.
+    pub fn cell_is_mapped(&self, run_id: &str, task_id: &str) -> bool {
+        self.task(task_id).and_then(|t| t.is_mapped) == Some(true)
+            || self
+                .task_tis(run_id, task_id)
+                .iter()
+                .any(|t| t.map_index >= 0)
+    }
+
+    /// The task instance as far as it is known: the one loaded alone, unless
+    /// the grid's copy is newer (another state or try), then the grid's.
+    pub fn known_ti(&self, id: &TiId) -> Option<&TaskInstance> {
+        let grid = self.grid_ti(id);
+        match (self.ti_full.get(id), grid) {
+            (Some(full), Some(grid)) if Self::differs(full, grid) => Some(grid),
+            (Some(full), _) => Some(full),
+            (None, grid) => grid,
+        }
+    }
+
+    /// The loaded instance disagrees with the grid, so it is out of date.
+    pub fn is_stale(&self, id: &TiId) -> bool {
+        match (self.ti_full.get(id), self.grid_ti(id)) {
+            (Some(full), Some(grid)) => Self::differs(full, grid),
+            _ => false,
+        }
+    }
+
+    fn differs(full: &TaskInstance, grid: &TaskInstance) -> bool {
+        full.state != grid.state || full.try_number != grid.try_number
+    }
+
+    fn grid_ti(&self, id: &TiId) -> Option<&TaskInstance> {
+        self.tis
+            .get(&id.run_id)?
+            .iter()
+            .find(|t| t.task_id == id.task_id && t.map_index == id.map_index)
+    }
+
+    /// The task instances of one task in one run.
+    pub fn task_tis(&self, run_id: &str, task_id: &str) -> Vec<&TaskInstance> {
+        self.tis
+            .get(run_id)
+            .map(|tis| tis.iter().filter(|t| t.task_id == task_id).collect())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +316,13 @@ impl Model {
             local_tz,
             now: Utc::now(),
             outbox: Vec::new(),
+            log: LogState::default(),
+            code: CodeState::default(),
+            editor: config.editor.clone(),
+            clipboard_command: config.clipboard_command.clone(),
+            cache_dir: dirs::cache_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("airflow-tui"),
         }
     }
 
@@ -185,7 +366,10 @@ impl Model {
         });
         // Until the screens keep your place across instances, the old DAG
         // is not shown under the new instance.
-        while matches!(self.nav.current(), Screen::DagDetails { .. }) {
+        while matches!(
+            self.nav.current(),
+            Screen::DagDetails { .. } | Screen::TaskLog { .. } | Screen::Code { .. }
+        ) {
             self.nav.pop();
         }
         let (cursor, _) = self.nav.list_mut();
@@ -293,7 +477,380 @@ impl Model {
     pub fn selected_instance(&self) -> Option<&InstanceState> {
         self.instances.get(self.selected)
     }
+
+    /// The loaded details of a DAG on the selected instance.
+    pub fn details(&self, dag_id: &str) -> Option<&DetailsState> {
+        self.selected_instance()?.details.get(dag_id)
+    }
+
+    /// How many run columns fit on this screen for this DAG.
+    pub fn visible_runs(&self, dag_id: &str) -> usize {
+        let label = self
+            .details(dag_id)
+            .map_or(grid::LABEL_MIN, |d| grid::label_width(&d.order));
+        grid::visible_run_count(self.ui.width, label, COL_WIDTH).max(1)
+    }
+
+    /// Opens the details screen and asks for the DAG, its runs and, once they
+    /// arrive, their task instances. Earlier data for the DAG shows meanwhile.
+    pub fn open_details(&mut self, dag_id: String) {
+        self.ui.reset_panel();
+        let limit = self.run_limit(&dag_id);
+        self.nav.push(Screen::DagDetails {
+            dag_id: dag_id.clone(),
+            cursor: GridCursor::None,
+            scroll: 0,
+        });
+        self.send_selected(Request::LoadDagDetails {
+            dag_id: dag_id.clone(),
+        });
+        self.send_selected(Request::LoadDagWarnings {
+            dag_id: dag_id.clone(),
+        });
+        self.send_selected(Request::LoadRuns {
+            dag_id,
+            before: None,
+            limit,
+        });
+    }
+
+    /// Asks again for the newest runs of the open details screen. Their
+    /// arrival asks for the task instances.
+    pub fn refresh_details(&mut self) {
+        let Screen::DagDetails { dag_id, .. } = self.nav.base().clone() else {
+            return;
+        };
+        let limit = self.run_limit(&dag_id);
+        self.send_selected(Request::LoadDagDetails {
+            dag_id: dag_id.clone(),
+        });
+        self.send_selected(Request::LoadDagWarnings {
+            dag_id: dag_id.clone(),
+        });
+        self.send_selected(Request::LoadRuns {
+            dag_id,
+            before: None,
+            limit,
+        });
+        self.refresh_panel();
+    }
+
+    /// The task instance under the grid cursor, with the instance picked from a mapped list.
+    pub fn selected_ti(&self) -> Option<SelectedTi> {
+        let Screen::DagDetails {
+            dag_id,
+            cursor: GridCursor::Cell { task, run },
+            ..
+        } = self.nav.base()
+        else {
+            return None;
+        };
+        let state = self.details(dag_id)?;
+        let task_id = state.order.get(*task)?;
+        let run_id = &state.runs.get(*run)?.dag_run_id;
+        let mapped = state.cell_is_mapped(run_id, task_id);
+        Some(SelectedTi {
+            key: TiKey {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: if mapped { self.ui.mapped_pick } else { None },
+            },
+            mapped_summary: mapped && self.ui.mapped_pick.is_none(),
+        })
+    }
+
+    /// Asks for the selected task instance once, so the panel can show its
+    /// rendered fields, and for what it waits on when it has not started.
+    pub fn request_panel(&mut self) {
+        let Some(sel) = self.selected_ti().filter(|s| !s.mapped_summary) else {
+            return;
+        };
+        let id = TiId::of(&sel.key);
+        let waiting = self
+            .details(&sel.key.dag_id)
+            .and_then(|d| d.known_ti(&id))
+            .is_some_and(|t| waits(&t.state));
+        let (first_ti, first_deps) =
+            self.selected_details_mut(&sel.key.dag_id)
+                .map_or((false, false), |s| {
+                    (
+                        s.asked.insert(Ask::Ti(id.clone())),
+                        waiting && s.asked.insert(Ask::Deps(id.clone())),
+                    )
+                });
+        if first_ti {
+            self.send_selected(Request::LoadTi(sel.key.clone()));
+        }
+        if first_deps {
+            self.send_selected(Request::LoadDeps(sel.key));
+        }
+    }
+
+    /// Asks again for the selected task instance while it can still change or
+    /// the grid has moved on from what was loaded, and for what it waits on
+    /// while it waits.
+    pub fn refresh_panel(&mut self) {
+        let Some(sel) = self.selected_ti().filter(|s| !s.mapped_summary) else {
+            return;
+        };
+        let id = TiId::of(&sel.key);
+        let Some(state) = self.details(&sel.key.dag_id) else {
+            return;
+        };
+        let known = state.known_ti(&id).map(|t| t.state.clone());
+        let again = state.is_stale(&id)
+            || known.as_ref().is_some_and(|s| {
+                matches!(
+                    s,
+                    TiState::Running
+                        | TiState::Queued
+                        | TiState::Scheduled
+                        | TiState::UpForRetry
+                        | TiState::Deferred
+                        | TiState::NoStatus
+                )
+            });
+        let waiting = known.as_ref().is_some_and(waits);
+        if again {
+            self.send_selected(Request::LoadTi(sel.key.clone()));
+        }
+        if waiting {
+            self.send_selected(Request::LoadDeps(sel.key));
+        }
+    }
+
+    /// The failure of the load behind what is on screen: the panel, or the open overlay.
+    pub fn current_error(&self) -> Option<String> {
+        let Screen::DagDetails { dag_id, .. } = self.nav.base() else {
+            return None;
+        };
+        let state = self.details(dag_id)?;
+        let sel = self.selected_ti();
+        let task_key = |s: &SelectedTi| TiKey {
+            map_index: None,
+            ..s.key.clone()
+        };
+        let keys: Vec<RequestKey> = match &self.ui.overlay {
+            None => sel
+                .map(|s| {
+                    vec![
+                        RequestKey::Ti(s.key.clone()),
+                        RequestKey::Tries(s.key.clone()),
+                        RequestKey::Deps(s.key),
+                    ]
+                })
+                .unwrap_or_default(),
+            Some(Overlay::Mapped { .. }) => sel
+                .map(|s| vec![RequestKey::Mapped(task_key(&s))])
+                .unwrap_or_default(),
+            Some(Overlay::Rendered { .. }) => {
+                sel.map(|s| vec![RequestKey::Ti(s.key)]).unwrap_or_default()
+            }
+            Some(Overlay::Xcom { .. }) => sel
+                .map(|s| vec![RequestKey::Xcom(s.key)])
+                .unwrap_or_default(),
+            Some(Overlay::XcomValue { key }) => sel
+                .map(|s| vec![RequestKey::XcomValue(s.key, key.clone())])
+                .unwrap_or_default(),
+            Some(Overlay::Events) => vec![RequestKey::EventLog(dag_id.clone())],
+        };
+        keys.iter().find_map(|k| state.panel_errors.get(k)).cloned()
+    }
+
+    /// Asks once for the tries of the selected task instance.
+    pub fn request_tries(&mut self) {
+        let Some(sel) = self.selected_ti().filter(|s| !s.mapped_summary) else {
+            return;
+        };
+        let ask = Ask::Tries(TiId::of(&sel.key));
+        let first = self
+            .selected_details_mut(&sel.key.dag_id)
+            .is_some_and(|s| s.asked.insert(ask));
+        if first {
+            self.send_selected(Request::LoadTries(sel.key));
+        }
+    }
+
+    /// Asks for what the open overlay shows. Each opening asks again.
+    pub fn request_overlay(&mut self) {
+        let Some(overlay) = self.ui.overlay.clone() else {
+            return;
+        };
+        let Screen::DagDetails { dag_id, .. } = self.nav.base().clone() else {
+            return;
+        };
+        let request = match overlay {
+            Overlay::Events => Some(Request::LoadEventLog { dag_id }),
+            Overlay::Mapped { .. } => self.selected_ti().map(|s| {
+                Request::LoadMapped(TiKey {
+                    map_index: None,
+                    ..s.key
+                })
+            }),
+            Overlay::Xcom { .. } => self.selected_ti().map(|s| Request::LoadXcom(s.key)),
+            Overlay::XcomValue { key } => self
+                .selected_ti()
+                .map(|s| Request::LoadXcomValue(s.key, key)),
+            Overlay::Rendered { .. } => None,
+        };
+        if let Some(request) = request {
+            self.send_selected(request);
+        }
+    }
+
+    /// The instances of the selected mapped cell by map index: the full list
+    /// when it has arrived, else what the grid has.
+    pub fn mapped_instances(&self) -> Vec<TaskInstance> {
+        let Some(sel) = self.selected_ti() else {
+            return Vec::new();
+        };
+        let Some(state) = self.details(&sel.key.dag_id) else {
+            return Vec::new();
+        };
+        let id = TiId {
+            map_index: -1,
+            ..TiId::of(&sel.key)
+        };
+        let mut tis = state.mapped.get(&id).cloned().unwrap_or_else(|| {
+            state
+                .task_tis(&id.run_id, &id.task_id)
+                .into_iter()
+                .cloned()
+                .collect()
+        });
+        tis.sort_by_key(|t| t.map_index);
+        tis
+    }
+
+    /// The XCom keys loaded for the selected task instance.
+    pub fn xcom_entries(&self) -> Vec<XComEntry> {
+        let Some(sel) = self.selected_ti() else {
+            return Vec::new();
+        };
+        self.details(&sel.key.dag_id)
+            .and_then(|d| d.xcom.get(&TiId::of(&sel.key)))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The loaded value of one XCom key of the selected task instance.
+    pub fn xcom_value(&self, name: &str) -> Option<XComEntry> {
+        let sel = self.selected_ti()?;
+        self.details(&sel.key.dag_id)?
+            .xcom_values
+            .get(&(TiId::of(&sel.key), name.to_string()))
+            .cloned()
+    }
+
+    /// The rendered template fields of the selected task instance.
+    pub fn rendered_fields(&self) -> Vec<(String, serde_json::Value)> {
+        self.panel_ti()
+            .and_then(|(ti, _)| ti.rendered_fields)
+            .map(|v| crate::logic::details::rendered_rows(&v))
+            .unwrap_or_default()
+    }
+
+    /// The task instance the panel and the rendered-fields overlay show, and
+    /// `(try, tries)` when a try other than the newest is picked.
+    pub fn panel_ti(&self) -> Option<(TaskInstance, Option<(u32, usize)>)> {
+        let sel = self.selected_ti().filter(|s| !s.mapped_summary)?;
+        let state = self.details(&sel.key.dag_id)?;
+        let id = TiId::of(&sel.key);
+        let base = state.known_ti(&id)?;
+        let tries = state.tries.get(&id);
+        if let (Some(pick), Some(tries)) = (self.ui.try_pick, tries)
+            && let Some(entry) = tries.iter().find(|t| t.try_number == pick)
+        {
+            let mut shown = entry.clone();
+            shown.rendered_fields = base.rendered_fields.clone();
+            shown.note = shown.note.or_else(|| base.note.clone());
+            return Some((shown, Some((pick, tries.len()))));
+        }
+        Some((base.clone(), None))
+    }
+
+    fn selected_details_mut(&mut self, dag_id: &str) -> Option<&mut DetailsState> {
+        self.instances
+            .get_mut(self.selected)
+            .and_then(|i| i.details.get_mut(dag_id))
+    }
+
+    /// Asks for the runs before the oldest loaded one. Does nothing while an
+    /// earlier ask is unanswered or once the history has ended.
+    pub fn request_older_runs(&mut self, dag_id: &str) {
+        let limit = self.run_limit(dag_id);
+        let Some(state) = self
+            .instances
+            .get_mut(self.selected)
+            .and_then(|i| i.details.get_mut(dag_id))
+        else {
+            return;
+        };
+        if state.older_pending.is_some() || state.history_end {
+            return;
+        }
+        let Some(before) = state.runs.last().and_then(|r| r.logical_date) else {
+            return;
+        };
+        state.older_pending = Some(before);
+        state.older_limit = limit as usize;
+        self.send_selected(Request::LoadRuns {
+            dag_id: dag_id.to_string(),
+            before: Some(before),
+            limit,
+        });
+    }
+
+    /// Asks for the task instances of exactly the runs on screen.
+    pub fn request_visible_tis(&mut self) {
+        let Screen::DagDetails {
+            dag_id,
+            cursor,
+            scroll,
+        } = self.nav.base().clone()
+        else {
+            return;
+        };
+        let Some(state) = self.details(&dag_id) else {
+            return;
+        };
+        let visible = self.visible_runs(&dag_id);
+        let start = grid::window_start(scroll, cursor.run(), visible, state.runs.len());
+        let run_ids: Vec<String> = state
+            .runs
+            .iter()
+            .skip(start)
+            .take(visible)
+            .map(|r| r.dag_run_id.clone())
+            .collect();
+        if !run_ids.is_empty() {
+            self.send_selected(Request::LoadGridTis { dag_id, run_ids });
+        }
+    }
+
+    fn run_limit(&self, dag_id: &str) -> u32 {
+        (self.visible_runs(dag_id) + RUNS_EXTRA) as u32
+    }
+
+    fn send_selected(&mut self, request: Request) {
+        self.outbox.push(WorkerCommand::Send {
+            instance: self.selected,
+            request,
+        });
+    }
 }
+
+/// A task instance in one of these states has not started, and Airflow can say why.
+fn waits(state: &TiState) -> bool {
+    matches!(
+        state,
+        TiState::NoStatus | TiState::Scheduled | TiState::Queued | TiState::UpForRetry
+    )
+}
+
+/// Runs asked for beyond the ones that fit, so a window resize or a step left needs no new call.
+const RUNS_EXTRA: usize = 5;
 
 impl InstanceState {
     fn from_config(instance: &InstanceConfig) -> InstanceState {
@@ -319,6 +876,7 @@ impl InstanceState {
             mwaa,
             host: detail.clone(),
             detail,
+            source: instance.source.clone(),
             remote_dags: instance
                 .source
                 .as_ref()
@@ -336,6 +894,7 @@ impl InstanceState {
             cached: false,
             banner: None,
             version_warning: None,
+            details: HashMap::new(),
         }
     }
 

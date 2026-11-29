@@ -6,7 +6,10 @@ use ratatui::{
 };
 
 use crate::model::{Model, Screen};
-use crate::ui::{dag_list, dialogs, instance_bar, legend, startup, theme, toast};
+use crate::ui::{
+    code_view, dag_details, dag_list, dialogs, instance_bar, legend, log_view, overlay, startup,
+    theme, toast,
+};
 
 pub fn render(f: &mut Frame, model: &Model) {
     let banner = model.selected_instance().and_then(|i| i.banner.as_deref());
@@ -29,11 +32,16 @@ pub fn render(f: &mut Frame, model: &Model) {
         startup::render(f, body, model);
     } else {
         match model.nav.base() {
-            Screen::DagDetails { dag_id } => dag_list::render_details(f, body, model, dag_id),
+            Screen::DagDetails { .. } => dag_details::render(f, body, model),
+            Screen::TaskLog { .. } => log_view::render(f, body, model),
+            Screen::Code { .. } => code_view::render(f, body, model),
             _ => dag_list::render(f, body, model),
         }
     }
     legend::render(f, footer, model);
+    if model.ui.overlay.is_some() && !startup::visible(model) {
+        overlay::render(f, body, model);
+    }
     if *model.nav.current() == Screen::Help {
         dialogs::render_help(f, f.area(), model);
     }
@@ -94,6 +102,17 @@ mod tests {
             assert!(out.contains(key), "help is missing {key:?}:\n{out}");
         }
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn help_lists_the_log_key() {
+        let mut m = model(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 30, |f| render(f, &m));
+        assert!(out.contains("l log"), "{out}");
+        m.ui.vim_mode = true;
+        let out = render_to_string(100, 30, |f| render(f, &m));
+        assert!(out.contains("L log"), "{out}");
     }
 
     #[test]

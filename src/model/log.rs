@@ -1,0 +1,185 @@
+use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+
+use crate::airflow::types::TiState;
+use crate::logic::paths::SourceMap;
+use crate::logic::traceback::{FileRef, LogScan, sanitize, scan};
+
+/// The log the task log screen shows. Only meaningful while `Screen::TaskLog` is open.
+#[derive(Debug, Clone, Default)]
+pub struct LogState {
+    pub lines: Vec<String>,
+    pub scan: LogScan,
+    /// Parallel to `scan.file_refs`: the local file, when it maps and exists.
+    pub local: Vec<Option<PathBuf>>,
+    /// How remote paths map to the user's checkout. `None` when the instance has no `source`.
+    pub source_map: Option<SourceMap>,
+    /// The text has arrived at least once for the open try.
+    pub loaded: bool,
+    pub cursor: usize,
+    /// First line on screen. Drawing keeps the cursor inside the window.
+    pub top: Cell<usize>,
+    /// Rows the last frame showed, for the page keys.
+    pub height: Cell<usize>,
+    /// Why the last load failed. Cleared by the next one that works.
+    pub error: Option<String>,
+    pub follow: bool,
+    pub last_poll: Option<DateTime<Utc>>,
+    /// A load is on its way; follow does not send another.
+    pub pending: bool,
+    /// The state of the task instance, to know when follow can stop.
+    pub ti_state: Option<TiState>,
+    /// Length and hash of the text last scanned.
+    fingerprint: Option<(usize, u64)>,
+}
+
+/// Follow keeps going while the task can still write to its log.
+pub fn writes_log(state: &TiState) -> bool {
+    matches!(
+        state,
+        TiState::Running | TiState::Queued | TiState::UpForRetry | TiState::Deferred
+    )
+}
+
+impl LogState {
+    pub fn new(source_map: Option<SourceMap>, ti_state: Option<TiState>) -> Self {
+        LogState {
+            source_map,
+            ti_state,
+            ..LogState::default()
+        }
+    }
+
+    /// Takes a new copy of the whole text. Returns false when it is the text already shown.
+    /// The cursor keeps its line, or stays on the last line when it was there.
+    /// `exists` tells whether a mapped local file is there.
+    pub fn set_text(&mut self, text: &str, exists: &dyn Fn(&Path) -> bool) -> bool {
+        self.error = None;
+        let print = fingerprint(text);
+        if self.loaded && self.fingerprint == Some(print) {
+            return false;
+        }
+        let at_bottom = self.cursor + 1 >= self.lines.len();
+        self.lines = text.lines().map(sanitize).collect();
+        self.scan = scan(&self.lines);
+        self.local = self
+            .scan
+            .file_refs
+            .iter()
+            .map(|r| {
+                self.source_map
+                    .as_ref()
+                    .and_then(|map| map.to_local(&r.path))
+                    .filter(|p| exists(p))
+            })
+            .collect();
+        self.cursor = if self.loaded && !at_bottom {
+            self.cursor.min(self.last())
+        } else if self.loaded {
+            self.last()
+        } else {
+            0
+        };
+        self.loaded = true;
+        self.fingerprint = Some(print);
+        true
+    }
+
+    pub fn last(&self) -> usize {
+        self.lines.len().saturating_sub(1)
+    }
+
+    /// The file references on one line with their local files, first to last.
+    pub fn refs_on(&self, line: usize) -> impl Iterator<Item = (&FileRef, Option<&PathBuf>)> {
+        let refs = &self.scan.file_refs;
+        let from = refs.partition_point(|r| r.line < line);
+        refs[from..]
+            .iter()
+            .zip(&self.local[from..])
+            .take_while(move |(r, _)| r.line == line)
+            .map(|(r, local)| (r, local.as_ref()))
+    }
+
+    /// Forgets the text, for another try. Follow and the source map stay.
+    pub fn clear_text(&mut self) {
+        self.lines.clear();
+        self.scan = LogScan::default();
+        self.local.clear();
+        self.loaded = false;
+        self.cursor = 0;
+        self.top.set(0);
+        self.error = None;
+        self.fingerprint = None;
+        self.pending = false;
+    }
+}
+
+fn fingerprint(text: &str) -> (usize, u64) {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    (text.len(), hasher.finish())
+}
+
+/// How often follow asks again.
+pub const FOLLOW_EVERY: chrono::Duration = chrono::Duration::seconds(2);
+
+impl crate::model::Model {
+    /// Asks for the log of the open try and marks the load as on its way.
+    pub fn request_log(&mut self) {
+        let crate::model::Screen::TaskLog { key, try_number } = self.nav.base().clone() else {
+            return;
+        };
+        self.log.last_poll = Some(self.now);
+        self.log.pending = true;
+        self.outbox.push(crate::model::WorkerCommand::Send {
+            instance: self.selected,
+            request: crate::services::instance::Request::LoadLog { key, try_number },
+        });
+    }
+
+    /// Follow mode: asks again every `FOLLOW_EVERY`, and for the task instance, so the
+    /// log knows when the task has finished.
+    pub fn tick(&mut self) {
+        let crate::model::Screen::TaskLog { key, .. } = self.nav.base().clone() else {
+            return;
+        };
+        let due = self
+            .log
+            .last_poll
+            .is_none_or(|at| self.now - at >= FOLLOW_EVERY);
+        if !self.log.follow || self.log.pending || !due {
+            return;
+        }
+        self.outbox.push(crate::model::WorkerCommand::Send {
+            instance: self.selected,
+            request: crate::services::instance::Request::LoadTi(key),
+        });
+        self.request_log();
+    }
+}
+
+impl crate::model::Model {
+    /// The tries that have a log: the loaded tries, else everything up to the newest attempt.
+    pub fn log_tries(&self, key: &crate::airflow::client::TiKey) -> Vec<u32> {
+        let id = crate::model::TiId::of(key);
+        let Some(state) = self.details(&key.dag_id) else {
+            return Vec::new();
+        };
+        if let Some(tries) = state.tries.get(&id) {
+            let mut numbers: Vec<u32> = tries.iter().map(|t| t.try_number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            return numbers;
+        }
+        let newest = state.known_ti(&id).map_or(1, |t| t.try_number.max(1));
+        (1..=newest).collect()
+    }
+
+    pub fn log_try_count(&self, key: &crate::airflow::client::TiKey) -> Option<usize> {
+        Some(self.log_tries(key).len()).filter(|n| *n > 0)
+    }
+}

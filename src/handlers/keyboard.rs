@@ -3,8 +3,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::airflow::types::ImportError;
+use crate::handlers::{code, details, log};
 use crate::logic::dag_list::import_summary;
-use crate::model::{Dialog, Model, Screen, Toast};
+use crate::logic::grid::window_start;
+use crate::model::{Dialog, GridCursor, Model, Screen, Toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOutcome {
@@ -18,6 +20,10 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     }
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         return KeyOutcome::Quit;
+    }
+    if model.ui.overlay.is_some() {
+        details::overlay_key(model, key.code);
+        return KeyOutcome::Continue;
     }
     if model.ui.dialog.is_some() {
         handle_dialog_key(model, key.code);
@@ -42,6 +48,12 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         model.select_instance(c as usize - '1' as usize);
         return KeyOutcome::Continue;
     }
+    if matches!(model.nav.base(), Screen::TaskLog { .. }) && log::key(model, key.code) {
+        return KeyOutcome::Continue;
+    }
+    if matches!(model.nav.base(), Screen::Code { .. }) && code::key(model, key.code) {
+        return KeyOutcome::Continue;
+    }
     let list_active = !model.shows_startup() && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = matches!(model.nav.base(), Screen::DagDetails { .. });
     let vim = model.ui.vim_mode;
@@ -53,6 +65,17 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             model.nav.pop();
         }
         KeyCode::Esc | KeyCode::Char('q') => return KeyOutcome::Quit,
+        KeyCode::Enter
+        | KeyCode::PageUp
+        | KeyCode::PageDown
+        | KeyCode::Char('R' | 'X' | 'E' | '[' | ']')
+            if in_details =>
+        {
+            details::key(model, key.code)
+        }
+        KeyCode::Char('c') if in_details => code::open(model),
+        KeyCode::Char('L') if in_details => log::open(model),
+        KeyCode::Char('l') if in_details && !vim => log::open(model),
         KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
         KeyCode::Down if list_active => move_cursor(model, Move::By(1)),
         KeyCode::Char('k') if list_active && vim => move_cursor(model, Move::By(-1)),
@@ -70,7 +93,15 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             let (_, hide_paused) = model.nav.list_mut();
             *hide_paused = !*hide_paused;
         }
-        KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') if in_details => {}
+        KeyCode::Left if in_details => move_in_grid(model, GridMove::Older),
+        KeyCode::Right if in_details => move_in_grid(model, GridMove::Newer),
+        KeyCode::Up if in_details => move_in_grid(model, GridMove::Up),
+        KeyCode::Down if in_details => move_in_grid(model, GridMove::Down),
+        KeyCode::Char('h') if in_details && vim => move_in_grid(model, GridMove::Older),
+        KeyCode::Char('l') if in_details && vim => move_in_grid(model, GridMove::Newer),
+        KeyCode::Char('k') if in_details && vim => move_in_grid(model, GridMove::Up),
+        KeyCode::Char('j') if in_details && vim => move_in_grid(model, GridMove::Down),
+        KeyCode::Char('j' | 'k') if in_details => {}
         KeyCode::Up => model.select_instance(previous),
         KeyCode::Down => model.select_instance(next),
         KeyCode::Char('k') if vim => model.select_instance(previous),
@@ -129,6 +160,82 @@ fn move_cursor(model: &mut Model, movement: Move) {
     model.ui.selected_dag = rows.get(*selected).cloned();
 }
 
+#[derive(Clone, Copy)]
+enum GridMove {
+    /// Left: toward older runs.
+    Older,
+    Newer,
+    Up,
+    Down,
+}
+
+/// Moves the details cursor: left and right along the runs, up and down
+/// between the run row and the tasks. Older than the oldest loaded run asks
+/// for more. The first run column is the newest, so a cursor on nothing goes
+/// there first.
+fn move_in_grid(model: &mut Model, movement: GridMove) {
+    let Screen::DagDetails {
+        dag_id,
+        cursor,
+        scroll,
+    } = model.nav.base().clone()
+    else {
+        return;
+    };
+    let Some(state) = model.details(&dag_id) else {
+        return;
+    };
+    let (runs, tasks) = (state.runs.len(), state.order.len());
+    let newest_run = if runs > 0 {
+        GridCursor::Run(0)
+    } else {
+        GridCursor::None
+    };
+    let at_run = |c: GridCursor, run: usize| match c {
+        GridCursor::Cell { task, .. } => GridCursor::Cell { task, run },
+        _ => GridCursor::Run(run),
+    };
+    let next = match (movement, cursor) {
+        (GridMove::Older | GridMove::Newer | GridMove::Down, GridCursor::None) => newest_run,
+        (GridMove::Up, GridCursor::None) => GridCursor::None,
+        (GridMove::Older, c) => {
+            let run = c.run().unwrap_or(0);
+            if run + 1 < runs {
+                at_run(c, run + 1)
+            } else {
+                model.request_older_runs(&dag_id);
+                c
+            }
+        }
+        (GridMove::Newer, c) => at_run(c, c.run().unwrap_or(0).saturating_sub(1)),
+        (GridMove::Down, GridCursor::Run(run)) if tasks > 0 => GridCursor::Cell { task: 0, run },
+        (GridMove::Down, GridCursor::Cell { task, run }) => GridCursor::Cell {
+            task: (task + 1).min(tasks.saturating_sub(1)),
+            run,
+        },
+        (GridMove::Down, c) => c,
+        (GridMove::Up, GridCursor::Run(_)) => GridCursor::None,
+        (GridMove::Up, GridCursor::Cell { task: 0, run }) => GridCursor::Run(run),
+        (GridMove::Up, GridCursor::Cell { task, run }) => GridCursor::Cell {
+            task: task - 1,
+            run,
+        },
+    };
+    let visible = model.visible_runs(&dag_id);
+    let new_scroll = window_start(scroll, next.run(), visible, runs);
+    if let Screen::DagDetails { cursor, scroll, .. } = model.nav.base_mut() {
+        *cursor = next;
+        *scroll = new_scroll;
+    }
+    if new_scroll != scroll {
+        model.request_visible_tis();
+    }
+    if next != cursor {
+        model.ui.reset_panel();
+        model.request_panel();
+    }
+}
+
 fn open_selected(model: &mut Model) {
     if model.ui.banner_focus {
         if let Some(dialog) = import_error_dialog(model) {
@@ -138,7 +245,7 @@ fn open_selected(model: &mut Model) {
     }
     if let Some(dag_id) = model.selected_dag_id() {
         model.ui.selected_dag = Some(dag_id.clone());
-        model.nav.push(Screen::DagDetails { dag_id });
+        model.open_details(dag_id);
     }
 }
 
@@ -638,7 +745,9 @@ mod tests {
         assert_eq!(
             *m.nav.current(),
             Screen::DagDetails {
-                dag_id: "a2".into()
+                dag_id: "a2".into(),
+                cursor: GridCursor::None,
+                scroll: 0,
             }
         );
         assert_eq!(press(&mut m, KeyCode::Esc), KeyOutcome::Continue);
@@ -649,13 +758,326 @@ mod tests {
         assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Quit);
     }
 
+    use crate::services::instance::{Response, ResponseBody};
+
+    fn sent(m: &Model) -> Vec<Request> {
+        m.outbox
+            .iter()
+            .filter_map(|c| match c {
+                crate::model::WorkerCommand::Send { request, .. } => Some(request.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn feed(m: &mut Model, body: ResponseBody) {
+        crate::handlers::responses::apply(m, Response { instance: 0, body });
+    }
+
+    /// Details of `a1` with tasks `t1 -> t2 -> t3` and runs `r20`..`r27` (newest `r27`)
+    /// of which three fit. The outbox is empty.
+    fn grid(vim: bool) -> Model {
+        let mut m = loaded(vim);
+        m.ui.width = 22 + 6 * 3;
+        press(&mut m, KeyCode::Enter);
+        let task = |id: &str, down: &[&str]| {
+            serde_json::from_value(serde_json::json!({"task_id": id, "downstream_task_ids": down}))
+                .unwrap()
+        };
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: serde_json::from_value(serde_json::json!({
+                    "dag_id": "a1", "is_paused": false, "fileloc": "/a1.py", "file_token": "t",
+                }))
+                .unwrap(),
+                tasks: vec![task("t1", &["t2"]), task("t2", &["t3"]), task("t3", &[])],
+            },
+        );
+        let runs = (20..=27)
+            .map(|d| {
+                serde_json::from_value(serde_json::json!({
+                    "dag_id": "a1", "dag_run_id": format!("r{d}"), "run_type": "scheduled",
+                    "state": "success", "logical_date": format!("2026-11-{d}T06:00:00Z"),
+                }))
+                .unwrap()
+            })
+            .collect();
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "a1".into(),
+                runs,
+            },
+        );
+        m.outbox.clear();
+        m
+    }
+
+    fn grid_cursor(m: &Model) -> (GridCursor, usize) {
+        match m.nav.base() {
+            Screen::DagDetails { cursor, scroll, .. } => (*cursor, *scroll),
+            other => panic!("not on details: {other:?}"),
+        }
+    }
+
     #[test]
-    fn arrows_do_nothing_on_the_details_screen() {
+    fn opening_details_asks_for_the_dag_and_enough_runs() {
+        let mut m = loaded(false);
+        m.ui.width = 22 + 6 * 3;
+        press(&mut m, KeyCode::Enter);
+        let requests = sent(&m);
+        assert!(
+            matches!(
+                requests.as_slice(),
+                [
+                    Request::LoadDagDetails { dag_id: a },
+                    Request::LoadDagWarnings { dag_id: w },
+                    Request::LoadRuns { dag_id: b, before: None, limit: 8 },
+                ] if a == "a1" && b == "a1" && w == "a1"
+            ),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn down_walks_from_nothing_to_the_run_row_then_the_tasks() {
+        let mut m = grid(false);
+        assert_eq!(grid_cursor(&m).0, GridCursor::None);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Run(0));
+        press(&mut m, KeyCode::Down);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Cell { task: 0, run: 0 });
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Cell { task: 2, run: 0 });
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Run(0));
+        press(&mut m, KeyCode::Up);
+        assert_eq!(grid_cursor(&m).0, GridCursor::None);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(grid_cursor(&m).0, GridCursor::None);
+        assert_eq!(m.selected, 0, "arrows never switch instance here");
+    }
+
+    #[test]
+    fn left_and_right_move_between_runs_and_keep_the_row() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Left);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(grid_cursor(&m), (GridCursor::Cell { task: 0, run: 2 }, 0));
+        press(&mut m, KeyCode::Right);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Cell { task: 0, run: 1 });
+        press(&mut m, KeyCode::Right);
+        press(&mut m, KeyCode::Right);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Cell { task: 0, run: 0 });
+    }
+
+    #[test]
+    fn left_with_nothing_selected_picks_the_newest_run() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(grid_cursor(&m).0, GridCursor::Run(0));
+    }
+
+    #[test]
+    fn scrolling_past_the_window_asks_for_exactly_the_runs_now_on_screen() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        for _ in 0..3 {
+            press(&mut m, KeyCode::Left);
+        }
+        assert_eq!(grid_cursor(&m), (GridCursor::Run(3), 1));
+        let requests = sent(&m);
+        let [Request::LoadGridTis { dag_id, run_ids }] = requests.as_slice() else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(dag_id, "a1");
+        assert_eq!(run_ids, &["r26", "r25", "r24"]);
+    }
+
+    #[test]
+    fn moving_inside_the_window_asks_for_nothing() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Left);
+        press(&mut m, KeyCode::Down);
+        let requests = sent(&m);
+        assert!(
+            !requests
+                .iter()
+                .any(|r| matches!(r, Request::LoadRuns { .. } | Request::LoadGridTis { .. })),
+            "no runs or task instances asked for: {requests:?}"
+        );
+    }
+
+    fn older_requests(m: &Model) -> Vec<(Option<chrono::DateTime<chrono::Utc>>, u32)> {
+        sent(m)
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::LoadRuns { before, limit, .. } => Some((before, limit)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn holding_left_at_the_oldest_run_asks_once_and_stays() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        for _ in 0..10 {
+            press(&mut m, KeyCode::Left);
+        }
+        assert_eq!(grid_cursor(&m).0, GridCursor::Run(7));
+        let oldest = "2026-11-20T06:00:00Z".parse().unwrap();
+        assert_eq!(older_requests(&m), vec![(Some(oldest), 8)]);
+    }
+
+    #[test]
+    fn an_empty_or_short_reply_ends_the_history_for_good() {
+        for reply in [0, 3] {
+            let mut m = grid(false);
+            press(&mut m, KeyCode::Down);
+            for _ in 0..8 {
+                press(&mut m, KeyCode::Left);
+            }
+            m.outbox.clear();
+            let older = (0..reply).map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "dag_id": "a1", "dag_run_id": format!("old{i}"), "run_type": "scheduled",
+                    "state": "success", "logical_date": format!("2026-11-1{i}T06:00:00Z"),
+                }))
+                .unwrap()
+            });
+            feed(
+                &mut m,
+                ResponseBody::Runs {
+                    dag_id: "a1".into(),
+                    runs: older.collect(),
+                },
+            );
+            m.outbox.clear();
+            for _ in 0..12 {
+                press(&mut m, KeyCode::Left);
+            }
+            assert!(older_requests(&m).is_empty(), "reply of {reply}");
+        }
+    }
+
+    #[test]
+    fn a_full_reply_lets_the_next_page_be_asked_for() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        for _ in 0..8 {
+            press(&mut m, KeyCode::Left);
+        }
+        m.outbox.clear();
+        let older = (0..8).map(|i| {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "a1", "dag_run_id": format!("old{i}"), "run_type": "scheduled",
+                "state": "success", "logical_date": format!("2026-11-0{}T06:00:00Z", i + 1),
+            }))
+            .unwrap()
+        });
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "a1".into(),
+                runs: older.collect(),
+            },
+        );
+        assert!(
+            sent(&m)
+                .iter()
+                .all(|r| !matches!(r, Request::LoadGridTis { .. })),
+            "an older page leaves the window as it was"
+        );
+        m.outbox.clear();
+        for _ in 0..12 {
+            press(&mut m, KeyCode::Left);
+        }
+        let oldest = "2026-11-01T06:00:00Z".parse().unwrap();
+        assert_eq!(older_requests(&m), vec![(Some(oldest), 8)]);
+    }
+
+    #[test]
+    fn a_failed_older_page_can_be_asked_for_again() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        for _ in 0..8 {
+            press(&mut m, KeyCode::Left);
+        }
+        feed(
+            &mut m,
+            ResponseBody::Error {
+                request: crate::services::instance::RequestKey::Runs {
+                    dag_id: "a1".into(),
+                    before: Some("2026-11-20T06:00:00Z".parse().unwrap()),
+                },
+                error: crate::airflow::client::ClientError::Forbidden,
+            },
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Left);
+        assert_eq!(older_requests(&m).len(), 1);
+    }
+
+    #[test]
+    fn the_tis_requested_match_the_columns_drawn_around_the_cursor() {
+        let mut m = grid(false);
+        *m.nav.base_mut() = Screen::DagDetails {
+            dag_id: "a1".into(),
+            cursor: GridCursor::Run(7),
+            scroll: 0,
+        };
+        m.request_visible_tis();
+        let requests = sent(&m);
+        let [Request::LoadGridTis { run_ids, .. }] = requests.as_slice() else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(run_ids, &["r22", "r21", "r20"]);
+    }
+
+    #[test]
+    fn j_k_h_move_in_vim_mode_only() {
+        let mut vim = grid(true);
+        press(&mut vim, KeyCode::Char('j'));
+        press(&mut vim, KeyCode::Char('h'));
+        assert_eq!(grid_cursor(&vim).0, GridCursor::Run(1));
+        press(&mut vim, KeyCode::Char('k'));
+        assert_eq!(grid_cursor(&vim).0, GridCursor::None);
+        let mut plain = grid(false);
+        for c in ['j', 'k', 'h', 'l'] {
+            press(&mut plain, KeyCode::Char(c));
+        }
+        assert_eq!(grid_cursor(&plain).0, GridCursor::None);
+    }
+
+    #[test]
+    fn enter_on_an_unmapped_cell_opens_nothing_and_asks_nothing_new() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        m.outbox.clear();
+        let before = m.nav.base().clone();
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(*m.nav.base(), before);
+        assert!(m.ui.toasts.is_empty() && m.ui.dialog.is_none());
+        assert!(sent(&m).is_empty());
+    }
+
+    #[test]
+    fn a_dag_without_runs_has_no_cursor_to_move() {
         let mut m = loaded(false);
         press(&mut m, KeyCode::Enter);
         press(&mut m, KeyCode::Down);
-        assert_eq!(cursor(&m), (0, Some("a1".to_string())));
-        assert_eq!(m.selected, 0);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(grid_cursor(&m).0, GridCursor::None);
     }
 
     #[test]
@@ -667,7 +1089,9 @@ mod tests {
         assert_eq!(
             *m.nav.current(),
             Screen::DagDetails {
-                dag_id: "a1".into()
+                dag_id: "a1".into(),
+                cursor: GridCursor::None,
+                scroll: 0,
             }
         );
     }
@@ -758,7 +1182,9 @@ mod tests {
         assert_eq!(
             *m.nav.current(),
             Screen::DagDetails {
-                dag_id: "a1".into()
+                dag_id: "a1".into(),
+                cursor: GridCursor::None,
+                scroll: 0,
             }
         );
         // A refresh sorts a new DAG in before it

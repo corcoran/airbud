@@ -1,0 +1,366 @@
+//! The task log: one line cursor over the text, errors in red, file references underlined.
+
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+use crate::logic::format::short_duration;
+use crate::logic::traceback::HEADER_LINES;
+use crate::model::log::writes_log;
+use crate::model::{LogState, Model, Screen, TiId};
+use crate::ui::theme;
+
+pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    let Screen::TaskLog { key, try_number } = model.nav.base() else {
+        return;
+    };
+    let [head, rule, body, rule_below, hint] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let width = usize::from(area.width);
+    let line = "─".repeat(width);
+
+    f.render_widget(Paragraph::new(header(model, key, *try_number)), head);
+    f.render_widget(
+        Paragraph::new(Line::styled(status(model, key), theme::DIM)).alignment(Alignment::Right),
+        head,
+    );
+    f.render_widget(Paragraph::new(Line::styled(line.clone(), theme::DIM)), rule);
+    f.render_widget(Paragraph::new(Line::styled(line, theme::DIM)), rule_below);
+
+    let log = &model.log;
+    let rows = usize::from(body.height);
+    log.height.set(rows);
+    let top = window_top(log, rows);
+    log.top.set(top);
+    let shown: Vec<Line<'static>> = if !log.loaded {
+        vec![Line::styled(
+            log.error
+                .clone()
+                .unwrap_or_else(|| "Loading the log…".into()),
+            theme::DIM,
+        )]
+    } else if log.lines.is_empty() {
+        vec![Line::styled("The log is empty.", theme::DIM)]
+    } else {
+        (top..log.lines.len().min(top + rows))
+            .map(|i| row(log, i, width))
+            .collect()
+    };
+    f.render_widget(Paragraph::new(shown), body);
+
+    let left = match (&log.error, log.loaded) {
+        (Some(error), true) => Line::styled(error.clone(), theme::WARNING),
+        _ => Line::styled(map_hint(model), theme::DIM),
+    };
+    f.render_widget(Paragraph::new(left), hint);
+    if log.loaded && !log.lines.is_empty() {
+        let at = format!("line {} of {}", log.cursor + 1, log.lines.len());
+        f.render_widget(
+            Paragraph::new(Line::styled(at, theme::DIM)).alignment(Alignment::Right),
+            hint,
+        );
+    }
+}
+
+/// The first line on screen: where it was, moved only as far as the cursor needs.
+fn window_top(log: &LogState, rows: usize) -> usize {
+    let rows = rows.max(1);
+    let mut top = log.top.get();
+    if log.cursor < top {
+        top = log.cursor;
+    } else if log.cursor >= top + rows {
+        top = log.cursor + 1 - rows;
+    }
+    top.min(log.lines.len().saturating_sub(rows))
+}
+
+fn header(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -> Line<'static> {
+    let instance = model.selected_instance().map_or("", |i| i.name.as_str());
+    let state = model.details(&key.dag_id);
+    let run = state
+        .and_then(|d| d.runs.iter().find(|r| r.dag_run_id == key.run_id))
+        .and_then(|r| r.logical_date)
+        .map_or_else(
+            || key.run_id.clone(),
+            |at| {
+                at.with_timezone(&model.tz)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            },
+        );
+    let tries = model
+        .log_try_count(key)
+        .map_or(String::new(), |n| format!(" of {n}"));
+    let task = match key.map_index {
+        Some(i) => format!("{}[{i}]", key.task_id),
+        None => key.task_id.clone(),
+    };
+    Line::from(vec![
+        Span::styled(
+            format!(" {instance} ▸ {} ▸ {run} ▸ ", key.dag_id),
+            theme::HEADER,
+        ),
+        Span::styled(task, Style::new().fg(Color::Blue)),
+        Span::styled(format!(" ▸ try {try_number}{tries}"), theme::HEADER),
+    ])
+}
+
+/// The state of the task instance, with how long it took when it is over, and follow.
+fn status(model: &Model, key: &crate::airflow::client::TiKey) -> String {
+    let mut parts = Vec::new();
+    let known = model
+        .details(&key.dag_id)
+        .and_then(|d| d.known_ti(&TiId::of(key)));
+    let state = model.log.ti_state.as_ref().or(known.map(|t| &t.state));
+    if let Some(name) = state.and_then(|s| s.as_str()) {
+        let took = known
+            .filter(|_| state.is_some_and(|s| !writes_log(s)))
+            .and_then(|t| t.duration)
+            .map(|secs| format!(" after {}", short_duration(secs)));
+        parts.push(format!("{name}{}", took.unwrap_or_default()));
+    }
+    if model.log.follow {
+        parts.push("following".into());
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" · "))
+    }
+}
+
+fn map_hint(model: &Model) -> String {
+    match model.selected_instance().and_then(|i| i.source.as_ref()) {
+        Some(source) => format!(
+            "underlined paths map to {} · ⏎ opens that file at that line",
+            source.dags.display()
+        ),
+        None => "Set source.dags in the config to open files from tracebacks.".into(),
+    }
+}
+
+fn line_style(log: &LogState, index: usize) -> Style {
+    if index < HEADER_LINES {
+        theme::DIM
+    } else if log.scan.errors.binary_search(&index).is_ok() {
+        Style::new().fg(Color::Red)
+    } else if log.lines[index].contains(" WARNING ") {
+        theme::WARNING
+    } else {
+        Style::new()
+    }
+}
+
+/// One screen row: cut to `width`, with `…` where text was lost.
+fn row(log: &LogState, index: usize, width: usize) -> Line<'static> {
+    let base = line_style(log, index);
+    let mut chars: Vec<char> = log.lines[index].chars().take(width + 1).collect();
+    if chars.len() > width {
+        chars.truncate(width.saturating_sub(1));
+        chars.push('…');
+    }
+    let underlined: Vec<std::ops::Range<usize>> = log
+        .refs_on(index)
+        .filter(|(_, local)| local.is_some())
+        .map(|(r, _)| r.span.start.min(chars.len())..r.span.end.min(chars.len()))
+        .collect();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for range in underlined {
+        if range.start > at {
+            spans.push(Span::styled(text(&chars[at..range.start]), base));
+        }
+        spans.push(Span::styled(
+            text(&chars[range.clone()]),
+            base.add_modifier(Modifier::UNDERLINED),
+        ));
+        at = range.end;
+    }
+    if at < chars.len() {
+        spans.push(Span::styled(text(&chars[at..]), base));
+    }
+    if index == log.cursor {
+        let used = chars.len();
+        spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+        let reversed =
+            |s: Span<'static>| Span::styled(s.content, s.style.add_modifier(Modifier::REVERSED));
+        return Line::from(spans.into_iter().map(reversed).collect::<Vec<_>>());
+    }
+    Line::from(spans)
+}
+
+fn text(chars: &[char]) -> String {
+    chars.iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::keyboard::handle_key;
+    use crate::handlers::responses::apply;
+    use crate::model::GridCursor;
+    use crate::services::instance::{Response, ResponseBody};
+    use crate::ui::testing::{details_model, render_to_buffer, render_to_string};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::style::Modifier;
+
+    const TRACE: &str = "host\n*** Reading remote log from Cloudwatch\n[t] {x.py:1} INFO - start\n[t] {x.py:2} ERROR - Task failed\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/a.py\", line 42, in f\n    x()\n  File \"/usr/lib/other.py\", line 7, in g\nValueError: no\n";
+
+    fn opened(text: &str) -> Model {
+        let mut m = details_model();
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Cell { task: 0, run: 0 };
+        }
+        handle_key(
+            &mut m,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        );
+        let key = match m.nav.base() {
+            Screen::TaskLog { key, .. } => key.clone(),
+            other => panic!("{other:?}"),
+        };
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: ResponseBody::Log {
+                    key,
+                    try_number: 1,
+                    text: text.into(),
+                },
+            },
+        );
+        m
+    }
+
+    fn draw(m: &Model, w: u16, h: u16) -> String {
+        render_to_string(w, h, |f| render(f, f.area(), m))
+    }
+
+    #[test]
+    fn shows_where_you_are_the_text_and_the_hint() {
+        let m = opened(TRACE);
+        let out = draw(&m, 100, 14);
+        assert!(
+            out.contains("demo ▸ d ▸ 11-27 06:00 ▸ plain ▸ try 1"),
+            "{out}"
+        );
+        assert!(out.contains("host"), "{out}");
+        assert!(
+            out.contains("*** Reading remote log from Cloudwatch"),
+            "{out}"
+        );
+        assert!(out.contains("ValueError: no"), "{out}");
+        assert!(out.contains("failed"), "{out}");
+        assert!(out.contains("line 1 of 9"), "{out}");
+        assert!(out.contains("Set source.dags"), "{out}");
+    }
+
+    #[test]
+    fn errors_are_red_and_the_header_lines_are_not() {
+        let m = opened(TRACE);
+        let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
+        let at = |row: u16| buf[(1, row)].fg;
+        assert_eq!(at(2 + 3), Color::Red, "the ERROR line");
+        assert_eq!(at(2 + 8), Color::Red, "the exception line");
+        assert_ne!(at(2 + 2), Color::Red, "an INFO line");
+        assert_eq!(at(2 + 1), Color::DarkGray, "the remote log line");
+    }
+
+    #[test]
+    fn only_file_refs_with_a_local_file_are_underlined() {
+        let mut m = opened(TRACE);
+        m.log.local[0] = Some("/x/a.py".into());
+        let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
+        let underlined =
+            |row: u16, col: u16| buf[(col, row)].modifier.contains(Modifier::UNDERLINED);
+        let first = m.log.scan.file_refs[0].span.clone();
+        assert!(underlined(2 + 5, first.start as u16));
+        assert!(underlined(2 + 5, first.end as u16 - 1));
+        assert!(!underlined(2 + 5, first.start as u16 - 1));
+        assert!(!underlined(2 + 5, first.end as u16));
+        assert!(!underlined(
+            2 + 7,
+            m.log.scan.file_refs[1].span.start as u16
+        ));
+    }
+
+    #[test]
+    fn the_cursor_line_is_reversed_across_the_row() {
+        let mut m = opened(TRACE);
+        m.log.cursor = 2;
+        let buf = render_to_buffer(60, 14, |f| render(f, f.area(), &m));
+        assert!(buf[(0, 4)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(59, 4)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(0, 5)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn long_lines_are_cut_with_an_ellipsis() {
+        let m = opened(&format!("h\nr\n{}\n", "x".repeat(300)));
+        let out = draw(&m, 40, 10);
+        let row = out.lines().nth(4).unwrap();
+        assert_eq!(row.chars().count(), 40);
+        assert!(row.ends_with('…'), "{row}");
+    }
+
+    #[test]
+    fn the_window_follows_the_cursor() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut m = opened(&text);
+        let out = draw(&m, 60, 12);
+        assert!(out.contains("line 0") && !out.contains("line 20"), "{out}");
+        m.log.cursor = 50;
+        let out = draw(&m, 60, 12);
+        assert!(out.contains("line 50"), "{out}");
+        assert!(!out.contains("line 0\n"), "{out}");
+        m.log.cursor = 49;
+        let out = draw(&m, 60, 12);
+        assert!(out.contains("line 49") && out.contains("line 50"), "{out}");
+    }
+
+    #[test]
+    fn a_huge_log_draws_only_what_is_on_screen() {
+        let text: String = (0..200_000).map(|i| format!("line {i}\n")).collect();
+        let mut m = opened(&text);
+        m.log.cursor = 150_000;
+        let started = std::time::Instant::now();
+        let out = draw(&m, 80, 20);
+        assert!(out.contains("line 150000"), "{out}");
+        assert!(started.elapsed().as_millis() < 500);
+    }
+
+    #[test]
+    fn says_so_while_loading_and_when_the_log_fails() {
+        let mut m = opened(TRACE);
+        m.log.clear_text();
+        assert!(draw(&m, 80, 10).contains("Loading the log…"));
+        m.log.error = Some("Couldn't load the log: Airflow does not have that.".into());
+        assert!(draw(&m, 80, 10).contains("Airflow does not have that"));
+    }
+
+    #[test]
+    fn follow_shows_in_the_header() {
+        let mut m = opened(TRACE);
+        m.log.follow = true;
+        assert!(draw(&m, 100, 10).contains("following"));
+    }
+
+    #[test]
+    fn renders_at_a_tiny_size_without_panic() {
+        let m = opened(TRACE);
+        for (w, h) in [(40, 5), (20, 3), (10, 1)] {
+            draw(&m, w, h);
+        }
+    }
+}

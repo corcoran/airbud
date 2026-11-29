@@ -1,7 +1,11 @@
+use std::collections::HashMap;
+
+use crate::airflow::client::TiKey;
 use crate::cache::Snapshot;
-use crate::logic::banner::{Target, partial_banner, refresh_banner};
-use crate::logic::runs::merge_recent;
-use crate::model::{InstanceStatus, Model};
+use crate::logic::banner::{Target, details_banner, panel_banner, partial_banner, refresh_banner};
+use crate::logic::grid::{task_order, window_start};
+use crate::logic::runs::{merge_recent, merge_runs};
+use crate::model::{Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId};
 use crate::services::instance::{RequestKey, Response, ResponseBody};
 
 const RUNS_KEPT: usize = 10;
@@ -10,9 +14,157 @@ const RUNS_KEPT: usize = 10;
 /// clears `stale` and sets `last_refreshed`. A failed refresh keeps the data and
 /// marks it stale. A failed part of a refresh (import errors, runs, 24 h
 /// failures) only sets the banner: the DAG list arrived in the same refresh.
+///
+/// On the details screen, a `DagList` is the worker's refresh tick, so it
+/// asks again for the newest runs; arriving runs ask for the task instances
+/// of the runs on screen.
 pub fn apply(model: &mut Model, r: Response) {
-    update_instance(model, r);
+    let selected = r.instance == model.selected;
+    match &r.body {
+        ResponseBody::Log {
+            key,
+            try_number,
+            text,
+        } => {
+            if selected {
+                crate::handlers::log::apply_text(model, key, *try_number, text);
+            }
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::Log(key, try_number),
+            error,
+        } => {
+            if selected {
+                crate::handlers::log::apply_error(model, key, *try_number, error);
+            }
+            return;
+        }
+        ResponseBody::Source { dag_id, text } => {
+            if selected {
+                crate::handlers::code::apply_source(model, dag_id, text);
+            }
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::Source { dag_id, .. },
+            error,
+        } => {
+            if selected {
+                crate::handlers::code::apply_error(model, dag_id, error);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let ti_seen = match &r.body {
+        ResponseBody::Ti(ti) if selected => Some((TiId::of_ti(ti), ti.state.clone())),
+        _ => None,
+    };
+    let refresh_details = selected && matches!(r.body, ResponseBody::DagList { .. });
+    let anchors = match &r.body {
+        ResponseBody::Runs { dag_id, .. } if selected => run_anchors(model, dag_id),
+        _ => None,
+    };
+    let tries_arrived = selected && matches!(r.body, ResponseBody::Tries { .. });
+    let grid_arrived = selected && matches!(r.body, ResponseBody::GridTis { .. });
+    let older_page = update_instance(model, r);
+    if let Some((id, state)) = ti_seen {
+        crate::handlers::log::note_ti(model, &id, &state);
+    }
+    if tries_arrived {
+        crate::handlers::details::apply_pending_try(model);
+    }
+    if grid_arrived {
+        model.refresh_panel();
+    }
+    if let Some(anchors) = anchors {
+        restore_anchors(model, anchors);
+        // An older page adds runs off to the left; the columns on screen are the same
+        if !older_page {
+            model.request_visible_tis();
+        }
+    }
+    if refresh_details {
+        model.refresh_details();
+    }
     model.sync_list_selection();
+}
+
+/// The runs the details cursor and scroll point at, by id. A refresh can put
+/// newer runs in front of them, and the cursor must stay on its run.
+struct RunAnchors {
+    cursor: Option<String>,
+    scroll: Option<String>,
+}
+
+fn run_anchors(model: &Model, dag_id: &str) -> Option<RunAnchors> {
+    let Screen::DagDetails {
+        dag_id: open,
+        cursor,
+        scroll,
+    } = model.nav.base()
+    else {
+        return None;
+    };
+    let runs = model.details(dag_id).map_or(&[][..], |d| &d.runs[..]);
+    let id_at = |i: usize| runs.get(i).map(|r| r.dag_run_id.clone());
+    (open == dag_id).then(|| RunAnchors {
+        cursor: cursor.run().and_then(id_at),
+        // Scroll 0 follows the newest run and has no anchor
+        scroll: (*scroll > 0).then(|| id_at(*scroll)).flatten(),
+    })
+}
+
+fn restore_anchors(model: &mut Model, anchors: RunAnchors) {
+    let Screen::DagDetails { dag_id, .. } = model.nav.base().clone() else {
+        return;
+    };
+    let Some(state) = model.details(&dag_id) else {
+        return;
+    };
+    let position = |id: &Option<String>| {
+        id.as_ref()
+            .and_then(|id| state.runs.iter().position(|r| &r.dag_run_id == id))
+    };
+    let (cursor_at, scroll_at) = (position(&anchors.cursor), position(&anchors.scroll));
+    let len = state.runs.len();
+    let visible = model.visible_runs(&dag_id);
+    if let Screen::DagDetails { cursor, scroll, .. } = model.nav.base_mut() {
+        if let Some(run) = cursor_at {
+            *cursor = match *cursor {
+                GridCursor::Run(_) => GridCursor::Run(run),
+                GridCursor::Cell { task, .. } => GridCursor::Cell { task, run },
+                GridCursor::None => GridCursor::None,
+            };
+        }
+        if let Some(at) = scroll_at {
+            *scroll = at;
+        }
+        *scroll = window_start(*scroll, cursor.run(), visible, len);
+    }
+}
+
+/// The DAG, a name for the failed load, and the "asked once" mark to clear so a later try can ask again.
+fn panel_request(request: &RequestKey) -> Option<(String, &'static str, Option<Ask>)> {
+    Some(match request {
+        RequestKey::Ti(k) => (
+            k.dag_id.clone(),
+            "the task instance",
+            Some(Ask::Ti(TiId::of(k))),
+        ),
+        RequestKey::Tries(k) => (k.dag_id.clone(), "the tries", Some(Ask::Tries(TiId::of(k)))),
+        RequestKey::Deps(k) => (
+            k.dag_id.clone(),
+            "what it waits on",
+            Some(Ask::Deps(TiId::of(k))),
+        ),
+        RequestKey::Mapped(k) => (k.dag_id.clone(), "the mapped instances", None),
+        RequestKey::Xcom(k) => (k.dag_id.clone(), "the XCom keys", None),
+        RequestKey::XcomValue(k, _) => (k.dag_id.clone(), "the XCom value", None),
+        RequestKey::EventLog(dag_id) => (dag_id.clone(), "the event log", None),
+        _ => return None,
+    })
 }
 
 /// Fills an instance from its cached snapshot. The data is marked stale and
@@ -29,11 +181,12 @@ pub fn apply_snapshot(model: &mut Model, index: usize, snapshot: Snapshot) {
     model.sync_list_selection();
 }
 
-fn update_instance(model: &mut Model, r: Response) {
+/// Returns true when the response was the answer to an older-runs request.
+fn update_instance(model: &mut Model, r: Response) -> bool {
     let now = model.now;
     let tz = model.tz;
     let Some(instance) = model.instances.get_mut(r.instance) else {
-        return;
+        return false;
     };
     match r.body {
         ResponseBody::Checked(report) => {
@@ -80,18 +233,124 @@ fn update_instance(model: &mut Model, r: Response) {
         ResponseBody::Failures24h(counts) => {
             instance.failures_24h = counts;
         }
+        ResponseBody::DagDetails { details, tasks } => {
+            let state = instance
+                .details
+                .entry(details.dag.dag_id.clone())
+                .or_default();
+            state.order = task_order(&tasks);
+            state.tasks = tasks;
+            state.details = Some(*details);
+            state.error = None;
+        }
+        ResponseBody::Runs { dag_id, runs } => {
+            let state = instance.details.entry(dag_id).or_default();
+            let older = state.take_older_reply(&runs);
+            merge_runs(&mut state.runs, runs);
+            return older;
+        }
+        ResponseBody::GridTis { dag_id, tis } => {
+            let state: &mut DetailsState = instance.details.entry(dag_id).or_default();
+            let mut by_run: HashMap<String, Vec<_>> = HashMap::new();
+            for ti in tis {
+                by_run.entry(ti.dag_run_id.clone()).or_default().push(ti);
+            }
+            state.tis.extend(by_run);
+        }
+        ResponseBody::Ti(ti) => {
+            let state = instance.details.entry(ti.dag_id.clone()).or_default();
+            let key = TiKey {
+                dag_id: ti.dag_id.clone(),
+                run_id: ti.dag_run_id.clone(),
+                task_id: ti.task_id.clone(),
+                map_index: (ti.map_index >= 0).then_some(ti.map_index),
+            };
+            state.panel_errors.remove(&RequestKey::Ti(key));
+            state.ti_full.insert(TiId::of_ti(&ti), *ti);
+        }
+        ResponseBody::Mapped { key, tis } => {
+            let state = instance.details.entry(key.dag_id.clone()).or_default();
+            state.panel_errors.remove(&RequestKey::Mapped(key.clone()));
+            state.mapped.insert(TiId::of(&key), tis);
+        }
+        ResponseBody::Tries { key, tries } => {
+            let state = instance.details.entry(key.dag_id.clone()).or_default();
+            state.panel_errors.remove(&RequestKey::Tries(key.clone()));
+            state.tries.insert(TiId::of(&key), tries);
+        }
+        ResponseBody::Xcom { key, entries } => {
+            let state = instance.details.entry(key.dag_id.clone()).or_default();
+            state.panel_errors.remove(&RequestKey::Xcom(key.clone()));
+            state.xcom.insert(TiId::of(&key), entries);
+        }
+        ResponseBody::XcomValue { key, entry } => {
+            let state = instance.details.entry(key.dag_id.clone()).or_default();
+            state
+                .panel_errors
+                .remove(&RequestKey::XcomValue(key.clone(), entry.key.clone()));
+            state
+                .xcom_values
+                .insert((TiId::of(&key), entry.key.clone()), entry);
+        }
+        ResponseBody::EventLog { dag_id, events } => {
+            let state = instance.details.entry(dag_id.clone()).or_default();
+            state
+                .panel_errors
+                .remove(&RequestKey::EventLog(dag_id.clone()));
+            state.events = Some(events);
+        }
+        ResponseBody::Deps { key, deps } => {
+            let state = instance.details.entry(key.dag_id.clone()).or_default();
+            state.panel_errors.remove(&RequestKey::Deps(key.clone()));
+            state.deps.insert(TiId::of(&key), deps);
+        }
+        ResponseBody::DagWarnings { dag_id, warnings } => {
+            instance.details.entry(dag_id).or_default().warnings = warnings;
+        }
+        ResponseBody::Log { .. } | ResponseBody::Source { .. } => {}
         ResponseBody::Error { request, error } => {
             // The startup panel already says why a never-loaded instance failed.
             if instance.last_refreshed.is_none()
                 && matches!(instance.status, InstanceStatus::Failed(_))
             {
-                return;
+                return false;
             }
             let target = Target {
                 host: &instance.host,
                 env: &instance.env,
                 region: &instance.region,
             };
+            if let RequestKey::DagDetails(dag_id) = request {
+                instance.details.entry(dag_id).or_default().error =
+                    Some(details_banner(&error, &target));
+                return false;
+            }
+            if let Some((dag_id, what, ask)) = panel_request(&request) {
+                let target = Target {
+                    host: &instance.host,
+                    env: &instance.env,
+                    region: &instance.region,
+                };
+                let state = instance.details.entry(dag_id).or_default();
+                if let Some(ask) = ask {
+                    state.asked.remove(&ask);
+                }
+                state
+                    .panel_errors
+                    .insert(request.clone(), panel_banner(what, &error, &target));
+                return false;
+            }
+            if let RequestKey::DagWarnings(_) = &request {
+                return false;
+            }
+            if let RequestKey::Runs {
+                dag_id,
+                before: Some(_),
+            } = &request
+                && let Some(state) = instance.details.get_mut(dag_id)
+            {
+                state.older_pending = None;
+            }
             let whole = matches!(request, RequestKey::Check | RequestKey::RefreshDagList);
             instance.banner = Some(if whole {
                 refresh_banner(&error, &target, instance.last_refreshed, tz)
@@ -103,6 +362,7 @@ fn update_instance(model: &mut Model, r: Response) {
             }
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -112,8 +372,8 @@ mod tests {
     use crate::airflow::types::{Dag, DagRun};
     use crate::config::Config;
     use crate::logic::startup::{CheckReport, CheckStep};
-    use crate::model::InstanceStatus;
-    use crate::services::instance::{RequestKey, ResponseBody};
+    use crate::model::{GridCursor, InstanceStatus, Screen};
+    use crate::services::instance::{Request, RequestKey, ResponseBody};
     use chrono::{TimeZone, Utc};
     use std::collections::HashMap;
 
@@ -518,5 +778,297 @@ mod tests {
         send(&mut m, 0, dag_list(&["x"]));
         assert!(m.instances[0].recent_runs.contains_key("x"));
         assert!(!m.instances[0].recent_runs.contains_key("y"));
+    }
+
+    fn dated_run(id: &str, logical: &str, state: &str) -> DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": id, "run_type": "scheduled", "state": state,
+            "logical_date": logical,
+        }))
+        .unwrap()
+    }
+
+    fn day_run(day: u32, state: &str) -> DagRun {
+        dated_run(
+            &format!("r{day}"),
+            &format!("2026-11-{day:02}T06:00:00Z"),
+            state,
+        )
+    }
+
+    fn details_body() -> ResponseBody {
+        ResponseBody::DagDetails {
+            details: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+                }))
+                .unwrap(),
+            ),
+            tasks: ["load", "extract"]
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "task_id": id,
+                        "downstream_task_ids": if id == "extract" { vec!["load"] } else { vec![] },
+                    }))
+                    .unwrap()
+                })
+                .to_vec(),
+        }
+    }
+
+    fn runs_body(runs: Vec<DagRun>) -> ResponseBody {
+        ResponseBody::Runs {
+            dag_id: "d".into(),
+            runs,
+        }
+    }
+
+    /// Details open on `d` in instance 0, three runs fit, outbox emptied.
+    fn open_details() -> Model {
+        let mut m = model();
+        m.ui.width = 22 + 6 * 3;
+        m.open_details("d".into());
+        m.outbox.clear();
+        m
+    }
+
+    fn sent(m: &Model) -> Vec<crate::services::instance::Request> {
+        m.outbox
+            .iter()
+            .filter_map(|c| match c {
+                crate::model::WorkerCommand::Send { request, .. } => Some(request.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn details_arrive_with_tasks_in_dependency_order() {
+        let mut m = open_details();
+        send(&mut m, 0, details_body());
+        let d = m.details("d").unwrap();
+        assert_eq!(d.order, ["extract", "load"]);
+        assert!(d.details.is_some() && d.error.is_none());
+        assert_eq!(m.instances[0].banner, None);
+    }
+
+    #[test]
+    fn runs_merge_by_run_id_newest_first() {
+        let mut m = open_details();
+        send(
+            &mut m,
+            0,
+            runs_body(vec![day_run(26, "success"), day_run(27, "running")]),
+        );
+        send(
+            &mut m,
+            0,
+            runs_body(vec![day_run(28, "success"), day_run(27, "failed")]),
+        );
+        let runs = &m.details("d").unwrap().runs;
+        let ids: Vec<_> = runs.iter().map(|r| r.dag_run_id.as_str()).collect();
+        assert_eq!(ids, ["r28", "r27", "r26"]);
+        assert_eq!(runs[1].state, crate::airflow::types::RunState::Failed);
+    }
+
+    #[test]
+    fn runs_arriving_request_task_instances_for_the_visible_runs_only() {
+        let mut m = open_details();
+        let runs = (20..=27).map(|d| day_run(d, "success")).collect();
+        send(&mut m, 0, runs_body(runs));
+        let requests = sent(&m);
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let crate::services::instance::Request::LoadGridTis { dag_id, run_ids } = &requests[0]
+        else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(dag_id, "d");
+        assert_eq!(run_ids, &["r27", "r26", "r25"]);
+    }
+
+    #[test]
+    fn a_new_run_does_not_move_the_cursor_off_its_run() {
+        let mut m = open_details();
+        send(
+            &mut m,
+            0,
+            runs_body((24..=27).map(|d| day_run(d, "success")).collect()),
+        );
+        *m.nav.base_mut() = Screen::DagDetails {
+            dag_id: "d".into(),
+            cursor: GridCursor::Cell { task: 1, run: 2 },
+            scroll: 1,
+        };
+        send(&mut m, 0, runs_body(vec![day_run(28, "success")]));
+        assert_eq!(
+            *m.nav.base(),
+            Screen::DagDetails {
+                dag_id: "d".into(),
+                cursor: GridCursor::Cell { task: 1, run: 3 },
+                scroll: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn following_the_newest_run_stays_on_the_newest() {
+        let mut m = open_details();
+        send(&mut m, 0, runs_body(vec![day_run(26, "success")]));
+        send(&mut m, 0, runs_body(vec![day_run(27, "success")]));
+        assert_eq!(
+            *m.nav.base(),
+            Screen::DagDetails {
+                dag_id: "d".into(),
+                cursor: GridCursor::None,
+                scroll: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn task_instances_replace_per_run() {
+        let mut m = open_details();
+        let ti = |run: &str, task: &str, state: &str| -> crate::airflow::types::TaskInstance {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "dag_run_id": run, "task_id": task, "map_index": -1,
+                "state": state, "try_number": 1,
+            }))
+            .unwrap()
+        };
+        let body = |tis| ResponseBody::GridTis {
+            dag_id: "d".into(),
+            tis,
+        };
+        send(
+            &mut m,
+            0,
+            body(vec![ti("r1", "a", "running"), ti("r2", "a", "success")]),
+        );
+        send(
+            &mut m,
+            0,
+            body(vec![ti("r1", "a", "success"), ti("r1", "b", "failed")]),
+        );
+        let d = m.details("d").unwrap();
+        assert_eq!(d.tis["r1"].len(), 2);
+        assert_eq!(d.tis["r2"].len(), 1);
+        assert_eq!(
+            d.task_tis("r1", "a")[0].state,
+            crate::airflow::types::TiState::Success
+        );
+    }
+
+    #[test]
+    fn a_failed_details_load_is_one_plain_line_and_not_the_banner() {
+        let mut m = open_details();
+        send(
+            &mut m,
+            0,
+            ResponseBody::Error {
+                request: RequestKey::DagDetails("d".into()),
+                error: ClientError::NotFound,
+            },
+        );
+        assert_eq!(
+            m.details("d").unwrap().error.as_deref(),
+            Some("Couldn't load this DAG: Airflow doesn't have that page.")
+        );
+        assert_eq!(m.instances[0].banner, None);
+        send(&mut m, 0, details_body());
+        assert_eq!(m.details("d").unwrap().error, None);
+    }
+
+    #[test]
+    fn failed_run_or_task_instance_loads_use_the_partial_banner() {
+        let mut m = open_details();
+        send(
+            &mut m,
+            0,
+            ResponseBody::Error {
+                request: RequestKey::Runs {
+                    dag_id: "d".into(),
+                    before: None,
+                },
+                error: ClientError::Forbidden,
+            },
+        );
+        assert_eq!(
+            m.instances[0].banner.as_deref(),
+            Some("Some details didn't refresh: Airflow refused access.")
+        );
+    }
+
+    #[test]
+    fn a_dag_list_refresh_reloads_the_open_dag_and_its_runs() {
+        let mut m = open_details();
+        send(&mut m, 0, dag_list(&["d"]));
+        let requests = sent(&m);
+        let ids: Vec<(&str, &str)> = requests
+            .iter()
+            .map(|r| match r {
+                Request::LoadRuns { dag_id, .. } => ("runs", dag_id.as_str()),
+                Request::LoadDagDetails { dag_id } => ("details", dag_id.as_str()),
+                Request::LoadDagWarnings { dag_id } => ("warnings", dag_id.as_str()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        for want in ["runs", "details", "warnings"] {
+            assert!(ids.contains(&(want, "d")), "{requests:?}");
+        }
+        assert_eq!(ids.len(), 3, "{requests:?}");
+        // Not on the details screen: nothing extra
+        m.outbox.clear();
+        m.nav.pop();
+        send(&mut m, 0, dag_list(&["d"]));
+        assert!(sent(&m).is_empty());
+    }
+
+    #[test]
+    fn runs_for_a_dag_the_user_left_do_not_move_the_open_dags_cursor() {
+        let mut m = open_details();
+        send(
+            &mut m,
+            0,
+            runs_body((24..=27).map(|d| day_run(d, "success")).collect()),
+        );
+        let at = Screen::DagDetails {
+            dag_id: "d".into(),
+            cursor: GridCursor::Cell { task: 0, run: 2 },
+            scroll: 1,
+        };
+        *m.nav.base_mut() = at.clone();
+        m.outbox.clear();
+        let other = |id: &str| -> DagRun {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "other", "dag_run_id": id, "run_type": "scheduled",
+                "state": "success", "logical_date": "2026-11-29T06:00:00Z",
+            }))
+            .unwrap()
+        };
+        send(
+            &mut m,
+            0,
+            ResponseBody::Runs {
+                dag_id: "other".into(),
+                runs: vec![other("x1"), other("x2")],
+            },
+        );
+        send(
+            &mut m,
+            0,
+            ResponseBody::GridTis {
+                dag_id: "other".into(),
+                tis: vec![],
+            },
+        );
+        assert_eq!(*m.nav.base(), at);
+        assert!(sent(&m).is_empty());
+    }
+
+    #[test]
+    fn a_refresh_of_another_instance_does_not_reload_the_open_details() {
+        let mut m = open_details();
+        send(&mut m, 1, dag_list(&["d"]));
+        assert!(sent(&m).is_empty());
     }
 }

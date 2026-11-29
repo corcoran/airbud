@@ -349,6 +349,30 @@ impl AirflowClient for V1Client {
             .await
     }
 
+    async fn ti_dependencies(&self, key: &TiKey) -> Result<Vec<(String, String)>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Dep {
+            name: String,
+            #[serde(default)]
+            reason: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Deps {
+            #[serde(default)]
+            dependencies: Vec<Dep>,
+        }
+        let mut path = ti_path(key);
+        if let Some(i) = key.map_index {
+            path = format!("{path}/{i}");
+        }
+        let deps: Deps = self.get(&format!("{path}/dependencies"), &[]).await?;
+        Ok(deps
+            .dependencies
+            .into_iter()
+            .map(|d| (d.name, d.reason))
+            .collect())
+    }
+
     async fn task_log(
         &self,
         key: &TiKey,
@@ -372,7 +396,7 @@ impl AirflowClient for V1Client {
             .query(&q)
             .header("Accept", "text/plain");
         let body = self.send(req).await?;
-        String::from_utf8(body).map_err(|e| ClientError::Decode(e.to_string()))
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
     async fn xcom_entries(&self, key: &TiKey) -> Result<Vec<XComEntry>, ClientError> {
@@ -470,6 +494,30 @@ mod tests {
             task_id: "load_rows".into(),
             map_index,
         }
+    }
+
+    #[tokio::test]
+    async fn dependencies_use_the_task_instance_path() {
+        let server = MockServer::start().await;
+        let base = "/api/v1/dags/reports_ingest/dagRuns/scheduled__2026-11-28T06%3A00%3A00%2B00%3A00/taskInstances/load_rows";
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/dependencies")))
+            .respond_with(json_body(
+                r#"{"dependencies":[{"name":"Trigger Rule","reason":"Task's trigger rule 'all_success' requires all upstream tasks to have succeeded"}]}"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/3/dependencies")))
+            .respond_with(json_body(r#"{"dependencies":[]}"#))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        let deps = c.ti_dependencies(&key(None)).await.unwrap();
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps[0].0, "Trigger Rule");
+        assert!(deps[0].1.contains("all_success"));
+        assert!(c.ti_dependencies(&key(Some(3))).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -581,6 +629,17 @@ mod tests {
                 .ends_with("/taskInstances/load_rows/logs/2")
         );
         assert_eq!(reqs[0].method.as_str(), "GET");
+    }
+
+    #[tokio::test]
+    async fn task_log_text_decodes_invalid_utf8_lossily() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ok \xff\xfe done".to_vec()))
+            .mount(&server)
+            .await;
+        let text = client(&server).task_log_text(&key(None), 1).await.unwrap();
+        assert_eq!(text, "ok \u{fffd}\u{fffd} done");
     }
 
     #[tokio::test]
@@ -835,6 +894,7 @@ mod tests {
         let _ = c.task_instance(&k).await;
         let _ = c.list_mapped(&k).await;
         let _ = c.task_tries(&k).await;
+        let _ = c.ti_dependencies(&k).await;
         let _ = c.task_log(&k, 1, None).await;
         let _ = c.xcom_entries(&k).await;
         let _ = c.xcom_value(&k, "return_value").await;
@@ -847,7 +907,7 @@ mod tests {
         let _ = c.connection("x").await;
 
         let reqs = server.received_requests().await.unwrap();
-        assert_eq!(reqs.len(), 21);
+        assert_eq!(reqs.len(), 22);
         let mut posts = 0;
         for r in &reqs {
             match r.method.as_str() {

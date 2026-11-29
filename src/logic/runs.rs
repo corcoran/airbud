@@ -13,9 +13,25 @@ pub fn merge_recent(recent: &mut HashMap<String, Vec<DagRun>>, incoming: Vec<Dag
         }
     }
     for runs in recent.values_mut() {
-        runs.sort_by_key(|r| std::cmp::Reverse((r.logical_date, r.start_date)));
+        sort_newest_first(runs);
         runs.truncate(keep);
     }
+}
+
+/// Adds `incoming` to one DAG's runs, replacing a run with the same
+/// `dag_run_id`, and leaves them newest first. Nothing is dropped.
+pub fn merge_runs(runs: &mut Vec<DagRun>, incoming: Vec<DagRun>) {
+    for run in incoming {
+        match runs.iter_mut().find(|r| r.dag_run_id == run.dag_run_id) {
+            Some(existing) => *existing = run,
+            None => runs.push(run),
+        }
+    }
+    sort_newest_first(runs);
+}
+
+fn sort_newest_first(runs: &mut [DagRun]) {
+    runs.sort_by_key(|r| std::cmp::Reverse((r.logical_date, r.start_date)));
 }
 
 #[cfg(test)]

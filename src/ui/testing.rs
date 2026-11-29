@@ -18,3 +18,70 @@ pub fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) 
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// A task instance of run `r1` of DAG `d`.
+#[cfg(test)]
+pub fn ti(task: &str, map_index: i64, state: &str) -> crate::airflow::types::TaskInstance {
+    serde_json::from_value(serde_json::json!({
+        "dag_id": "d", "dag_run_id": "r1", "task_id": task, "map_index": map_index,
+        "state": state, "try_number": 1,
+    }))
+    .unwrap()
+}
+
+/// DAG `d` on the details screen with tasks `plain` (failed) and `fan` (mapped,
+/// three instances), one failed run `r1`, and an empty outbox.
+#[cfg(test)]
+pub fn details_model() -> crate::model::Model {
+    use crate::config::Config;
+    use crate::handlers::responses::apply;
+    use crate::model::Model;
+    use crate::services::instance::{Response, ResponseBody};
+
+    let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+    let config = Config::from_yaml(yaml, &|_| None).unwrap();
+    let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+    m.now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 28, 9, 10, 0).unwrap();
+    m.instances[0].last_refreshed = Some(m.now);
+    m.open_details("d".into());
+    let task = |id: &str, down: &[&str], mapped: bool| {
+        serde_json::from_value(serde_json::json!({
+            "task_id": id, "downstream_task_ids": down, "is_mapped": mapped,
+            "operator_name": "PythonOperator", "trigger_rule": "all_success",
+        }))
+        .unwrap()
+    };
+    let mut feed = |body| apply(&mut m, Response { instance: 0, body });
+    feed(ResponseBody::DagDetails {
+        details: Box::new(
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+                "timezone": "UTC", "timetable_description": "At 06:00",
+            }))
+            .unwrap(),
+        ),
+        tasks: vec![task("plain", &["fan"], false), task("fan", &[], true)],
+    });
+    feed(ResponseBody::Runs {
+        dag_id: "d".into(),
+        runs: vec![
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "dag_run_id": "r1", "run_type": "scheduled",
+                "state": "failed", "logical_date": "2026-11-27T06:00:00Z",
+                "start_date": "2026-11-27T06:00:00Z", "end_date": "2026-11-27T06:12:00Z",
+            }))
+            .unwrap(),
+        ],
+    });
+    feed(ResponseBody::GridTis {
+        dag_id: "d".into(),
+        tis: vec![
+            ti("plain", -1, "failed"),
+            ti("fan", 0, "success"),
+            ti("fan", 1, "failed"),
+            ti("fan", 2, "success"),
+        ],
+    });
+    m.outbox.clear();
+    m
+}

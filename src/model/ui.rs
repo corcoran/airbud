@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,22 @@ pub enum Dialog {
     },
 }
 
+/// A full-screen view over the details page, closed with Esc. What it shows
+/// follows the selected task instance, which cannot change while it is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    /// The instances of a mapped task. Enter picks `selected`.
+    Mapped { selected: usize },
+    /// The rendered template fields of the task instance.
+    Rendered { selected: usize },
+    /// The XCom keys of the task instance. Enter loads the value of `selected`.
+    Xcom { selected: usize },
+    /// One XCom value.
+    XcomValue { key: String },
+    /// The DAG's event log.
+    Events,
+}
+
 /// Something a handler asks the main loop to do with the terminal
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalRequest {
@@ -72,6 +89,8 @@ pub enum TerminalRequest {
     RunInTerminal { program: String, args: Vec<String> },
     /// Start a program without waiting for it or giving it the terminal
     OpenInBackground { program: String, args: Vec<String> },
+    /// Delete a temporary file once the requests before it have run
+    RemoveFile(std::path::PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +107,22 @@ pub struct UiState {
     pub banner_focus: bool,
     /// First list line on screen. Drawing keeps the cursor inside the window.
     pub list_offset: Cell<usize>,
+    /// Terminal width in columns. The main loop sets it; the details grid
+    /// needs it to know how many runs to ask for.
+    pub width: u16,
+    pub overlay: Option<Overlay>,
+    /// Scroll of the open overlay. Drawing clamps it to the content and writes it back.
+    pub overlay_scroll: Cell<usize>,
+    /// Scroll of the details panel, clamped the same way.
+    pub panel_scroll: Cell<usize>,
+    /// The mapped instance picked from the list, for the selected mapped cell.
+    pub mapped_pick: Option<i64>,
+    /// The try the panel shows. `None` is the newest.
+    pub try_pick: Option<u32>,
+    /// `[` (-1) or `]` (1) pressed before the tries arrived. The arrival applies it.
+    pub pending_try: Option<i32>,
+    /// Secret values the user chose to see, as `kind/key`. Cleared when the overlay closes.
+    pub revealed: HashSet<String>,
 }
 
 impl UiState {
@@ -101,7 +136,30 @@ impl UiState {
             selected_dag: None,
             banner_focus: false,
             list_offset: Cell::new(0),
+            width: 120,
+            overlay: None,
+            overlay_scroll: Cell::new(0),
+            panel_scroll: Cell::new(0),
+            mapped_pick: None,
+            try_pick: None,
+            pending_try: None,
+            revealed: HashSet::new(),
         }
+    }
+
+    /// Forgets what belonged to the previous grid selection.
+    pub fn reset_panel(&mut self) {
+        self.panel_scroll.set(0);
+        self.mapped_pick = None;
+        self.try_pick = None;
+        self.pending_try = None;
+        self.close_overlay();
+    }
+
+    pub fn close_overlay(&mut self) {
+        self.overlay = None;
+        self.overlay_scroll.set(0);
+        self.revealed.clear();
     }
 }
 

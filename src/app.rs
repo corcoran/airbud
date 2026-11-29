@@ -21,7 +21,7 @@ use crate::handlers::{
     cache::save,
     keyboard::{KeyOutcome, handle_key},
     responses::apply,
-    terminal::{handle_run_result, handle_spawn_error},
+    terminal::{copy_with_command, handle_run_result, handle_spawn_error},
 };
 use crate::logic;
 use crate::logic::tags::LocalTags;
@@ -39,6 +39,7 @@ pub fn run(
     tags_path: PathBuf,
 ) -> Result<()> {
     let mut model = Model::from_config(&config, system_tz());
+    model.cache_dir = cache_dir.clone();
     model.ui.vim_mode |= vim;
     crate::handlers::tags::apply_loaded(&mut model, tags_path, local_tags);
     let cache = crate::handlers::cache::open_and_load(&mut model, &cache_dir);
@@ -51,6 +52,7 @@ pub fn run(
     dispatch(&mut model, &workers);
 
     install_panic_hook();
+    guard_signals();
     let mut terminal = match enter_terminal() {
         Ok(terminal) => terminal,
         Err(err) => {
@@ -69,6 +71,24 @@ pub fn run(
     restore_terminal();
     runtime.shutdown_background();
     result
+}
+
+/// Keeps Ctrl-C and Ctrl-\ from killing us while a program owns the terminal. Raw mode
+/// is off then, so the terminal sends those signals to the whole foreground group.
+/// The handlers do nothing. They are not `SIG_IGN` on purpose: an ignored signal stays
+/// ignored in programs we start, a caught one goes back to the default there.
+fn guard_signals() {
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT] {
+        // SAFETY: the handler is empty, so it is async-signal-safe.
+        if let Err(err) = unsafe { signal_hook::low_level::register(signal, || {}) } {
+            debug_log(&format!("could not guard signal {signal}: {err}"));
+        }
+    }
+}
+
+/// Runs a program with the terminal and waits for it.
+fn run_child(program: &str, args: &[String]) -> io::Result<std::process::ExitStatus> {
+    Command::new(program).args(args).status()
 }
 
 /// One slot per instance. An instance whose client can't be built has no
@@ -193,6 +213,10 @@ where
     loop {
         run_terminal_requests(terminal, model)?;
         model.now = chrono::Utc::now();
+        model.tick();
+        if let Ok(size) = terminal.size() {
+            model.ui.width = size.width;
+        }
         while let Ok(response) = responses.try_recv() {
             let index = response.instance;
             let fills_cache = matches!(
@@ -240,11 +264,19 @@ where
 {
     for request in std::mem::take(&mut model.ui.terminal_requests) {
         match request {
-            TerminalRequest::Copy(text) => {
-                let backend = terminal.backend_mut();
-                backend.write_all(logic::clipboard::osc52_sequence(&text).as_bytes())?;
-                Write::flush(backend)?;
-            }
+            TerminalRequest::Copy(text) => match model.clipboard_command.clone() {
+                Some(command) => {
+                    if let Err(err) = copy_with_command(&command, &text) {
+                        let program = command.split_whitespace().next().unwrap_or("the command");
+                        handle_spawn_error(model, program, &err);
+                    }
+                }
+                None => {
+                    let backend = terminal.backend_mut();
+                    backend.write_all(logic::clipboard::osc52_sequence(&text).as_bytes())?;
+                    Write::flush(backend)?;
+                }
+            },
             TerminalRequest::RunInTerminal { program, args } => {
                 disable_raw_mode()?;
                 execute!(
@@ -252,13 +284,25 @@ where
                     LeaveAlternateScreen,
                     crossterm::cursor::Show
                 )?;
-                let result = Command::new(&program).args(&args).status();
+                let result = run_child(&program, &args);
                 // Restored whatever the program did, including failing to start
                 execute!(terminal.backend_mut(), EnterAlternateScreen)?;
                 enable_raw_mode()?;
-                terminal.clear()?;
+                // `Terminal::clear` asks the terminal where the cursor is and fails when
+                // nothing answers. Swapping twice empties both buffers, so the next frame
+                // draws everything.
+                terminal
+                    .backend_mut()
+                    .clear_region(ratatui::backend::ClearType::All)?;
+                terminal.swap_buffers();
+                terminal.swap_buffers();
                 debug_log(&format!("RunInTerminal: {program} {args:?} -> {result:?}"));
                 handle_run_result(model, &program, result);
+            }
+            TerminalRequest::RemoveFile(path) => {
+                if let Err(err) = std::fs::remove_file(&path) {
+                    debug_log(&format!("could not remove {}: {err}", path.display()));
+                }
             }
             TerminalRequest::OpenInBackground { program, args } => {
                 let result = Command::new(&program)
@@ -274,4 +318,33 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn sigint_while_a_child_runs_does_not_kill_us_or_the_child_default() {
+        guard_signals();
+        let raiser = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
+        });
+        let status = run_child("sleep", &["0.4".to_string()]).unwrap();
+        raiser.join().unwrap();
+        assert!(status.success(), "{status:?}");
+    }
+
+    #[test]
+    fn the_child_keeps_the_default_sigint_action() {
+        guard_signals();
+        let status = run_child(
+            "sh",
+            &["-c".to_string(), "kill -INT $$; sleep 1".to_string()],
+        )
+        .unwrap();
+        assert_eq!(status.signal(), Some(signal_hook::consts::SIGINT));
+    }
 }

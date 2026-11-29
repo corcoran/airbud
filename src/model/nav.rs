@@ -1,7 +1,52 @@
+use crate::airflow::client::TiKey;
+
+/// What the details grid has selected. Run numbers count from the newest run (0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GridCursor {
+    /// Nothing: the details panel shows the DAG.
+    #[default]
+    None,
+    /// A column of the run row.
+    Run(usize),
+    /// A task instance cell. `task` counts down the task order from 0.
+    Cell { task: usize, run: usize },
+}
+
+impl GridCursor {
+    pub fn run(self) -> Option<usize> {
+        match self {
+            GridCursor::None => None,
+            GridCursor::Run(run) | GridCursor::Cell { run, .. } => Some(run),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    DagList { selected: usize, hide_paused: bool },
-    DagDetails { dag_id: String },
+    DagList {
+        selected: usize,
+        hide_paused: bool,
+    },
+    DagDetails {
+        dag_id: String,
+        cursor: GridCursor,
+        /// Newest-first index of the first run on screen. Counts back from the right edge.
+        scroll: usize,
+    },
+    /// The log of one try of a task instance. The log itself is `Model::log`.
+    TaskLog {
+        key: TiKey,
+        try_number: u32,
+    },
+    /// The deployed source of a DAG file and the local modules it imports.
+    /// The text itself is `Model::code`.
+    Code {
+        dag_id: String,
+        /// First source line on screen, counting from 0.
+        scroll: usize,
+        selected_import: Option<usize>,
+        focus_imports: bool,
+    },
     Help,
 }
 
@@ -61,6 +106,14 @@ impl Nav {
             }) => (selected, hide_paused),
             _ => unreachable!("the root screen is the DAG list"),
         }
+    }
+
+    pub fn base_mut(&mut self) -> &mut Screen {
+        self.stack
+            .iter_mut()
+            .rev()
+            .find(|s| **s != Screen::Help)
+            .expect("the stack always holds the root screen")
     }
 
     pub fn current(&self) -> &Screen {

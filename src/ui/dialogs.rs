@@ -173,6 +173,15 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
         ),
         ("#", "list every tag"),
         ("T", "edit this DAG's local tags"),
+        (
+            "R X E [ ]",
+            "on a DAG: templates, XCom, events, tries (PgUp/PgDn scroll)",
+        ),
+        (
+            if model.ui.vim_mode { "L log" } else { "l log" },
+            "on a task: open its log (e error, f follow, o pager)",
+        ),
+        ("c", "on a DAG: its deployed source and local imports"),
         ("i", "next instance (Alt-1 to Alt-9 jump)"),
         ("r", "check the selected instance again"),
         ("S", "show or hide the startup check"),
@@ -196,7 +205,6 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
             lines.push(Line::styled(format!("    {warning}"), theme::WARNING));
         }
     }
-    lines.push(Line::default());
     lines.push(Line::styled("Press Esc to close.", theme::DIM));
 
     let width = 68.min(area.width);

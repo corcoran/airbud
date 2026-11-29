@@ -1,6 +1,6 @@
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
-use crate::model::{Dialog, Model, Screen};
+use crate::model::{Dialog, Model, Overlay, Screen};
 use crate::ui::{startup, theme};
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
@@ -9,7 +9,16 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     } else {
         "↑↓ move"
     };
-    let text = if let Some(dialog) = &model.ui.dialog {
+    let text = if let Some(overlay) = &model.ui.overlay {
+        match overlay {
+            Overlay::Mapped { .. } => "⏎ pick  ↑↓ move  PgUp/PgDn page  Esc close",
+            Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close",
+            Overlay::Xcom { .. } => "⏎ show value  ↑↓ move  Esc close",
+            Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back",
+            Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close",
+        }
+        .to_string()
+    } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
             Dialog::Text { .. } => "Esc close  ↑↓ scroll",
             Dialog::TagList { .. } => "⏎ filter  ↑↓ move  Esc close",
@@ -21,7 +30,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         format!("{moves}  i next instance  r recheck  S startup  z time zone  ? help  q quit")
     } else {
         match model.nav.base() {
-            Screen::DagDetails { .. } => "Esc back  i instance  z time zone  ? help".to_string(),
+            Screen::DagDetails { .. } => details_legend(model.ui.vim_mode, area.width),
+            Screen::TaskLog { .. } => log_legend(area.width),
+            Screen::Code { .. } => code_legend(area.width),
             _ if model.ui.banner_focus => {
                 format!("⏎ show error  {moves}  i instance  z time zone  ? help  q quit")
             }
@@ -42,11 +53,96 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     f.render_widget(Paragraph::new(Line::styled(text, theme::DIM)), area);
 }
 
+/// The log keys, cut down step by step to fit `width`.
+fn log_legend(width: u16) -> String {
+    let options = [
+        "e error  n/N next/prev  [ ] tries  f follow  ⏎ open file  c copy  o pager  Esc back",
+        "e error  n/N next/prev  [ ] tries  f follow  ⏎ open  c copy  o pager  Esc back",
+        "e n/N errors  [ ] tries  f follow  ⏎ open  c o  Esc back",
+        "e n/N  [ ]  f  ⏎  c o  Esc back",
+    ];
+    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
+    (*options.iter().find(fits).unwrap_or(&options[3])).to_string()
+}
+
+/// The code keys, cut down step by step to fit `width`.
+fn code_legend(width: u16) -> String {
+    let options = [
+        "↑↓ scroll  Tab imports  o open local  ⏎ open import  Esc back",
+        "↑↓ scroll  Tab imports  o open  ⏎ open import  Esc back",
+        "↑↓  Tab  o  ⏎  Esc back",
+    ];
+    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
+    (*options.iter().find(fits).unwrap_or(&options[2])).to_string()
+}
+
+/// The details keys, cut down step by step to fit `width`.
+fn details_legend(vim: bool, width: u16) -> String {
+    let log = if vim { "L" } else { "l" };
+    let (runs, tasks) = if vim {
+        ("↔/hl run", "↑↓/jk task")
+    } else {
+        ("↔ run", "↑↓ task")
+    };
+    let options = [
+        format!(
+            "{runs}  {tasks}  ⏎ open  R templates  X xcom  E events  {log} log  c code  [ ] tries  Esc back  ? help"
+        ),
+        format!(
+            "{runs}  {tasks}  ⏎ open  R X E views  {log} log  c code  [ ] tries  Esc back  ? help"
+        ),
+        format!("↔ ↑↓ ⏎  R X E {log} c  [ ]  Esc back  ? help"),
+    ];
+    let fits = |s: &&String| s.chars().count() <= usize::from(width);
+    options.iter().find(fits).unwrap_or(&options[2]).clone()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
     use crate::model::Model;
     use crate::ui::testing::render_to_string;
+
+    #[test]
+    fn the_details_legend_lists_the_view_keys_and_shrinks_to_fit() {
+        let full = super::details_legend(false, 120);
+        assert_eq!(
+            full,
+            "↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  Esc back  ? help"
+        );
+        assert!(super::details_legend(true, 120).contains("L log"));
+        for width in [70, 40, 20] {
+            let text = super::details_legend(false, width);
+            assert!(
+                text.contains("Esc back") && text.contains("? help"),
+                "{text}"
+            );
+        }
+        assert!(super::details_legend(false, 70).chars().count() <= 70);
+        assert!(super::details_legend(true, 120).starts_with("↔/hl run  ↑↓/jk task"));
+    }
+
+    #[test]
+    fn the_code_legend_lists_its_keys() {
+        assert_eq!(
+            super::code_legend(120),
+            "↑↓ scroll  Tab imports  o open local  ⏎ open import  Esc back"
+        );
+        assert!(super::code_legend(30).contains("Esc back"));
+    }
+
+    #[test]
+    fn the_log_legend_lists_its_keys_and_shrinks_to_fit() {
+        assert_eq!(
+            super::log_legend(120),
+            "e error  n/N next/prev  [ ] tries  f follow  ⏎ open file  c copy  o pager  Esc back"
+        );
+        for width in [70, 50, 30] {
+            let text = super::log_legend(width);
+            assert!(text.contains("Esc back"), "{text}");
+            assert!(text.chars().count() <= width.into() || width < 32, "{text}");
+        }
+    }
 
     #[test]
     fn a_narrow_legend_keeps_the_tag_keys_help_and_quit() {

@@ -157,17 +157,6 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     f.render_widget(Paragraph::new(shown), list);
 }
 
-pub fn render_details(f: &mut Frame, area: Rect, model: &Model, dag_id: &str) {
-    let instance = model.selected_instance().map_or("", |i| i.name.as_str());
-    f.render_widget(
-        Paragraph::new(Line::styled(
-            format!(" {instance} ▸ {dag_id}"),
-            theme::HEADER,
-        )),
-        area,
-    );
-}
-
 /// `tags  0 all  1 label count …`. Numbers `1`-`9` are the keys that pick a tag.
 /// The row ends in `…` where it ran out of room.
 fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
@@ -753,17 +742,6 @@ mod tests {
         assert!(out.contains("Import error: broken_dag.py"), "{out}");
         assert!(out.contains("import nope"), "{out}");
         assert!(out.contains("Esc closes"), "{out}");
-    }
-
-    #[test]
-    fn details_screen_draws_only_its_header() {
-        let mut m = loaded();
-        m.nav.push(Screen::DagDetails {
-            dag_id: "daily_raw_ingestion".into(),
-        });
-        let out = draw(&m, 80, 10);
-        assert_eq!(out.lines().nth(1).unwrap(), " demo ▸ daily_raw_ingestion");
-        assert!(!out.contains("failing now"), "{out}");
     }
 
     #[test]

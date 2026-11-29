@@ -1,0 +1,183 @@
+#![cfg(feature = "e2e")]
+//! Needs the demo Airflow: run `demo/up.sh` first.
+
+use std::path::Path;
+use std::time::Duration;
+
+use airflow_tui::dev::pty::Tui;
+
+const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const WAIT: Duration = Duration::from_secs(30);
+
+#[test]
+#[ignore]
+fn e_jumps_to_error_and_enter_opens_editor() {
+    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-log-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let args_file = dir.join("args.txt");
+    let editor = dir.join("editor.sh");
+    std::fs::write(
+        &editor,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            args_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let editor_path = editor.to_string_lossy().into_owned();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        140,
+        40,
+        &[
+            ("AIRFLOW_TUI_DEMO_PASSWORD", "admin"),
+            ("VISUAL", &editor_path),
+            ("EDITOR", &editor_path),
+        ],
+    )
+    .unwrap();
+
+    // The list shows "everything else" alone until the runs arrive and reorder it
+    tui.wait_for("failing now", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert_eq!(
+        tui.inverse_at("reports_ingest"),
+        Some(true),
+        "{}",
+        tui.screen()
+    );
+    tui.send("Enter").unwrap();
+    tui.wait_for("demo ▸ reports_ingest", Duration::from_secs(5))
+        .unwrap();
+    tui.wait_for("load_rows", WAIT).unwrap();
+    let on_failed = (0..100).any(|_| {
+        let screen = tui.screen();
+        let ok = screen
+            .lines()
+            .find(|l| l.trim_start().starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end().ends_with('✗'));
+        if !ok {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        ok
+    });
+    assert!(on_failed, "{}", tui.screen());
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+
+    tui.send("l").unwrap();
+    tui.wait_for("▸ try 1", WAIT).unwrap();
+    tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
+    assert!(!tui.screen().contains("ValueError"), "{}", tui.screen());
+
+    tui.send("e").unwrap();
+    tui.wait_for("ValueError", WAIT).unwrap();
+    assert!(
+        tui.screen().contains("Task failed with exception"),
+        "{}",
+        tui.screen()
+    );
+
+    // ERROR line, Traceback, then the ValueError line; the db_helpers.py frame is two lines above it
+    tui.send("n n Up Up").unwrap();
+    tui.wait_for("line 2, in insert_rows", WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    let args = (0..100)
+        .find_map(|_| match std::fs::read_to_string(&args_file) {
+            Ok(text) if !text.is_empty() => Some(text),
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("the editor did not run. Screen:\n{}", tui.screen()));
+    let lines: Vec<&str> = args.lines().collect();
+    assert_eq!(lines[0], "+2", "{args}");
+    assert!(lines[1].ends_with("demo/dags/lib/db_helpers.py"), "{args}");
+    tui.wait_for("▸ try 1", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore]
+fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
+    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-pager-{}", std::process::id()));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        140,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin"), ("PAGER", "less -R")],
+    )
+    .unwrap();
+
+    tui.wait_for("failing now", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("demo ▸ reports_ingest", Duration::from_secs(5))
+        .unwrap();
+    let on_failed = (0..100).any(|_| {
+        let ok = tui
+            .screen()
+            .lines()
+            .find(|l| l.trim_start().starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end().ends_with('✗'));
+        if !ok {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        ok
+    });
+    assert!(on_failed, "{}", tui.screen());
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("l").unwrap();
+    tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
+
+    let temp_files = || {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("log-"))
+            .count()
+    };
+    tui.send("o").unwrap();
+    tui.wait_gone("e error", WAIT).unwrap();
+    assert_eq!(temp_files(), 1, "the pager reads a temp file");
+
+    tui.send("C-c").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !tui.screen().contains("e error"),
+        "less should still be showing:\n{}",
+        tui.screen()
+    );
+    tui.send("q").unwrap();
+    tui.wait_for("e error", WAIT).unwrap();
+    assert_eq!(temp_files(), 0);
+
+    // Still alive and responding
+    tui.send("Esc").unwrap();
+    tui.wait_for("demo ▸ reports_ingest", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

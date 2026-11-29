@@ -40,6 +40,22 @@ pub fn partial_banner(error: &ClientError, target: &Target) -> String {
     format!("Some details didn't refresh: {}.", short_phrase(error))
 }
 
+/// One line for a DAG whose details could not be loaded.
+pub fn details_banner(error: &ClientError, target: &Target) -> String {
+    if let ClientError::Login(_) = error {
+        return login_message(error, target);
+    }
+    format!("Couldn't load this DAG: {}.", short_phrase(error))
+}
+
+/// One line for a panel or overlay load that failed. `what` names it, like `the task instance`.
+pub fn panel_banner(what: &str, error: &ClientError, target: &Target) -> String {
+    if let ClientError::Login(_) = error {
+        return login_message(error, target);
+    }
+    format!("Couldn't load {what}: {}.", short_phrase(error))
+}
+
 fn login_message(error: &ClientError, target: &Target) -> String {
     let ClientError::Login(e) = error else {
         unreachable!("only called for login errors")
@@ -80,6 +96,23 @@ mod tests {
 
     fn at() -> Option<DateTime<Utc>> {
         Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap())
+    }
+
+    #[test]
+    fn panel_banner_names_what_failed() {
+        assert_eq!(
+            panel_banner("the XCom keys", &ClientError::Forbidden, &T),
+            "Couldn't load the XCom keys: Airflow refused access."
+        );
+    }
+
+    #[test]
+    fn a_details_failure_is_one_fixed_sentence_without_server_text() {
+        let text = details_banner(&ClientError::Network("secret detail".into()), &T);
+        assert!(text.starts_with("Couldn't load this DAG: "), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        let login = details_banner(&ClientError::Login(LoginError::CredentialsExpired), &T);
+        assert!(login.starts_with("AWS credentials expired"), "{login}");
     }
 
     #[test]

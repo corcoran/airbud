@@ -30,6 +30,7 @@ struct State {
     task_instance: Canned<TaskInstance>,
     list_mapped: Canned<Vec<TaskInstance>>,
     task_tries: Canned<Vec<TaskInstance>>,
+    ti_dependencies: Canned<Vec<(String, String)>>,
     task_log: Canned<LogChunk>,
     task_log_text: Canned<String>,
     xcom_entries: Canned<Vec<XComEntry>>,
@@ -74,6 +75,7 @@ setters! {
     set_task_instance => task_instance: TaskInstance,
     set_list_mapped => list_mapped: Vec<TaskInstance>,
     set_task_tries => task_tries: Vec<TaskInstance>,
+    set_ti_dependencies => ti_dependencies: Vec<(String, String)>,
     set_task_log => task_log: LogChunk,
     set_task_log_text => task_log_text: String,
     set_xcom_entries => xcom_entries: Vec<XComEntry>,
@@ -198,20 +200,18 @@ impl AirflowClient for FakeClient {
     ) -> Result<Page<DagRun>, ClientError> {
         self.delayed().await;
         let over = self.state.lock().unwrap().runs_for_dag.get(dag_id).cloned();
+        let mut call = format!(
+            "list_dag_runs dag_id={dag_id} limit={} offset={}",
+            query.limit, query.offset
+        );
+        if let Some(lte) = query.execution_date_lte {
+            call.push_str(&format!(" execution_date_lte={}", lte.to_rfc3339()));
+        }
         if let Some(r) = over {
-            self.state.lock().unwrap().calls.push(format!(
-                "list_dag_runs dag_id={dag_id} limit={} offset={}",
-                query.limit, query.offset
-            ));
+            self.state.lock().unwrap().calls.push(call);
             return r;
         }
-        self.record(
-            format!(
-                "list_dag_runs dag_id={dag_id} limit={} offset={}",
-                query.limit, query.offset
-            ),
-            |s| &s.list_dag_runs,
-        )
+        self.record(call, |s| &s.list_dag_runs)
     }
 
     async fn list_dag_runs_batch(&self, query: &BatchRunQuery) -> Result<Vec<DagRun>, ClientError> {
@@ -252,6 +252,12 @@ impl AirflowClient for FakeClient {
 
     async fn task_tries(&self, key: &TiKey) -> Result<Vec<TaskInstance>, ClientError> {
         self.record(format!("task_tries {}", key_str(key)), |s| &s.task_tries)
+    }
+
+    async fn ti_dependencies(&self, key: &TiKey) -> Result<Vec<(String, String)>, ClientError> {
+        self.record(format!("ti_dependencies {}", key_str(key)), |s| {
+            &s.ti_dependencies
+        })
     }
 
     async fn task_log(
