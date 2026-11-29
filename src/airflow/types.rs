@@ -10,6 +10,11 @@ pub struct Page<T> {
     pub total_entries: u64,
 }
 
+/// A missing or null flag reads as false, so one odd DAG can't fail the whole list.
+fn null_is_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Tag {
     pub name: String,
@@ -71,6 +76,7 @@ impl Serialize for ScheduleInterval {
 pub struct Dag {
     pub dag_id: String,
     pub dag_display_name: Option<String>,
+    #[serde(default, deserialize_with = "null_is_false")]
     pub is_paused: bool,
     pub is_active: Option<bool>,
     pub description: Option<String>,
@@ -522,6 +528,23 @@ mod tests {
         assert_eq!(ti.rendered_map_index, None);
         assert_eq!(ti.executor, None);
         assert_eq!(ti.state, TiState::Running);
+    }
+
+    #[test]
+    fn a_missing_or_null_is_paused_reads_as_not_paused() {
+        let base = r#""dag_id":"d","fileloc":"/d.py","file_token":"t""#;
+        for json in [
+            format!("{{{base}}}"),
+            format!(r#"{{{base},"is_paused":null}}"#),
+        ] {
+            let dag: Dag = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{json}: {e}"));
+            assert!(!dag.is_paused);
+        }
+        let list: Vec<Dag> = serde_json::from_str(&format!(
+            r#"[{{{base},"is_paused":null}},{{{base},"is_paused":true}}]"#
+        ))
+        .unwrap();
+        assert!(list[1].is_paused);
     }
 
     #[test]

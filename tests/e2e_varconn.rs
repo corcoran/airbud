@@ -50,6 +50,10 @@ fn demo_api_key_is_hidden_until_r() {
     assert!(row.contains("*** hidden"), "{screen}");
     assert!(!screen.contains("demo-not-a-real-key"), "{screen}");
     assert!(screen.contains("#data-alerts"), "{screen}");
+    assert!(
+        screen.contains("Values come in plain text. Anything in a secrets backend"),
+        "{screen}"
+    );
     select(&mut tui, "demo_api_key");
     tui.send("r").unwrap();
     tui.wait_for("demo-not-a-real-key", Duration::from_secs(5))

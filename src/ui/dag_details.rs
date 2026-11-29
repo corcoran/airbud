@@ -1,4 +1,3 @@
-use chrono::Utc;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -13,6 +12,7 @@ use crate::logic::grid::{
     BAR_ROWS, COL_WIDTH, cell, duration_bars, label_width, run_duration, visible_run_count,
     window_start,
 };
+use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
 use crate::ui::{details_panel, theme};
@@ -132,6 +132,14 @@ fn header(model: &Model, dag_id: &str, dag: Option<&Dag>, width: usize) -> Line<
                 Style::new(),
             ));
         }
+    }
+    // Last, so a narrow header loses the tags first
+    let tags = model.tag_index().tags_for(dag_id);
+    if !tags.is_empty() {
+        parts.push(Span::styled(
+            format!("   tags {}", tags.join(" ")),
+            theme::DIM,
+        ));
     }
     fit(parts, width)
 }
@@ -372,10 +380,6 @@ impl Grid<'_> {
     }
 }
 
-fn run_time(run: &DagRun) -> Option<chrono::DateTime<Utc>> {
-    run.logical_date.or(run.start_date)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,10 +387,10 @@ mod tests {
     use crate::handlers::responses::apply;
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Utc};
 
     fn model() -> Model {
-        let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let yaml = "hide_tags_matching: '^DEMO-\\d+$'\ninstances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
         m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
@@ -421,6 +425,13 @@ mod tests {
     /// Ten runs from 11-19 to 11-28; the last fails in `load_rows`.
     fn reports_ingest() -> Model {
         let mut m = model();
+        m.instances[0].dags = vec![
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "reports_ingest", "is_paused": false, "fileloc": "/r.py",
+                "file_token": "t", "tags": [{"name": "reports"}, {"name": "DEMO-101"}],
+            }))
+            .unwrap(),
+        ];
         m.open_details("reports_ingest".into());
         feed(
             &mut m,
@@ -516,8 +527,28 @@ mod tests {
         let line = out.lines().nth(1).unwrap();
         assert_eq!(
             line,
-            " demo ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng"
+            " demo ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports"
         );
+    }
+
+    #[test]
+    fn a_dag_without_tags_shows_no_tags_in_the_header() {
+        let mut m = reports_ingest();
+        m.instances[0].dags[0].tags.clear();
+        let out = draw(&m, 120, 30);
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.ends_with("owner data-eng"), "{line}");
+    }
+
+    #[test]
+    fn the_tags_are_cut_first_in_a_narrow_header() {
+        let out = draw(&reports_ingest(), 80, 30);
+        let line = out.lines().nth(1).unwrap();
+        assert!(
+            line.contains("owner data-eng") && !line.contains("tags"),
+            "{line}"
+        );
+        assert!(line.ends_with('…'), "{line}");
     }
 
     #[test]
@@ -640,6 +671,26 @@ mod tests {
         let out = draw(&m, 40, 24);
         assert!(out.contains("11-19") && out.contains("11-21"), "{out}");
         assert!(!out.contains("11-28") && !out.contains('✗'), "{out}");
+    }
+
+    #[test]
+    fn a_scheduled_run_is_labelled_with_its_scheduled_time_not_its_logical_date() {
+        let mut m = reports_ingest();
+        let state = m.instances[0].details.get_mut("reports_ingest").unwrap();
+        for run in &mut state.runs {
+            let start = run.logical_date.unwrap();
+            run.data_interval_end = Some(start);
+            run.logical_date = Some(start - chrono::Duration::days(1));
+        }
+        let out = draw(&m, 120, 30);
+        let (_, newest) = find(&out, "11-28");
+        let run_row = out.lines().find(|l| l.starts_with(" run")).unwrap();
+        assert_eq!(
+            newest,
+            run_row.chars().position(|c| c == '✗').unwrap(),
+            "{out}"
+        );
+        assert!(!out.contains("11-18"), "{out}");
     }
 
     #[test]

@@ -19,8 +19,12 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.kind != KeyEventKind::Press {
         return KeyOutcome::Continue;
     }
-    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return KeyOutcome::Quit;
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(_)) {
+        return if key.code == KeyCode::Char('c') {
+            KeyOutcome::Quit
+        } else {
+            KeyOutcome::Continue
+        };
     }
     if model.ui.overlay.is_some() {
         details::overlay_key(model, key.code);
@@ -53,27 +57,13 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         web::open(model);
         return KeyOutcome::Continue;
     }
-    if matches!(model.nav.base(), Screen::TaskLog { .. }) && log::key(model, key.code) {
+    // The startup panel covers the screen, so its keys are the panel's
+    let covered = model.shows_startup();
+    if !covered && screen_key(model, key.code) {
         return KeyOutcome::Continue;
     }
-    if matches!(model.nav.base(), Screen::Code { .. }) && code::key(model, key.code) {
-        return KeyOutcome::Continue;
-    }
-    if matches!(model.nav.base(), Screen::Today { .. }) && today::key(model, key.code) {
-        return KeyOutcome::Continue;
-    }
-    if matches!(model.nav.base(), Screen::Week { .. }) && week::key(model, key.code) {
-        return KeyOutcome::Continue;
-    }
-    if matches!(
-        model.nav.base(),
-        Screen::Variables { .. } | Screen::Connections { .. }
-    ) && varconn::key(model, key.code)
-    {
-        return KeyOutcome::Continue;
-    }
-    let list_active = !model.shows_startup() && matches!(model.nav.base(), Screen::DagList { .. });
-    let in_details = matches!(model.nav.base(), Screen::DagDetails { .. });
+    let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
+    let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
     let vim = model.ui.vim_mode;
     let previous = model.selected.saturating_sub(1);
     let next = (model.selected + 1).min(count.saturating_sub(1));
@@ -135,6 +125,18 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         _ => {}
     }
     KeyOutcome::Continue
+}
+
+/// A key for the screen's own handler. False when it belongs to the rest of the app.
+fn screen_key(model: &mut Model, code: KeyCode) -> bool {
+    match model.nav.base() {
+        Screen::TaskLog { .. } => log::key(model, code),
+        Screen::Code { .. } => code::key(model, code),
+        Screen::Today { .. } => today::key(model, code),
+        Screen::Week { .. } => week::key(model, code),
+        Screen::Variables { .. } | Screen::Connections { .. } => varconn::key(model, code),
+        _ => false,
+    }
 }
 
 const PAGE: isize = 10;
@@ -702,12 +704,133 @@ mod tests {
     }
 
     #[test]
+    fn letter_keys_held_with_control_do_nothing() {
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let mut m = model_in("UTC", Tz::Europe__Berlin);
+        handle_key(&mut m, ctrl('z'));
+        assert_eq!(m.tz, Tz::UTC);
+        handle_key(&mut m, ctrl('r'));
+        assert!(matches!(m.instances[0].status, InstanceStatus::NotChecked));
+        assert_eq!(handle_key(&mut m, ctrl('q')), KeyOutcome::Continue);
+        assert!(m.outbox.is_empty() && m.ui.toasts.is_empty());
+
+        let mut m = crate::ui::testing::details_model();
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Cell { task: 0, run: 0 };
+        }
+        handle_key(&mut m, ctrl('l'));
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
+        press(&mut m, KeyCode::Char('l'));
+        assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
+
+        let mut m = loaded(false);
+        let shift = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
+        handle_key(&mut m, shift);
+        assert_eq!(cursor(&m), (3, Some("p".to_string())), "Shift still works");
+    }
+
+    #[test]
     fn key_releases_are_ignored() {
         let mut m = model(false);
         let mut event = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE);
         event.kind = KeyEventKind::Release;
         handle_key(&mut m, event);
         assert_eq!(m.selected, 0);
+    }
+
+    fn log_screen() -> Screen {
+        Screen::TaskLog {
+            key: crate::airflow::client::TiKey {
+                dag_id: "a1".into(),
+                run_id: "r".into(),
+                task_id: "t".into(),
+                map_index: None,
+            },
+            try_number: 1,
+        }
+    }
+
+    fn code_screen() -> Screen {
+        Screen::Code {
+            dag_id: "a1".into(),
+            scroll: 0,
+            selected_import: None,
+            focus_imports: false,
+        }
+    }
+
+    #[test]
+    fn global_keys_work_on_the_log_and_code_screens() {
+        for screen in [log_screen(), code_screen()] {
+            let mut m = loaded(false);
+            m.nav.push(screen.clone());
+            press(&mut m, KeyCode::Char('z'));
+            let toast = m.ui.toasts.last().map(|t| t.message.as_str());
+            assert_eq!(toast, Some("Showing local time."), "z on {screen:?}");
+            press(&mut m, KeyCode::Char('r'));
+            assert!(
+                matches!(m.instances[0].status, InstanceStatus::Checking(_)),
+                "r on {screen:?}"
+            );
+            press(&mut m, KeyCode::Char('i'));
+            assert_eq!(m.selected, 1, "i on {screen:?}");
+            handle_key(&mut m, KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT));
+            assert_eq!(m.selected, 2, "Alt-3 on {screen:?}");
+            press(&mut m, KeyCode::Char('S'));
+            assert!(m.ui.startup_forced, "S on {screen:?}");
+        }
+    }
+
+    #[test]
+    fn z_and_capital_s_work_on_variables_and_connections() {
+        for screen in [
+            Screen::Variables { selected: 0 },
+            Screen::Connections { selected: 0 },
+        ] {
+            let mut m = loaded(false);
+            m.nav.push(screen.clone());
+            press(&mut m, KeyCode::Char('z'));
+            let toast = m.ui.toasts.last().map(|t| t.message.as_str());
+            assert_eq!(toast, Some("Showing local time."), "z on {screen:?}");
+            press(&mut m, KeyCode::Char('S'));
+            assert!(m.ui.startup_forced, "S on {screen:?}");
+        }
+    }
+
+    #[test]
+    fn keys_on_the_startup_panel_act_on_the_panel_not_the_screen_under_it() {
+        let mut m = loaded(false);
+        m.nav.push(log_screen());
+        m.ui.startup_forced = true;
+        press(&mut m, KeyCode::Esc);
+        assert!(!m.ui.startup_forced);
+        assert_eq!(*m.nav.current(), log_screen(), "Esc closed only the panel");
+
+        let mut m = loaded(false);
+        m.nav.push(Screen::Variables { selected: 0 });
+        m.ui.startup_forced = true;
+        press(&mut m, KeyCode::Char('r'));
+        assert!(matches!(m.instances[0].status, InstanceStatus::Checking(_)));
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.selected, 1, "Down moves between instances");
+    }
+
+    #[test]
+    fn q_on_the_startup_panel_quits_even_over_the_details() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Enter);
+        m.ui.startup_forced = true;
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Quit);
+    }
+
+    #[test]
+    fn s_opens_the_schedule_only_from_the_list_and_the_details() {
+        for screen in [log_screen(), code_screen()] {
+            let mut m = loaded(false);
+            m.nav.push(screen.clone());
+            press(&mut m, KeyCode::Char('s'));
+            assert_eq!(*m.nav.current(), screen);
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ airflow-tui   dev   staging  production                                         
                 │1-9, 0      filter to the Nth tag in the tag row, or clear it     │
                 │#           list every tag                                        │
                 │T           edit this DAG's local tags                            │
-                │R X E [ ]   on a DAG: templates, XCom, events, tries (PgUp/PgDn sc│
+                │R X E [ ]   on a DAG: templates, XCom, events, tries              │
                 │l log       on a task: open its log (e error, f follow, o pager)  │
                 │c v         DAG: c source. List: c connections, v variables       │
                 │s           schedule: every DAG on one time axis                  │

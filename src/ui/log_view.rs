@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use crate::logic::format::short_duration;
+use crate::logic::runs::run_time;
 use crate::logic::traceback::HEADER_LINES;
 use crate::model::log::writes_log;
 use crate::model::{LogState, Model, Screen, TiId};
@@ -89,7 +90,7 @@ fn header(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -
     let state = model.details(&key.dag_id);
     let run = state
         .and_then(|d| d.runs.iter().find(|r| r.dag_run_id == key.run_id))
-        .and_then(|r| r.logical_date)
+        .and_then(run_time)
         .map_or_else(
             || key.run_id.clone(),
             |at| {
@@ -264,6 +265,16 @@ mod tests {
         assert!(out.contains("failed"), "{out}");
         assert!(out.contains("line 1 of 9"), "{out}");
         assert!(out.contains("Set source.dags"), "{out}");
+    }
+
+    #[test]
+    fn the_title_names_the_run_by_its_scheduled_time() {
+        let mut m = opened(TRACE);
+        let state = m.instances[0].details.get_mut("d").unwrap();
+        state.runs[0].logical_date = Some("2026-11-26T06:00:00Z".parse().unwrap());
+        state.runs[0].data_interval_end = Some("2026-11-27T06:00:00Z".parse().unwrap());
+        let out = draw(&m, 100, 14);
+        assert!(out.contains("demo ▸ d ▸ 11-27 06:00 ▸ plain"), "{out}");
     }
 
     #[test]

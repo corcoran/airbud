@@ -1,10 +1,10 @@
 ---
 source: src/ui/dag_details.rs
-assertion_line: 510
+assertion_line: 521
 expression: "draw(&reports_ingest(), 120, 30)"
 ---
 airflow-tui   demo                                                                                  UTC · updated 0s ago
- demo ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng
+ demo ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                       11-19 11-20 11-21 11-22 11-23 11-24 11-25 11-26 11-27 11-28
        duration 41m ┤                                           ██
@@ -18,7 +18,7 @@ airflow-tui   demo                                                              
  fan_out              ■     ■     ■     ■     ■     ■     ■     ■     ■     1✗/12
  load_rows            ■     ■     ■     ■     ■     ■     ■     ■     ■     ✗
 ─ DAG reports_ingest ────────────────────────────────────────────────────────────────────────────────  PgUp/PgDn scroll
- Total runs                      10
+ Runs shown                      10
  Runs by state                   9 success, 1 failed
  First run started               2026-11-19 06:00:00
  Last run started                2026-11-28 06:00:00
@@ -32,4 +32,4 @@ airflow-tui   demo                                                              
  Is paused                       no
  Is active                       —
  Next run                        —
-↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  Esc back  ? help
+↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help

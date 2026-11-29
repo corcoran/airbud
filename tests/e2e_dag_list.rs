@@ -85,6 +85,25 @@ fn demo_lists_failing_first() {
 
 #[test]
 #[ignore]
+fn the_footers_name_the_schedule_and_the_web_ui() {
+    for cols in [80, 120] {
+        let mut tui = spawn(&format!("footer-{cols}"), cols, 24);
+        tui.wait_for("failing now", WAIT).unwrap();
+        let footer = tui.screen().lines().last().unwrap().to_string();
+        for key in ["s schedule", "W web UI", "? help", "q quit"] {
+            assert!(footer.contains(key), "{cols}: {footer}");
+        }
+        tui.send("Enter").unwrap();
+        tui.wait_for("Esc back", Duration::from_secs(5)).unwrap();
+        let footer = tui.screen().lines().last().unwrap().to_string();
+        for key in ["s schedule", "W web UI"] {
+            assert!(footer.contains(key), "{cols}: {footer}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
 fn enter_opens_details() {
     let mut tui = spawn("details", 120, 40);
     tui.wait_for("failing now", WAIT).unwrap();

@@ -26,7 +26,7 @@ mod tests {
 
     #[test]
     fn hides_sensitive_keys() {
-        assert!(should_hide("SOLCAST_API_KEY"));
+        assert!(should_hide("SENSORS_API_KEY"));
         assert!(should_hide("db_password"));
         assert!(should_hide("Authorization"));
         assert!(should_hide("  Private_Key "));

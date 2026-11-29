@@ -5,15 +5,19 @@
 //! - A request whose `RequestKey` is already queued or running is dropped.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
 //!   a permit, including the per-DAG run calls inside one refresh.
-//! - A failed `Check` pauses the timer until a later `Check` succeeds; a
-//!   successful one starts a refresh at once.
+//! - The worker starts paused. A successful `Check` unpauses it and starts a
+//!   refresh at once; a failed one pauses it again.
 //! - A timer sends `RefreshDagList` every `refresh` while active, every 60 s
-//!   while inactive. The timer starts at spawn; it does not refresh at once.
-//! - A DAG id not seen by an earlier refresh gets the last 10 runs (one call
-//!   per DAG, one combined `RecentRuns`). Known DAGs get two batches: runs
-//!   that ended since the last refresh (minus a 60 s overlap) and runs that
-//!   are queued or running. A DAG counts as seen after one attempt, even a
-//!   failed one, so a failing call is not repeated on every tick.
+//!   while inactive. While paused it sends `Check` every 60 s instead. The
+//!   timer starts over whenever the worker is paused, unpaused, made active
+//!   or made inactive. It does not fire at spawn.
+//! - A DAG id whose history no refresh has fetched yet gets the last 10 runs
+//!   (one call per DAG, one combined `RecentRuns`). Known DAGs get two
+//!   batches: runs that ended since the last refresh (minus a 60 s overlap)
+//!   and runs that are queued or running. A DAG whose history call failed
+//!   stays unknown and is asked again at most once a minute, and at most 10
+//!   such DAGs are asked again per refresh, so a failing call can't flood
+//!   Airflow.
 //! - Partial failures send their data first, then an `Error` keyed by the
 //!   step: `ImportErrors` (the `DagList` carries an empty list), `DagRuns`
 //!   (some per-DAG or batch calls failed) or `Failures24h`. Only a failed DAG
@@ -39,7 +43,6 @@
 //!   is freed, so the app may re-send the request at once.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,6 +66,8 @@ pub const MAX_IN_FLIGHT: usize = 4;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
 const EVENT_LOG_LIMIT: u32 = 100;
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(60);
+const HISTORY_RETRY_AFTER: chrono::Duration = chrono::Duration::seconds(60);
+const HISTORY_RETRIES_PER_REFRESH: usize = 10;
 
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -421,6 +426,7 @@ pub fn spawn_with_clock(
 ) -> WorkerHandle {
     let (tx, rx) = mpsc::unbounded_channel();
     let (active_tx, active_rx) = watch::channel(false);
+    let (paused, paused_rx) = watch::channel(true);
     let ctx = Arc::new(Ctx {
         index,
         cfg,
@@ -429,10 +435,10 @@ pub fn spawn_with_clock(
         permits: Semaphore::new(MAX_IN_FLIGHT),
         now,
         refresh: Mutex::new(RefreshState::default()),
-        paused: AtomicBool::new(false),
+        paused,
         requeue: tx.downgrade(),
     });
-    tokio::spawn(run(ctx, rx, active_rx, refresh));
+    tokio::spawn(run(ctx, rx, active_rx, paused_rx, refresh));
     WorkerHandle {
         tx,
         active: active_tx,
@@ -447,21 +453,21 @@ struct Ctx {
     permits: Semaphore,
     now: Clock,
     refresh: Mutex<RefreshState>,
-    /// True after a failed `Check` until a later one succeeds. The timer sends
-    /// no refresh while it is set.
-    paused: AtomicBool,
+    /// True until a `Check` succeeds, and again after one fails. The timer
+    /// sends `Check` instead of a refresh while it is set.
+    paused: watch::Sender<bool>,
     /// Lets a successful check start the first refresh. Weak so the worker
     /// still stops when the handle is dropped.
     requeue: mpsc::WeakUnboundedSender<Request>,
 }
 
-/// Set after one attempt at the run fetch, whether or not it succeeded, so a
-/// failing call is not repeated for every DAG on every tick.
 #[derive(Default)]
 struct RefreshState {
     /// DAG ids whose history was fetched. Ids not in here get the per-DAG
     /// fetch; the rest are refreshed in batches.
     known: HashSet<String>,
+    /// DAG ids whose history fetch failed, with when they may be asked again.
+    retry_at: HashMap<String, DateTime<Utc>>,
     /// Start of the last refresh whose incremental window was fetched.
     last_refresh: Option<DateTime<Utc>>,
 }
@@ -502,8 +508,12 @@ impl Drop for Done {
     }
 }
 
-fn period(active: bool, refresh: Duration) -> Duration {
-    if active { refresh } else { INACTIVE_REFRESH }
+fn period(active: bool, paused: bool, refresh: Duration) -> Duration {
+    if active && !paused {
+        refresh
+    } else {
+        INACTIVE_REFRESH
+    }
 }
 
 fn ticker(period: Duration) -> tokio::time::Interval {
@@ -516,11 +526,15 @@ async fn run(
     ctx: Arc<Ctx>,
     mut rx: mpsc::UnboundedReceiver<Request>,
     mut active_rx: watch::Receiver<bool>,
+    mut paused_rx: watch::Receiver<bool>,
     refresh: Duration,
 ) {
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<RequestKey>();
     let mut in_flight: HashSet<RequestKey> = HashSet::new();
-    let mut timer = ticker(period(*active_rx.borrow(), refresh));
+    let timer_for = |active: &watch::Receiver<bool>, paused: &watch::Receiver<bool>| {
+        ticker(period(*active.borrow(), *paused.borrow(), refresh))
+    };
+    let mut timer = timer_for(&active_rx, &paused_rx);
 
     loop {
         // Finished keys are handled first. A task drops its `Done` before it
@@ -540,14 +554,22 @@ async fn run(
                 if changed.is_err() {
                     break;
                 }
-                timer = ticker(period(*active_rx.borrow(), refresh));
+                timer = timer_for(&active_rx, &paused_rx);
+                continue;
+            }
+            changed = paused_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                timer = timer_for(&active_rx, &paused_rx);
                 continue;
             }
             _ = timer.tick() => {
-                if ctx.paused.load(Ordering::Relaxed) {
-                    continue;
+                if *paused_rx.borrow() {
+                    Request::Check
+                } else {
+                    Request::RefreshDagList
                 }
-                Request::RefreshDagList
             }
         };
         let key = request.key();
@@ -888,7 +910,11 @@ async fn check(ctx: &Ctx) -> ResponseBody {
     let report = ctx
         .gated(crate::airflow::check_instance(&ctx.cfg, &*ctx.client))
         .await;
-    ctx.paused.store(!report.ok, Ordering::Relaxed);
+    ctx.paused.send_if_modified(|paused| {
+        let changed = *paused == report.ok;
+        *paused = !report.ok;
+        changed
+    });
     ResponseBody::Checked(report)
 }
 
@@ -926,19 +952,39 @@ async fn refresh_dag_list(ctx: &Arc<Ctx>) -> ResponseBody {
 
     let (known_ids, new_ids, last) = {
         let st = ctx.refresh.lock().unwrap();
-        let (known, new): (Vec<_>, Vec<_>) = all_ids
-            .iter()
-            .cloned()
-            .partition(|id| st.known.contains(id));
+        let mut known = Vec::new();
+        let mut new = Vec::new();
+        let mut retries = Vec::new();
+        for id in &all_ids {
+            if st.known.contains(id) {
+                known.push(id.clone());
+            } else {
+                match st.retry_at.get(id) {
+                    None => new.push(id.clone()),
+                    Some(at) if *at <= started => retries.push((*at, id.clone())),
+                    Some(_) => {}
+                }
+            }
+        }
+        // Longest waiting first, so every failed DAG gets its turn
+        retries.sort_by_key(|(at, _)| *at);
+        new.extend(
+            retries
+                .into_iter()
+                .take(HISTORY_RETRIES_PER_REFRESH)
+                .map(|(_, id)| id),
+        );
         (known, new, st.last_refresh)
     };
 
     let mut runs = Vec::new();
     let mut run_error = None;
     let mut advance = true;
+    let mut fetched = HashSet::new();
     if !new_ids.is_empty() {
-        let (got, err) = first_runs(ctx, &new_ids).await;
+        let (got, answered, err) = first_runs(ctx, &new_ids).await;
         runs.extend(got);
+        fetched = answered;
         run_error = err;
     }
     if let (Some(last), false) = (last, known_ids.is_empty()) {
@@ -952,7 +998,17 @@ async fn refresh_dag_list(ctx: &Arc<Ctx>) -> ResponseBody {
     }
     {
         let mut st = ctx.refresh.lock().unwrap();
-        st.known = all_ids.iter().cloned().collect();
+        let listed: HashSet<&String> = all_ids.iter().collect();
+        st.known.retain(|id| listed.contains(id));
+        st.retry_at.retain(|id, _| listed.contains(id));
+        for id in new_ids {
+            if fetched.contains(&id) {
+                st.retry_at.remove(&id);
+                st.known.insert(id);
+            } else {
+                st.retry_at.insert(id, started + HISTORY_RETRY_AFTER);
+            }
+        }
         if advance {
             st.last_refresh = Some(started);
         }
@@ -980,8 +1036,12 @@ async fn refresh_dag_list(ctx: &Arc<Ctx>) -> ResponseBody {
     }
 }
 
-/// Returns the runs of every DAG that answered and the first error, if any.
-async fn first_runs(ctx: &Arc<Ctx>, dag_ids: &[String]) -> (Vec<DagRun>, Option<ClientError>) {
+/// Returns the runs of every DAG that answered, the ids of those DAGs and the
+/// first error, if any.
+async fn first_runs(
+    ctx: &Arc<Ctx>,
+    dag_ids: &[String],
+) -> (Vec<DagRun>, HashSet<String>, Option<ClientError>) {
     let mut set = tokio::task::JoinSet::new();
     for id in dag_ids {
         let ctx = ctx.clone();
@@ -992,15 +1052,20 @@ async fn first_runs(ctx: &Arc<Ctx>, dag_ids: &[String]) -> (Vec<DagRun>, Option<
                 order_by: Some("-execution_date".into()),
                 ..Default::default()
             };
-            ctx.gated(ctx.client.list_dag_runs(&id, &q)).await
+            let page = ctx.gated(ctx.client.list_dag_runs(&id, &q)).await;
+            (id, page)
         });
     }
     let mut all = Vec::new();
+    let mut answered = HashSet::new();
     let mut error = None;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok(page)) => all.extend(page.items),
-            Ok(Err(e)) => {
+            Ok((id, Ok(page))) => {
+                all.extend(page.items);
+                answered.insert(id);
+            }
+            Ok((_, Err(e))) => {
                 error.get_or_insert(e);
             }
             Err(e) => {
@@ -1008,7 +1073,7 @@ async fn first_runs(ctx: &Arc<Ctx>, dag_ids: &[String]) -> (Vec<DagRun>, Option<
             }
         }
     }
-    (all, error)
+    (all, answered, error)
 }
 
 async fn incremental_runs(
@@ -1653,11 +1718,40 @@ mod tests {
         assert_eq!(count(&f.calls(), "list_dag_runs dag_id="), 12);
     }
 
+    /// A check that succeeds, and the refresh it starts.
+    async fn check_ok(
+        f: &FakeClient,
+        h: &WorkerHandle,
+        rx: &mut mpsc::UnboundedReceiver<Response>,
+    ) {
+        healthy(f);
+        h.send(Request::Check);
+        let r = rx.recv().await.unwrap();
+        assert!(
+            matches!(r.body, ResponseBody::Checked(ref c) if c.ok),
+            "{r:?}"
+        );
+        until_refresh_done(rx).await;
+    }
+
+    /// The next response, or a panic when none comes within an hour of tokio time.
+    async fn next(rx: &mut mpsc::UnboundedReceiver<Response>) -> Response {
+        tokio::time::timeout(Duration::from_secs(3600), rx.recv())
+            .await
+            .expect("no response within an hour")
+            .expect("worker stopped")
+    }
+
+    fn is_check(r: &Response, ok: bool) -> bool {
+        matches!(&r.body, ResponseBody::Checked(c) if c.ok == ok)
+    }
+
     #[tokio::test(start_paused = true)]
     async fn inactive_worker_refreshes_every_60s() {
         let f = fake(1);
         let (h, mut rx) = start(&f, Duration::from_secs(15));
         h.set_active(false);
+        check_ok(&f, &h, &mut rx).await;
         let t0 = Instant::now();
         until_refresh_done(&mut rx).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(60));
@@ -1670,11 +1764,26 @@ mod tests {
         let f = fake(1);
         let (h, mut rx) = start(&f, Duration::from_secs(15));
         h.set_active(true);
+        check_ok(&f, &h, &mut rx).await;
         let t0 = Instant::now();
         until_refresh_done(&mut rx).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(15));
         until_refresh_done(&mut rx).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_timer_sends_no_refresh_before_the_first_check_succeeds() {
+        let f = fake(1);
+        let (h, mut rx) = start(&f, Duration::from_secs(15));
+        h.set_active(true);
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(count(&f.calls(), "list_dags"), 0);
+        assert!(rx.try_recv().is_err());
+        check_ok(&f, &h, &mut rx).await;
+        let t0 = Instant::now();
+        until_refresh_done(&mut rx).await;
+        assert_eq!(t0.elapsed(), Duration::from_secs(15));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1725,38 +1834,53 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn failed_check_pauses_the_timer_until_a_check_succeeds() {
+    async fn a_failed_check_checks_again_every_60s_and_refreshes_once_one_succeeds() {
         let f = fake(2);
         f.set_health(Err(ClientError::Network("down".into())));
         let (h, mut rx) = start(&f, Duration::from_secs(15));
+        h.set_active(true);
         h.send(Request::Check);
-        let r = rx.recv().await.unwrap();
-        assert!(matches!(r.body, ResponseBody::Checked(ref c) if !c.ok));
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(count(&f.calls(), "list_dags"), 0);
-        assert!(rx.try_recv().is_err(), "no refresh while paused");
+        assert!(is_check(&next(&mut rx).await, false));
+        let t0 = Instant::now();
+        assert!(is_check(&next(&mut rx).await, false));
+        assert_eq!(t0.elapsed(), Duration::from_secs(60));
+        assert!(is_check(&next(&mut rx).await, false));
+        assert_eq!(t0.elapsed(), Duration::from_secs(120));
+        assert_eq!(count(&f.calls(), "health"), 3);
+        assert_eq!(
+            count(&f.calls(), "list_dags"),
+            0,
+            "no refresh while it fails"
+        );
 
         healthy(&f);
-        h.send(Request::Check);
-        let r = rx.recv().await.unwrap();
-        assert!(matches!(r.body, ResponseBody::Checked(ref c) if c.ok));
+        assert!(is_check(&next(&mut rx).await, true));
+        assert_eq!(t0.elapsed(), Duration::from_secs(180));
         let out = until_refresh_done(&mut rx).await;
         assert!(matches!(out[0], ResponseBody::DagList { .. }), "{out:?}");
+        let t1 = Instant::now();
+        until_refresh_done(&mut rx).await;
+        assert_eq!(
+            t1.elapsed(),
+            Duration::from_secs(15),
+            "back on the refresh timer"
+        );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_recheck_pauses_a_running_timer() {
+    async fn a_failed_recheck_stops_the_refreshes_and_checks_again_60s_later() {
         let f = fake(1);
-        healthy(&f);
         let (h, mut rx) = start(&f, Duration::from_secs(15));
-        h.send(Request::Check);
-        rx.recv().await.unwrap();
-        until_refresh_done(&mut rx).await;
+        h.set_active(true);
+        check_ok(&f, &h, &mut rx).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
         f.set_health(Err(ClientError::Network("down".into())));
         h.send(Request::Check);
-        rx.recv().await.unwrap();
+        assert!(is_check(&next(&mut rx).await, false));
         let before = count(&f.calls(), "list_dags");
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        let t0 = Instant::now();
+        assert!(is_check(&next(&mut rx).await, false));
+        assert_eq!(t0.elapsed(), Duration::from_secs(60));
         assert_eq!(count(&f.calls(), "list_dags"), before);
     }
 
@@ -1767,43 +1891,102 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn one_failing_dag_keeps_the_others_and_is_not_retried_as_first() {
-        let f = fake(3);
-        f.set_list_dag_runs_for("d0", Ok(page(vec![run("d0")])));
-        f.set_list_dag_runs_for(
-            "d1",
-            Err(ClientError::Http {
-                status: 500,
-                body: "x".into(),
-            }),
-        );
-        f.set_list_dag_runs_for("d2", Ok(page(vec![run("d2")])));
-        let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        h.send(Request::RefreshDagList);
-        let out = until_refresh_done(&mut rx).await;
-        let runs = out
-            .iter()
+    fn http_500() -> ClientError {
+        ClientError::Http {
+            status: 500,
+            body: "x".into(),
+        }
+    }
+
+    fn recent_runs(out: &[ResponseBody]) -> Vec<String> {
+        out.iter()
             .find_map(|b| match b {
-                ResponseBody::RecentRuns(r) => Some(r.len()),
+                ResponseBody::RecentRuns(r) => Some(r.iter().map(|r| r.dag_id.clone()).collect()),
                 _ => None,
             })
-            .expect("RecentRuns must still be sent");
-        assert_eq!(runs, 2);
-        assert!(out.iter().any(|b| matches!(
-            b,
-            ResponseBody::Error {
-                request: RequestKey::DagRuns,
-                ..
-            }
-        )));
+            .expect("RecentRuns must still be sent")
+    }
+
+    fn runs_error(out: &[ResponseBody]) -> bool {
+        out.iter().any(|b| {
+            matches!(
+                b,
+                ResponseBody::Error {
+                    request: RequestKey::DagRuns,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// The `dag_ids` of the "ended since" batch of the refresh, which has no state filter.
+    fn incremental_ids(queries: &[BatchRunQuery]) -> Vec<String> {
+        queries
+            .iter()
+            .find(|q| q.states.is_empty())
+            .map(|q| q.dag_ids.clone())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_failing_dag_keeps_the_others_and_is_fetched_again_a_minute_later() {
+        let f = fake(3);
+        f.set_list_dag_runs_for("d0", Ok(page(vec![run("d0")])));
+        f.set_list_dag_runs_for("d1", Err(http_500()));
+        f.set_list_dag_runs_for("d2", Ok(page(vec![run("d2")])));
+        let clock = Arc::new(Mutex::new(now()));
+        let (h, mut rx) = start_clock(&f, Duration::from_secs(3600), clock.clone());
+        h.send(Request::RefreshDagList);
+        let out = until_refresh_done(&mut rx).await;
+        assert_eq!(recent_runs(&out), ["d0", "d2"]);
+        assert!(runs_error(&out));
         assert!(matches!(out.last(), Some(ResponseBody::Failures24h(_))));
 
-        let before = f.calls().len();
+        // Too soon to ask again, and the DAG is not in the batches meanwhile
+        *clock.lock().unwrap() = now() + chrono::Duration::seconds(15);
+        let (before, queries) = (f.calls().len(), f.batch_queries().len());
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
+        assert_eq!(count(&f.calls()[before..], "list_dag_runs dag_id="), 0);
+        assert_eq!(incremental_ids(&f.batch_queries()[queries..]), ["d0", "d2"]);
+
+        f.set_list_dag_runs_for("d1", Ok(page(vec![run("d1")])));
+        *clock.lock().unwrap() = now() + chrono::Duration::seconds(60);
+        let before = f.calls().len();
+        h.send(Request::RefreshDagList);
+        let out = until_refresh_done(&mut rx).await;
         let calls = f.calls()[before..].to_vec();
-        assert_eq!(count(&calls, "list_dag_runs dag_id="), 0);
+        assert_eq!(count(&calls, "list_dag_runs dag_id="), 1, "{calls:?}");
+        assert!(calls.contains(&"list_dag_runs dag_id=d1 limit=10 offset=0".to_string()));
+        assert!(recent_runs(&out).contains(&"d1".to_string()));
+        assert!(!runs_error(&out));
+
+        *clock.lock().unwrap() = now() + chrono::Duration::seconds(75);
+        let (before, queries) = (f.calls().len(), f.batch_queries().len());
+        h.send(Request::RefreshDagList);
+        until_refresh_done(&mut rx).await;
+        assert_eq!(count(&f.calls()[before..], "list_dag_runs dag_id="), 0);
+        assert_eq!(
+            incremental_ids(&f.batch_queries()[queries..]),
+            ["d0", "d1", "d2"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_10_failed_dags_are_fetched_again_per_refresh() {
+        let f = fake(25);
+        f.set_list_dag_runs(Err(http_500()));
+        let clock = Arc::new(Mutex::new(now()));
+        let (h, mut rx) = start_clock(&f, Duration::from_secs(3600), clock.clone());
+        let mut per_refresh = Vec::new();
+        for later in [0, 60, 60, 60, 60, 119, 120] {
+            *clock.lock().unwrap() = now() + chrono::Duration::seconds(later);
+            let before = f.calls().len();
+            h.send(Request::RefreshDagList);
+            until_refresh_done(&mut rx).await;
+            per_refresh.push(count(&f.calls()[before..], "list_dag_runs dag_id="));
+        }
+        assert_eq!(per_refresh, [25, 10, 10, 5, 0, 0, 10]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1831,6 +2014,7 @@ mod tests {
         let f = fake(1);
         let (h, mut rx) = start(&f, Duration::from_secs(15));
         h.set_active(true);
+        check_ok(&f, &h, &mut rx).await;
         let t0 = Instant::now();
         let poke = async {
             loop {

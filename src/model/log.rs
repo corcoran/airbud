@@ -164,20 +164,25 @@ impl crate::model::Model {
 }
 
 impl crate::model::Model {
-    /// The tries that have a log: the loaded tries, else everything up to the newest attempt.
+    /// The tries that have a log: the loaded tries and every try up to the
+    /// newest one the task instance has started.
     pub fn log_tries(&self, key: &crate::airflow::client::TiKey) -> Vec<u32> {
         let id = crate::model::TiId::of(key);
         let Some(state) = self.details(&key.dag_id) else {
             return Vec::new();
         };
-        if let Some(tries) = state.tries.get(&id) {
-            let mut numbers: Vec<u32> = tries.iter().map(|t| t.try_number).collect();
-            numbers.sort_unstable();
-            numbers.dedup();
-            return numbers;
-        }
-        let newest = state.known_ti(&id).map_or(1, |t| t.try_number.max(1));
-        (1..=newest).collect()
+        let newest = state.newest_try(&id).unwrap_or(1).max(1);
+        let mut numbers: Vec<u32> = state
+            .tries
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|t| t.try_number)
+            .chain(1..=newest)
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
     }
 
     pub fn log_try_count(&self, key: &crate::airflow::client::TiKey) -> Option<usize> {

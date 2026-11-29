@@ -255,7 +255,7 @@ impl TagIndex {
     }
 }
 
-/// A `tags.yaml` key: a DAG id, or a glob such as `ieso_*`.
+/// A `tags.yaml` key: a DAG id, or a glob such as `isle_*`.
 enum Rule {
     Exact(String),
     Glob(String, glob::Pattern),
@@ -305,15 +305,15 @@ mod tests {
     #[test]
     fn merges_case_insensitively_with_most_common_spelling() {
         let dags = [
-            dag("a", &["IESO"]),
-            dag("b", &["ieso"]),
-            dag("c", &["ieso"]),
-            dag("d", &["ieso"]),
+            dag("a", &["ISLE"]),
+            dag("b", &["isle"]),
+            dag("c", &["isle"]),
+            dag("d", &["isle"]),
         ];
         let idx = index(&dags, &LocalTags::default(), &[], None);
-        assert_eq!(idx.row(&[]), [("ieso".to_string(), 4)]);
-        assert_eq!(idx.tags_for("a"), ["ieso"]);
-        assert!(idx.has("a", "Ieso") && idx.has("a", "IESO"));
+        assert_eq!(idx.row(&[]), [("isle".to_string(), 4)]);
+        assert_eq!(idx.tags_for("a"), ["isle"]);
+        assert!(idx.has("a", "Isle") && idx.has("a", "ISLE"));
     }
 
     #[test]
@@ -328,31 +328,31 @@ mod tests {
 
     #[test]
     fn hides_listed_and_matching_tags() {
-        let dags = [dag("a", &["Production", "ieso", "DENG-12"])];
+        let dags = [dag("a", &["Production", "isle", "DEMO-12"])];
         let idx = index(
             &dags,
             &LocalTags::default(),
             &["production"],
-            Some(r"^DENG-\d+$"),
+            Some(r"^DEMO-\d+$"),
         );
-        assert_eq!(idx.row(&[]), [("ieso".to_string(), 1)]);
-        assert_eq!(idx.tags_for("a"), ["ieso"]);
+        assert_eq!(idx.row(&[]), [("isle".to_string(), 1)]);
+        assert_eq!(idx.tags_for("a"), ["isle"]);
         assert!(!idx.has("a", "production"));
     }
 
     #[test]
     fn glob_local_tags_apply() {
         let local = LocalTags {
-            all: entries(&[("ieso_*", &["ieso"]), ("exact_one", &["mine"])]),
+            all: entries(&[("isle_*", &["isle"]), ("exact_one", &["mine"])]),
             per_instance: Vec::new(),
         };
         let dags = [
-            dag("ieso_load", &[]),
+            dag("isle_load", &[]),
             dag("exact_one", &[]),
             dag("other", &[]),
         ];
         let idx = index(&dags, &local, &[], None);
-        assert_eq!(idx.tags_for("ieso_load"), ["ieso"]);
+        assert_eq!(idx.tags_for("isle_load"), ["isle"]);
         assert_eq!(idx.tags_for("exact_one"), ["mine"]);
         assert!(idx.tags_for("other").is_empty());
     }
@@ -360,11 +360,11 @@ mod tests {
     #[test]
     fn local_and_airflow_tags_merge_without_double_counting() {
         let local = LocalTags {
-            all: entries(&[("a", &["IESO"])]),
+            all: entries(&[("a", &["ISLE"])]),
             per_instance: Vec::new(),
         };
-        let idx = index(&[dag("a", &["ieso"])], &local, &[], None);
-        assert_eq!(idx.row(&[]), [("ieso".to_string(), 1)]);
+        let idx = index(&[dag("a", &["isle"])], &local, &[], None);
+        assert_eq!(idx.row(&[]), [("isle".to_string(), 1)]);
     }
 
     #[test]
@@ -401,17 +401,17 @@ mod tests {
     fn render_then_parse_round_trips() {
         let local = LocalTags {
             all: entries(&[
-                ("daily_ddr_health_digest", &["mine", "two words"]),
-                ("ieso_*", &["ieso"]),
+                ("daily_dwh_health_digest", &["mine", "two words"]),
+                ("isle_*", &["isle"]),
                 ("true", &["yes", "a\"b\\c"]),
             ]),
             per_instance: vec![(
                 "production".into(),
-                entries(&[("ignition_timescaledb_daily_backup", &["backup"])]),
+                entries(&[("internal_timescaledb_daily_backup", &["backup"])]),
             )],
         };
         let text = render_local_tags(&local);
-        assert!(text.contains("\"ieso_*\": [ieso]"), "{text}");
+        assert!(text.contains("\"isle_*\": [isle]"), "{text}");
         let value: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
         assert_eq!(parse_local_tags(&value).unwrap(), local);
     }
@@ -426,10 +426,10 @@ mod tests {
 
     #[test]
     fn parse_reads_the_spec_example_and_empty_files() {
-        let text = "all:\n  \"ieso_*\": [ieso]\n  daily_ddr_health_digest: [mine]\nproduction:\n  backup_dag: [backup]\n";
+        let text = "all:\n  \"isle_*\": [isle]\n  daily_dwh_health_digest: [mine]\nproduction:\n  backup_dag: [backup]\n";
         let value: serde_json::Value = serde_saphyr::from_str(text).unwrap();
         let tags = parse_local_tags(&value).unwrap();
-        assert_eq!(tags.exact("daily_ddr_health_digest"), ["mine"]);
+        assert_eq!(tags.exact("daily_dwh_health_digest"), ["mine"]);
         assert_eq!(tags.per_instance[0].0, "production");
         assert_eq!(
             parse_local_tags(&serde_json::Value::Null).unwrap(),

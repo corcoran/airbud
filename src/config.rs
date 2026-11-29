@@ -326,22 +326,22 @@ mod tests {
 instances:                       # a list, so the order of the instance bar is yours
   - name: production
     kind: mwaa
-    environment: production-electivire-airflow
+    environment: production-example-airflow
     region: us-east-1
     aws_profile: default         # optional; otherwise the standard AWS credential chain
     production: true             # red instance tab; from v2, red dialogs and every change needs `y`
     source:
-      dags: ~/Peak/airflow-electivire/dags   # local folder matching Airflow's dags folder
+      dags: ~/code/airflow-dags/dags   # local folder matching Airflow's dags folder
       # remote_dags: /usr/local/airflow/dags # default for MWAA
       paths:                     # extra prefix mappings, longest match wins (used after v1 for Spark)
-        "s3://example-data-lake/pyspark": ~/Peak/spark-electivire/pyspark
+        "s3://example-data-lake/pyspark": ~/code/spark-jobs/pyspark
 
   - name: staging
     kind: mwaa
-    environment: staging-electivire-airflow
+    environment: staging-example-airflow
     region: us-east-1
     source:
-      dags: ~/Peak/airflow-electivire/dags
+      dags: ~/code/airflow-dags/dags
 
   - name: demo
     kind: airflow                # plain Airflow 2.x with basic auth
@@ -358,7 +358,7 @@ vim_mode: false
 refresh_seconds: 15
 late_after_minutes: 10
 hide_tags: [production, staging]
-hide_tags_matching: '^DENG-\d+$' # hide Jira-id tags from the tag row
+hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
 "#;
 
     const ONE_AIRFLOW: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n";
@@ -386,7 +386,7 @@ hide_tags_matching: '^DENG-\d+$' # hide Jira-id tags from the tag row
         assert_eq!(
             production.kind,
             InstanceKind::Mwaa {
-                environment: "production-electivire-airflow".into(),
+                environment: "production-example-airflow".into(),
                 region: "us-east-1".into(),
                 aws_profile: Some("default".into()),
             }
@@ -406,7 +406,7 @@ hide_tags_matching: '^DENG-\d+$' # hide Jira-id tags from the tag row
         assert_eq!(config.editor.as_deref(), Some("nvim"));
         assert_eq!(config.open_command.as_deref(), Some("open"));
         assert_eq!(config.hide_tags, ["production", "staging"]);
-        assert_eq!(config.hide_tags_matching.as_deref(), Some(r"^DENG-\d+$"));
+        assert_eq!(config.hide_tags_matching.as_deref(), Some(r"^DEMO-\d+$"));
     }
 
     #[test]

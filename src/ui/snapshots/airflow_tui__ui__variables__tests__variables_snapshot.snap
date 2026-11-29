@@ -14,5 +14,5 @@ airflow-tui   production                                                        
 
 
 
-
+ Values come in plain text. Anything in a secrets backend doesn't show up here.
 ⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help

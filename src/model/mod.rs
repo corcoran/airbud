@@ -258,6 +258,23 @@ impl DetailsState {
         true
     }
 
+    /// Lets the tries of a task instance be asked for again once it has
+    /// started a try newer than any loaded one.
+    pub fn forget_outdated_tries(&mut self) {
+        let outdated: Vec<TiId> = self
+            .tries
+            .iter()
+            .filter(|(id, tries)| {
+                let loaded = tries.iter().map(|t| t.try_number).max().unwrap_or(0);
+                self.newest_try(id).is_some_and(|newest| newest > loaded)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in outdated {
+            self.asked.remove(&Ask::Tries(id));
+        }
+    }
+
     pub fn task(&self, task_id: &str) -> Option<&Task> {
         self.tasks.iter().find(|t| t.task_id == task_id)
     }
@@ -280,6 +297,14 @@ impl DetailsState {
             (Some(full), _) => Some(full),
             (None, grid) => grid,
         }
+    }
+
+    /// The highest try number either copy of the task instance has seen.
+    /// Try numbers only grow, so whichever copy is newer has it.
+    pub fn newest_try(&self, id: &TiId) -> Option<u32> {
+        let full = self.ti_full.get(id).map(|t| t.try_number);
+        let grid = self.grid_ti(id).map(|t| t.try_number);
+        full.max(grid)
     }
 
     /// The loaded instance disagrees with the grid, so it is out of date.
@@ -970,6 +995,11 @@ impl InstanceState {
         } else {
             CheckStep::Webserver
         }
+    }
+
+    /// The last check failed, or the data is older than it should be.
+    pub fn has_problem(&self) -> bool {
+        matches!(self.status, InstanceStatus::Failed(_)) || self.stale
     }
 
     /// DAGs whose latest finished run failed or that have an import error.

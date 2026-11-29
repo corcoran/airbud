@@ -383,7 +383,7 @@ mod tests {
     fn row_fields_come_from_the_dag_and_its_runs() {
         let mut d = dag("a", "/a.py");
         d.next_dagrun_create_after = Some("2026-11-29T06:00:00Z".parse().unwrap());
-        d.tags = vec![crate::airflow::types::Tag { name: "ddr".into() }];
+        d.tags = vec![crate::airflow::types::Tag { name: "dwh".into() }];
         d.schedule_interval = Some(crate::airflow::types::ScheduleInterval::Cron(
             "0 6 * * *".into(),
         ));
@@ -394,7 +394,7 @@ mod tests {
         let groups = rows(&[d], &runs, &[], &[], false);
         let row = &groups[0].1[0];
         assert_eq!(row.schedule, "06:00");
-        assert_eq!(row.tags, ["ddr"]);
+        assert_eq!(row.tags, ["dwh"]);
         assert_eq!(row.recent, [RunState::Success, RunState::Failed]);
         assert_eq!(row.next_run, Some("2026-11-29T06:00:00Z".parse().unwrap()));
         let (state, start, secs) = row.last_run.clone().unwrap();

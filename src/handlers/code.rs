@@ -91,7 +91,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         return true;
     }
     match code {
-        KeyCode::Char('?' | 'z') => return false,
+        KeyCode::Char('?' | 'z' | 'i' | 'r' | 'S') => return false,
         KeyCode::Esc | KeyCode::Char('q') => close(model),
         KeyCode::Tab => switch_focus(model),
         KeyCode::Char('o') => open_dag_file(model),

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
+
 use crate::airflow::types::DagRun;
 
 /// Adds `incoming` to each DAG's runs. A run with the same `dag_run_id` is
@@ -28,6 +30,15 @@ pub fn merge_runs(runs: &mut Vec<DagRun>, incoming: Vec<DagRun>) {
         }
     }
     sort_newest_first(runs);
+}
+
+/// When a run is shown as happening: a scheduled run at the end of its data
+/// interval (its scheduled time), any other run at its logical date.
+pub fn run_time(run: &DagRun) -> Option<DateTime<Utc>> {
+    let scheduled = (run.run_type == "scheduled")
+        .then_some(run.data_interval_end)
+        .flatten();
+    scheduled.or(run.logical_date).or(run.start_date)
 }
 
 fn sort_newest_first(runs: &mut [DagRun]) {
@@ -98,5 +109,21 @@ mod tests {
         );
         assert_eq!(ids(&recent, "a"), ["r1"]);
         assert_eq!(ids(&recent, "b"), ["r1"]);
+    }
+
+    #[test]
+    fn a_scheduled_run_is_shown_at_its_interval_end_and_others_at_the_logical_date() {
+        let at = |s: &str| Some(s.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+        let mut r = run("a", "r1", "success", "2026-11-28T05:00:00Z");
+        r.data_interval_end = at("2026-11-28T06:00:00Z");
+        r.start_date = at("2026-11-28T06:00:04Z");
+        assert_eq!(run_time(&r), at("2026-11-28T06:00:00Z"));
+        r.run_type = "manual".into();
+        assert_eq!(run_time(&r), at("2026-11-28T05:00:00Z"));
+        r.run_type = "scheduled".into();
+        r.data_interval_end = None;
+        assert_eq!(run_time(&r), at("2026-11-28T05:00:00Z"));
+        r.logical_date = None;
+        assert_eq!(run_time(&r), at("2026-11-28T06:00:04Z"));
     }
 }

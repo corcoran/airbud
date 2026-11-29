@@ -73,7 +73,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         rows => rows.saturating_sub(1).max(1),
     };
     match code {
-        KeyCode::Char('?' | 'z') => return false,
+        KeyCode::Char('?' | 'z' | 'i' | 'r' | 'S') => return false,
         KeyCode::Esc | KeyCode::Char('q') => close(model),
         KeyCode::Up => move_cursor(model, -1),
         KeyCode::Down => move_cursor(model, 1),
@@ -295,6 +295,11 @@ pub fn apply_text(model: &mut Model, key: &TiKey, try_number: u32, text: &str) {
     model.log.pending = false;
     if model.log.follow && !is_newest(model, key, try_number) {
         model.log.follow = false;
+        if let Some(newest) = model.log_tries(key).last() {
+            model.ui.toasts.push(Toast::info(format!(
+                "Try {newest} started. Press ] to see it."
+            )));
+        }
     }
     let changed = model.log.set_text(text, &|path| path.exists());
     let finished = model.log.ti_state.as_ref().is_none_or(|s| !writes_log(s));
@@ -816,6 +821,80 @@ mod tests {
             Screen::TaskLog { try_number: 3, .. }
         ));
         assert!(toast(&m).contains("later"));
+    }
+
+    fn plain_try(n: u32, state: &str) -> crate::airflow::types::TaskInstance {
+        let mut t = crate::ui::testing::ti("plain", -1, state);
+        t.try_number = n;
+        t
+    }
+
+    fn feed_body(m: &mut Model, body: ResponseBody) {
+        apply(m, Response { instance: 0, body });
+    }
+
+    fn load_tries_sent(m: &Model) -> bool {
+        m.outbox.iter().any(|c| {
+            matches!(
+                c,
+                WorkerCommand::Send {
+                    request: Request::LoadTries(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    #[test]
+    fn a_try_that_starts_while_following_can_be_reached_with_the_bracket() {
+        let mut m = opened("a\n");
+        feed_body(
+            &mut m,
+            ResponseBody::Tries {
+                key: key(),
+                tries: vec![plain_try(1, "running")],
+            },
+        );
+        set_state(&mut m, TiState::Running);
+        ch(&mut m, 'f');
+        assert!(m.log.follow);
+        feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(2, "running"))));
+        feed(&mut m, "a\nb\n");
+        assert!(!m.log.follow, "try 1 has ended");
+        assert_eq!(toast(&m), "Try 2 started. Press ] to see it.");
+        ch(&mut m, ']');
+        assert_eq!(
+            *m.nav.current(),
+            Screen::TaskLog {
+                key: key(),
+                try_number: 2
+            }
+        );
+        let out = crate::ui::testing::render_to_string(120, 20, |f| crate::ui::render(f, &m));
+        assert!(out.contains("▸ try 2 of 2"), "{out}");
+    }
+
+    #[test]
+    fn a_newer_try_lets_the_tries_be_asked_for_again() {
+        let mut m = on_cell();
+        ch(&mut m, 'l');
+        assert!(load_tries_sent(&m));
+        feed_body(
+            &mut m,
+            ResponseBody::Tries {
+                key: key(),
+                tries: vec![plain_try(1, "failed")],
+            },
+        );
+        press(&mut m, KeyCode::Esc);
+        m.outbox.clear();
+        ch(&mut m, 'l');
+        assert!(!load_tries_sent(&m), "the tries are up to date");
+        press(&mut m, KeyCode::Esc);
+        feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(2, "running"))));
+        m.outbox.clear();
+        ch(&mut m, 'l');
+        assert!(load_tries_sent(&m), "try 2 is newer than the loaded tries");
     }
 
     #[test]

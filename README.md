@@ -121,14 +121,14 @@ Press `?` on any screen for the full list. Footers show the keys for the screen 
 | Key | Does |
 |---|---|
 | `i` | Next instance (`Alt-1` to `Alt-9` jump to one) |
-| `r` | Check the selected instance again |
+| `r` | Check the selected instance again (on variables and connections, `r` reveals a value) |
 | `S` | Startup check, instance by instance |
-| `s` | Schedule view |
-| `v` / `c` | Variables / connections (from the DAG list) |
 | `z` | Switch between UTC and local time |
 | `W` | Open this page in the Airflow web UI |
 | `?` | Help |
 | `Esc` or `q` | Back, or quit from the DAG list |
+
+`Alt-1` to `Alt-9` need "Use Option as Meta key" in Terminal.app (Settings, Profiles, Keyboard). `i` works without it.
 
 **DAG list**
 
@@ -136,6 +136,8 @@ Press `?` on any screen for the full list. Footers show the keys for the screen 
 |---|---|
 | `↑` `↓`, `g` `G` | Move, first, last |
 | `Enter` | Open the DAG, or show an import error |
+| `s` | Schedule view |
+| `v` / `c` | Variables / connections |
 | `1`-`9`, `0` | Filter to the Nth tag, or clear |
 | `#` | List every tag |
 | `T` | Edit this DAG's local tags |
@@ -153,6 +155,7 @@ Press `?` on any screen for the full list. Footers show the keys for the screen 
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
 | `PgUp` `PgDn` | Scroll the panel |
+| `s` | Schedule view |
 
 **Task log**
 

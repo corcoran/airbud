@@ -296,7 +296,7 @@ mod tests {
     fn nothing_selected_shows_the_dag() {
         let mut m = details_model();
         let out = draw(&m);
-        for want in ["DAG d", "Total runs", "Max / Mean / Min run duration"] {
+        for want in ["DAG d", "Runs shown", "Max / Mean / Min run duration"] {
             assert!(out.contains(want), "{want}\n{out}");
         }
         for _ in 0..3 {
@@ -516,7 +516,7 @@ mod tests {
             press(&mut m, KeyCode::PageDown);
         }
         let end = draw(&m);
-        assert!(!end.contains("Total runs"), "{end}");
+        assert!(!end.contains("Runs shown"), "{end}");
         assert!(end.contains("DAG docs"), "the last row shows:\n{end}");
         let scrolled = m.ui.panel_scroll.get();
         assert!(scrolled < 30 * 5, "clamped to the content: {scrolled}");

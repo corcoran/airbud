@@ -54,7 +54,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
     ) {
         return false;
     }
-    if matches!(code, KeyCode::Char('?' | 'i')) {
+    if matches!(code, KeyCode::Char('?' | 'i' | 'z' | 'S')) {
         return false;
     }
     let vim = model.ui.vim_mode;

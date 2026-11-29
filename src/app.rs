@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -53,6 +55,7 @@ pub fn run(
 
     install_panic_hook();
     guard_signals();
+    let terminated = watch_sigterm();
     let mut terminal = match enter_terminal() {
         Ok(terminal) => terminal,
         Err(err) => {
@@ -67,6 +70,7 @@ pub fn run(
         &mut responses,
         &workers,
         cache.as_ref(),
+        &terminated,
     );
     restore_terminal();
     runtime.shutdown_background();
@@ -84,6 +88,16 @@ fn guard_signals() {
             debug_log(&format!("could not guard signal {signal}: {err}"));
         }
     }
+}
+
+/// Set when the app gets SIGTERM. The main loop then quits as it does for `q`,
+/// so the terminal is restored and the cache saved.
+fn watch_sigterm() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Err(err) = signal_hook::flag::register(signal_hook::consts::SIGTERM, flag.clone()) {
+        debug_log(&format!("could not watch SIGTERM: {err}"));
+    }
+    flag
 }
 
 /// Runs a program with the terminal and waits for it.
@@ -185,12 +199,15 @@ fn run_loop<B: ratatui::backend::Backend + Write>(
     responses: &mut mpsc::UnboundedReceiver<Response>,
     workers: &[Option<WorkerHandle>],
     cache: Option<&Cache>,
+    terminated: &AtomicBool,
 ) -> Result<()>
 where
     B::Error: Send + Sync + 'static,
 {
     let mut saves = SaveQueue::new();
-    let result = run_loop_inner(terminal, model, responses, workers, cache, &mut saves);
+    let result = run_loop_inner(
+        terminal, model, responses, workers, cache, &mut saves, terminated,
+    );
     if let Some(cache) = cache {
         for index in saves.take_all() {
             save(cache, model, index);
@@ -206,11 +223,15 @@ fn run_loop_inner<B: ratatui::backend::Backend + Write>(
     workers: &[Option<WorkerHandle>],
     cache: Option<&Cache>,
     saves: &mut SaveQueue,
+    terminated: &AtomicBool,
 ) -> Result<()>
 where
     B::Error: Send + Sync + 'static,
 {
     loop {
+        if terminated.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         run_terminal_requests(terminal, model)?;
         model.now = chrono::Utc::now();
         model.tick();

@@ -30,3 +30,38 @@ fn demo_checks_ok() {
     drop(tui);
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+#[test]
+#[ignore]
+fn a_failed_instance_is_marked_in_the_bar() {
+    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("mixed.yaml");
+    std::fs::write(
+        &config,
+        "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRFLOW_TUI_DEMO_PASSWORD\n  - name: staging\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+    )
+    .unwrap();
+    let cache = dir.join("cache");
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--cache-dir",
+            &cache.to_string_lossy(),
+        ],
+        100,
+        24,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    let wait = Duration::from_secs(20);
+    tui.wait_for("failing now", wait).unwrap();
+    tui.wait_for("staging ⚠", wait).unwrap();
+    let bar = tui.screen().lines().next().unwrap().to_string();
+    assert!(bar.contains("demo") && bar.contains("staging ⚠"), "{bar}");
+    assert_eq!(tui.fg_at("⚠"), Some(vt100::Color::Idx(3)));
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}

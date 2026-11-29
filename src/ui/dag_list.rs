@@ -349,7 +349,14 @@ fn row_line<'a>(
                 dim(theme::WARNING),
             ));
         }
-        spans.push(Span::styled(row.tags.join(" "), theme::DIM));
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        let tags = row.tags.join(" ");
+        let room = width.saturating_sub(used);
+        if tags.chars().count() > room {
+            spans.push(Span::styled(fit(&tags, room), theme::DIM));
+        } else {
+            spans.push(Span::styled(tags, theme::DIM));
+        }
     }
     if selected {
         // One reversed bar. Reversing each coloured span would paint a patchwork.
@@ -458,7 +465,7 @@ mod tests {
             dag(
                 "daily_raw_ingestion",
                 "0 6 * * *",
-                &["ddr"],
+                &["dwh"],
                 Some("2026-11-29T06:00:00Z"),
                 false,
             ),
@@ -472,14 +479,14 @@ mod tests {
             dag(
                 "price_data_5_mins",
                 "*/2 * * * *",
-                &["caiso", "pricing"],
+                &["coast", "pricing"],
                 Some("2026-11-28T09:12:00Z"),
                 false,
             ),
             dag(
                 "price_projected",
                 "5 * * * *",
-                &["ieso"],
+                &["isle"],
                 Some("2026-11-28T10:05:00Z"),
                 false,
             ),
@@ -767,7 +774,7 @@ mod tests {
         assert_eq!(row + 1, header, "{out}");
         assert!(lines[row - 1].contains("Import error"), "{out}");
         assert!(
-            lines[row].contains("1 weather 2  2 caiso 1  3 ddr 1  4 geo 1"),
+            lines[row].contains("1 weather 2  2 coast 1  3 dwh 1  4 geo 1"),
             "{}",
             lines[row]
         );
@@ -819,11 +826,27 @@ mod tests {
             .lines()
             .find(|l| l.contains("price_data_5_mins"))
             .unwrap();
-        assert!(line.ends_with("caiso"), "{line}");
+        assert!(line.ends_with("coast"), "{line}");
         let line = out.lines().find(|l| l.contains("never_run")).unwrap();
         assert!(line.ends_with("mine"), "{line}");
         let row = out.lines().find(|l| l.contains("0 all")).unwrap();
         assert!(!row.contains("pricing") && row.contains("mine 1"), "{row}");
+    }
+
+    #[test]
+    fn tags_that_do_not_fit_end_with_an_ellipsis() {
+        let mut m = loaded();
+        let many: Vec<String> = (1..=12).map(|i| format!("team-{i}")).collect();
+        m.tags.local.set_exact("never_run", many);
+        for width in [120, 100] {
+            let out = draw(&m, width, 30);
+            let line = out.lines().find(|l| l.contains("never_run")).unwrap();
+            assert!(line.ends_with('…'), "{line}");
+            assert_eq!(line.chars().count(), usize::from(width), "{line}");
+        }
+        let out = draw(&m, 300, 30);
+        let line = out.lines().find(|l| l.contains("never_run")).unwrap();
+        assert!(line.contains("team-12") && !line.ends_with('…'), "{line}");
     }
 
     #[test]

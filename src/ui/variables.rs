@@ -14,6 +14,10 @@ use crate::logic::varconn::{HIDDEN, NONE, one_line, variable_cell, variable_line
 use crate::model::{Detail, Loaded, Model, Screen};
 use crate::ui::theme;
 
+/// Said under the list: what Airflow's API sends, and what it can't see.
+const LIMITS_NOTE: &str =
+    " Values come in plain text. Anything in a secrets backend doesn't show up here.";
+
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let Screen::Variables { selected } = *model.nav.base() else {
         return;
@@ -40,6 +44,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     };
+    let [body, note] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
+    f.render_widget(Paragraph::new(Line::styled(LIMITS_NOTE, theme::DIM)), note);
     if variables.is_empty() {
         f.render_widget(
             Paragraph::new(Line::styled(" No variables.", theme::DIM)),
@@ -441,5 +447,30 @@ mod tests {
     fn an_empty_list_says_so() {
         let m = model_with(vec![]);
         assert!(draw(&m, 100, 12).contains("No variables."));
+    }
+
+    const NOTE: &str =
+        "Values come in plain text. Anything in a secrets backend doesn't show up here.";
+
+    #[test]
+    fn the_list_states_its_limits_on_one_line() {
+        for m in [sample(), model_with(vec![])] {
+            let out = draw(&m, 80, 14);
+            assert!(out.contains(NOTE), "{out}");
+        }
+    }
+
+    #[test]
+    fn the_last_variable_stays_above_the_note() {
+        let vars = (0..60)
+            .map(|i| variable(&format!("key_{i:02}"), Some("v"), None))
+            .collect();
+        let mut m = model_with(vars);
+        handle_key(&mut m, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let out = draw(&m, 80, 12);
+        let lines: Vec<&str> = out.lines().collect();
+        let last = lines.iter().position(|l| l.contains("key_59")).unwrap();
+        let note = lines.iter().position(|l| l.contains(NOTE)).unwrap();
+        assert!(last < note, "{out}");
     }
 }

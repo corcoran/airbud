@@ -2,6 +2,7 @@ use chrono_tz::Tz;
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
+    style::Modifier,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -36,8 +37,21 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             ));
             continue;
         }
-        left.push(Span::styled(instance.name.clone(), name_style));
         let failing = instance.failing_count();
+        if instance.has_problem() {
+            let dimmed = if instance.production {
+                theme::PRODUCTION.add_modifier(Modifier::DIM)
+            } else {
+                theme::DIM
+            };
+            left.push(Span::styled(instance.name.clone(), dimmed));
+            left.push(Span::styled(" ⚠", theme::WARNING));
+            if failing > 0 {
+                left.push(Span::styled(format!(" ✗{failing}"), theme::DIM));
+            }
+            continue;
+        }
+        left.push(Span::styled(instance.name.clone(), name_style));
         if failing > 0 {
             left.push(Span::styled(format!(" ✗{failing}"), theme::PRODUCTION));
         }
@@ -62,6 +76,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::model::InstanceStatus;
     use crate::ui::testing::{render_to_buffer, render_to_string};
     use chrono::{Duration, TimeZone, Utc};
     use ratatui::style::{Color, Modifier};
@@ -95,6 +110,44 @@ mod tests {
         assert!(out.contains("staging ✗1"), "{out}");
         assert!(!out.contains("demo ✗"), "{out}");
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn a_failed_or_stale_instance_is_marked_and_its_old_count_dimmed() {
+        let mut m = model();
+        failing_dag_on(&mut m, 1, 1);
+        m.instances[1].status = InstanceStatus::Failed("no".into());
+        m.instances[2].stale = true;
+        let out = render_to_string(100, 1, |f| render(f, f.area(), &m));
+        assert!(out.contains("staging ⚠ ✗1  demo ⚠"), "{out}");
+        let buffer = render_to_buffer(100, 1, |f| render(f, f.area(), &m));
+        let row: String = (0..100).map(|x| buffer[(x, 0)].symbol()).collect();
+        let at = |needle: &str| row[..row.find(needle).unwrap()].chars().count() as u16;
+        assert_eq!(buffer[(at("staging"), 0)].fg, Color::DarkGray);
+        assert_eq!(buffer[(at("✗1"), 0)].fg, Color::DarkGray);
+        assert_eq!(buffer[(at("⚠"), 0)].fg, Color::Yellow);
+    }
+
+    #[test]
+    fn a_failed_production_instance_stays_red_but_dim() {
+        let mut m = model();
+        m.selected = 1;
+        m.instances[0].status = InstanceStatus::Failed("no".into());
+        let out = render_to_string(100, 1, |f| render(f, f.area(), &m));
+        assert!(out.contains("production ⚠"), "{out}");
+        let buffer = render_to_buffer(100, 1, |f| render(f, f.area(), &m));
+        let x = out.find("production").unwrap() as u16;
+        assert_eq!(buffer[(x, 0)].fg, Color::Red);
+        assert!(buffer[(x, 0)].modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn the_selected_instance_gets_no_mark() {
+        let mut m = model();
+        m.instances[0].status = InstanceStatus::Failed("no".into());
+        m.instances[0].stale = true;
+        let out = render_to_string(100, 1, |f| render(f, f.area(), &m));
+        assert!(!out.contains('⚠'), "{out}");
     }
 
     #[test]

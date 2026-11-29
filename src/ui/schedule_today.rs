@@ -292,18 +292,18 @@ mod tests {
         m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
         m.ui.width = 140;
         let dags = vec![
-            dag("caiso_price_data_5_mins", cron("*/2 * * * *"), false),
-            dag("ieso_price_real_time", cron("*/5 * * * *"), false),
-            dag("solcast_forecast_ingestion", cron("0 */1 * * *"), false),
+            dag("coast_price_data_5_mins", cron("*/2 * * * *"), false),
+            dag("isle_price_real_time", cron("*/5 * * * *"), false),
+            dag("sensors_forecast_ingestion", cron("0 */1 * * *"), false),
             dag("weather_historical_daily", cron("5 2 * * *"), false),
-            dag("daily_ddr_raw_ingestion", cron("0 6 * * *"), false),
+            dag("daily_dwh_raw_ingestion", cron("0 6 * * *"), false),
             dag(
-                "ignition_timescaledb_daily_backup_and_verify",
+                "internal_timescaledb_daily_backup_and_verify",
                 cron("0 6 * * *"),
                 false,
             ),
-            dag("daily_ddr_health_digest", cron("30 8 * * *"), false),
-            dag("caiso_daily_batch_pipeline", cron("0 13 * * *"), false),
+            dag("daily_dwh_health_digest", cron("30 8 * * *"), false),
+            dag("coast_daily_batch_pipeline", cron("0 13 * * *"), false),
             dag("weather_sync_forecast_paused", cron("0 4 * * *"), true),
             dag("manual_only", serde_json::Value::Null, false),
         ];
@@ -319,19 +319,19 @@ mod tests {
         );
         let mut runs = vec![
             run(
-                "caiso_price_data_5_mins",
+                "coast_price_data_5_mins",
                 "failed",
                 "2026-11-28T05:30:00Z",
                 Some("2026-11-28T05:31:00Z"),
             ),
             run(
-                "caiso_price_data_5_mins",
+                "coast_price_data_5_mins",
                 "running",
                 "2026-11-28T09:09:00Z",
                 None,
             ),
             run(
-                "ieso_price_real_time",
+                "isle_price_real_time",
                 "failed",
                 "2026-11-28T03:00:00Z",
                 Some("2026-11-28T03:01:00Z"),
@@ -343,19 +343,19 @@ mod tests {
                 Some("2026-11-28T02:40:00Z"),
             ),
             run(
-                "daily_ddr_raw_ingestion",
+                "daily_dwh_raw_ingestion",
                 "failed",
                 "2026-11-28T06:00:00Z",
                 Some("2026-11-28T06:41:00Z"),
             ),
             run(
-                "ignition_timescaledb_daily_backup_and_verify",
+                "internal_timescaledb_daily_backup_and_verify",
                 "success",
                 "2026-11-28T06:00:00Z",
                 Some("2026-11-28T07:12:00Z"),
             ),
             run(
-                "daily_ddr_health_digest",
+                "daily_dwh_health_digest",
                 "success",
                 "2026-11-28T08:30:00Z",
                 Some("2026-11-28T08:35:00Z"),
@@ -363,14 +363,14 @@ mod tests {
         ];
         for h in 0..9 {
             runs.push(run(
-                "solcast_forecast_ingestion",
+                "sensors_forecast_ingestion",
                 "success",
                 &format!("2026-11-28T{h:02}:00:00Z"),
                 Some(&format!("2026-11-28T{h:02}:20:00Z")),
             ));
         }
         runs.push(run(
-            "daily_ddr_health_digest",
+            "daily_dwh_health_digest",
             "success",
             "2026-11-27T08:30:00Z",
             Some("2026-11-27T08:55:00Z"),
@@ -385,8 +385,8 @@ mod tests {
                     at,
                     full: true,
                     band_dag_ids: vec![
-                        "caiso_price_data_5_mins".into(),
-                        "ieso_price_real_time".into(),
+                        "coast_price_data_5_mins".into(),
+                        "isle_price_real_time".into(),
                     ],
                     runs,
                 },
@@ -460,7 +460,7 @@ mod tests {
         let out = draw(&model(), 100, 30);
         let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap().to_string();
         let timeline = |l: &str| l.chars().skip(1 + 18 + 1 + 7 + 1).collect::<String>();
-        let busy = timeline(&row("caiso_price_data"));
+        let busy = timeline(&row("coast_price_data"));
         assert!(busy.starts_with("▒▒▒"), "{busy}");
         assert_eq!(busy.chars().nth(22), Some('█'), "the 05:30 failure: {busy}");
         assert_eq!(busy.chars().nth(36), Some('█'), "running now: {busy}");
@@ -472,7 +472,7 @@ mod tests {
             "02:05-02:40: {daily}"
         );
         assert_eq!(daily.chars().nth(36), Some('│'), "{daily}");
-        let later = timeline(&row("caiso_daily_batc"));
+        let later = timeline(&row("coast_daily_batc"));
         assert_eq!(later.chars().nth(52), Some('░'), "13:00: {later}");
     }
 
@@ -485,8 +485,8 @@ mod tests {
             .take(10)
             .filter_map(|l| l.split_whitespace().next())
             .collect();
-        assert_eq!(names[0], "caiso_price_data_5_mins");
-        assert_eq!(names[1], "ieso_price_real_time");
+        assert_eq!(names[0], "coast_price_data_5_mins");
+        assert_eq!(names[1], "isle_price_real_time");
         let last2 = &names[names.len() - 2..];
         assert_eq!(last2, ["manual_only", "weather_sync_forecast_paused"]);
     }
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn long_names_are_cut_with_an_ellipsis() {
         let out = draw(&model(), 140, 30);
-        assert!(out.contains("ignition_timescaledb_daily_back…"), "{out}");
+        assert!(out.contains("internal_timescaledb_daily_back…"), "{out}");
     }
 
     #[test]
@@ -511,8 +511,8 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(buf[(2, line_of("daily_ddr_raw"))].fg, Color::Red);
-        assert_ne!(buf[(2, line_of("daily_ddr_health"))].fg, Color::Red);
+        assert_eq!(buf[(2, line_of("daily_dwh_raw"))].fg, Color::Red);
+        assert_ne!(buf[(2, line_of("daily_dwh_health"))].fg, Color::Red);
         assert_eq!(buf[(2, line_of("weather_sync"))].fg, Color::DarkGray);
     }
 
@@ -526,8 +526,8 @@ mod tests {
             *scroll_row = 7;
         }
         let out = draw(&m, 100, 12);
-        assert!(out.contains("caiso_daily_batc"), "{out}");
-        assert!(!out.contains("caiso_price_data"), "{out}");
+        assert!(out.contains("coast_daily_batc"), "{out}");
+        assert!(!out.contains("coast_price_data"), "{out}");
         let buf = render_to_buffer(100, 12, |f| crate::ui::render(f, &m));
         assert!(buf[(2, 8)].modifier.contains(Modifier::REVERSED));
     }

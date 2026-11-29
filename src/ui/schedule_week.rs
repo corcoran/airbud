@@ -297,17 +297,17 @@ mod tests {
         m.now = at(28, 9, 10);
         m.ui.width = 120;
         let dags = vec![
-            dag("caiso_price_data_5_mins", cron("*/2 * * * *"), false),
-            dag("solcast_forecast_ingestion", cron("0 */1 * * *"), false),
+            dag("coast_price_data_5_mins", cron("*/2 * * * *"), false),
+            dag("sensors_forecast_ingestion", cron("0 */1 * * *"), false),
             dag("weather_historical_daily", cron("5 2 * * *"), false),
-            dag("daily_ddr_raw_ingestion", cron("0 6 * * *"), false),
+            dag("daily_dwh_raw_ingestion", cron("0 6 * * *"), false),
             dag(
-                "ignition_timescaledb_daily_backup_and_verify",
+                "internal_timescaledb_daily_backup_and_verify",
                 cron("0 6 * * *"),
                 false,
             ),
-            dag("daily_ddr_transform_staging", cron("0 10 * * *"), false),
-            dag("ieso_price_lfda", cron("0 8 1 * *"), false),
+            dag("daily_dwh_transform_staging", cron("0 10 * * *"), false),
+            dag("isle_price_plan", cron("0 8 1 * *"), false),
             dag("weather_sync_forecast_paused", cron("0 4 * * *"), true),
             dag("manual_only", serde_json::Value::Null, false),
         ];
@@ -329,7 +329,7 @@ mod tests {
             }
             if d != 24 {
                 runs.push(daily(
-                    "ignition_timescaledb_daily_backup_and_verify",
+                    "internal_timescaledb_daily_backup_and_verify",
                     d,
                     "06:00",
                     "success",
@@ -337,15 +337,15 @@ mod tests {
             }
             if d <= 27 {
                 runs.push(daily(
-                    "daily_ddr_raw_ingestion",
+                    "daily_dwh_raw_ingestion",
                     d,
                     "06:00",
                     if d == 26 { "failed" } else { "success" },
                 ));
-                runs.push(daily("daily_ddr_transform_staging", d, "10:00", "success"));
+                runs.push(daily("daily_dwh_transform_staging", d, "10:00", "success"));
             }
         }
-        runs.push(daily("daily_ddr_raw_ingestion", 28, "06:00", "failed"));
+        runs.push(daily("daily_dwh_raw_ingestion", 28, "06:00", "failed"));
         runs.push(run(
             "weather_historical_daily",
             "2026-11-27T02:05:00Z",
@@ -361,7 +361,7 @@ mod tests {
                 failed: if d == 27 { 2 } else { 0 },
             };
             week.apply_counts(
-                "caiso_price_data_5_mins".into(),
+                "coast_price_data_5_mins".into(),
                 Tz::UTC,
                 day(d),
                 busy,
@@ -378,7 +378,7 @@ mod tests {
                 failed: 0,
             };
             week.apply_counts(
-                "solcast_forecast_ingestion".into(),
+                "sensors_forecast_ingestion".into(),
                 Tz::UTC,
                 day(d),
                 hourly,
@@ -439,23 +439,23 @@ mod tests {
     #[test]
     fn cells_read_like_the_mockup() {
         let out = draw(&model(), 120, 30);
-        let busy = row(&out, "caiso_price_data");
+        let busy = row(&out, "coast_price_data");
         assert!(busy.contains("720 ✓"), "{busy}");
         assert!(busy.contains("718 ✗2") || busy.contains("720 ✗2"), "{busy}");
         assert!(busy.trim_end().ends_with("276 so far"), "{busy}");
-        let hourly = row(&out, "solcast_forecast");
+        let hourly = row(&out, "sensors_forecast");
         assert!(hourly.contains("21 ○3"), "{hourly}");
         assert!(hourly.trim_end().ends_with("9 so far"), "{hourly}");
-        let raw = row(&out, "daily_ddr_raw");
+        let raw = row(&out, "daily_dwh_raw");
         assert!(raw.contains("06:00 ✗"), "{raw}");
         assert!(raw.contains("06:00 ✓"), "{raw}");
-        let ign = row(&out, "ignition_timescaledb_daily");
+        let ign = row(&out, "internal_timescaledb_daily");
         assert!(ign.contains("missed"), "{ign}");
         let weather = row(&out, "weather_historical");
         assert!(weather.contains("02:30 ◷"), "{weather}");
-        let later = row(&out, "daily_ddr_transform");
+        let later = row(&out, "daily_dwh_transform");
         assert!(later.trim_end().ends_with("10:00 ░"), "{later}");
-        let monthly = row(&out, "ieso_price_lfda");
+        let monthly = row(&out, "isle_price_plan");
         assert!(monthly.trim_end().ends_with("next Dec 1"), "{monthly}");
         assert!(monthly.contains('·'), "{monthly}");
     }
@@ -472,13 +472,13 @@ mod tests {
         assert_eq!(
             names,
             [
-                "caiso_price_data_5_mins",
-                "solcast_forecast_ingestion",
+                "coast_price_data_5_mins",
+                "sensors_forecast_ingestion",
                 "weather_historical_daily",
-                "daily_ddr_raw_ingestion",
-                "ignition_timescaledb_daily_back…",
-                "daily_ddr_transform_staging",
-                "ieso_price_lfda",
+                "daily_dwh_raw_ingestion",
+                "internal_timescaledb_daily_back…",
+                "daily_dwh_transform_staging",
+                "isle_price_plan",
                 "manual_only",
                 "weather_sync_forecast_paused",
             ]
@@ -500,10 +500,10 @@ mod tests {
                 .unwrap()
         };
         // A failed day, a missed day and a day with failed runs
-        assert_eq!(buf[(2, line_of("daily_ddr_raw"))].fg, Color::Red);
-        assert_eq!(buf[(2, line_of("ignition_timescaledb"))].fg, Color::Red);
-        assert_eq!(buf[(2, line_of("caiso_price_data"))].fg, Color::Red);
-        assert_ne!(buf[(2, line_of("solcast_forecast"))].fg, Color::Red);
+        assert_eq!(buf[(2, line_of("daily_dwh_raw"))].fg, Color::Red);
+        assert_eq!(buf[(2, line_of("internal_timescaledb"))].fg, Color::Red);
+        assert_eq!(buf[(2, line_of("coast_price_data"))].fg, Color::Red);
+        assert_ne!(buf[(2, line_of("sensors_forecast"))].fg, Color::Red);
         assert_eq!(buf[(2, line_of("weather_sync"))].fg, Color::DarkGray);
     }
 
@@ -547,14 +547,14 @@ mod tests {
         for line in out.lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
-        let busy = row(&out, "caiso_price");
+        let busy = row(&out, "coast_price");
         assert!(
             busy.contains("720 ✓") && busy.trim_end().ends_with("276+"),
             "{busy}"
         );
-        let ign = row(&out, "ignition_time");
+        let ign = row(&out, "internal_time");
         assert!(ign.contains('…') && ign.contains("06:00 ✓"), "{ign}");
-        let monthly = row(&out, "ieso_price");
+        let monthly = row(&out, "isle_price");
         assert!(monthly.trim_end().ends_with("Dec 1"), "{monthly}");
         let lines: Vec<&str> = out.lines().collect();
         assert!(
@@ -569,9 +569,9 @@ mod tests {
     #[test]
     fn a_dag_with_no_known_zone_is_marked_everywhere_and_explained() {
         let mut m = model();
-        m.instances[0].details.remove("daily_ddr_raw_ingestion");
+        m.instances[0].details.remove("daily_dwh_raw_ingestion");
         let out = draw(&m, 120, 30);
-        let raw = row(&out, "daily_ddr_raw");
+        let raw = row(&out, "daily_dwh_raw");
         assert!(raw.contains("06:00~"), "{raw}");
         assert_eq!(raw.matches('~').count(), 8, "{raw}");
         assert!(!raw.contains("06:00 ✗"), "{raw}");
@@ -580,7 +580,7 @@ mod tests {
             "{out}"
         );
         // The frequent DAGs need no zone
-        assert!(!row(&out, "caiso_price").contains('~'));
+        assert!(!row(&out, "coast_price").contains('~'));
         assert!(!draw(&model(), 120, 30).contains("time zone loading"));
     }
 
@@ -591,10 +591,10 @@ mod tests {
         let out = draw(&m, 120, 30);
         assert!(out.contains("loading…"), "{out}");
         assert!(
-            !row(&out, "ignition_timescaledb").contains("missed"),
+            !row(&out, "internal_timescaledb").contains("missed"),
             "{out}"
         );
-        assert!(row(&out, "daily_ddr_raw").contains('…'));
+        assert!(row(&out, "daily_dwh_raw").contains('…'));
     }
 
     #[test]

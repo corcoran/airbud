@@ -41,21 +41,29 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             _ if model.ui.banner_focus => {
                 format!("⏎ show error  {moves}  i instance  z time zone  ? help  q quit")
             }
-            _ => {
-                let full = format!(
-                    "⏎ open  {moves}  g/G ends  0–9 tag  # tags  T edit tags  P paused  i instance  S startup  z time zone  ? help  q quit"
-                );
-                if full.chars().count() <= usize::from(area.width) {
-                    full
-                } else {
-                    format!(
-                        "⏎ open  {moves}  0–9 tag  # tags  T edit tags  P paused  ? help  q quit"
-                    )
-                }
-            }
+            _ => list_legend(moves, area.width),
         }
     };
     f.render_widget(Paragraph::new(Line::styled(text, theme::DIM)), area);
+}
+
+/// The DAG list keys, cut down step by step to fit `width`. Every step keeps
+/// `s`, `W`, `?` and `q`.
+fn list_legend(moves: &str, width: u16) -> String {
+    let options = [
+        format!(
+            "⏎ open  {moves}  g/G ends  s schedule  v variables  c connections  W web UI  0–9 tag  # tags  T edit tags  P paused  i instance  S startup  z time zone  ? help  q quit"
+        ),
+        format!(
+            "⏎ open  {moves}  s schedule  v variables  c connections  W web UI  0–9 tag  # tags  T edit tags  P paused  i instance  ? help  q quit"
+        ),
+        "⏎ open  s schedule  v variables  c connections  W web UI  # tags  T tags  P paused  i instance  ? help  q quit".to_string(),
+        "⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit".to_string(),
+        "⏎ open  s schedule  v vars  c conns  W web  # tags  ? help  q quit".to_string(),
+        "⏎ s v c W #  ? help  q quit".to_string(),
+    ];
+    let fits = |s: &&String| s.chars().count() <= usize::from(width);
+    options.iter().find(fits).unwrap_or(&options[5]).clone()
 }
 
 /// The log keys, cut down step by step to fit `width`.
@@ -144,15 +152,18 @@ fn details_legend(vim: bool, width: u16) -> String {
     };
     let options = [
         format!(
-            "{runs}  {tasks}  ⏎ open  R templates  X xcom  E events  {log} log  c code  [ ] tries  Esc back  ? help"
+            "{runs}  {tasks}  ⏎ open  R templates  X xcom  E events  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
         ),
         format!(
-            "{runs}  {tasks}  ⏎ open  R X E views  {log} log  c code  [ ] tries  Esc back  ? help"
+            "{runs}  {tasks}  ⏎ open  R X E views  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
         ),
-        format!("↔ ↑↓ ⏎  R X E {log} c  [ ]  Esc back  ? help"),
+        format!(
+            "↔ ↑↓ ⏎  R X E  {log} log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
+        ),
+        format!("↔ ↑↓ ⏎  R X E {log} c  [ ]  s W  Esc back  ? help"),
     ];
     let fits = |s: &&String| s.chars().count() <= usize::from(width);
-    options.iter().find(fits).unwrap_or(&options[2]).clone()
+    options.iter().find(fits).unwrap_or(&options[3]).clone()
 }
 
 #[cfg(test)]
@@ -166,18 +177,59 @@ mod tests {
         let full = super::details_legend(false, 120);
         assert_eq!(
             full,
-            "↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  Esc back  ? help"
+            "↔ run  ↑↓ task  ⏎ open  R templates  X xcom  E events  l log  c code  [ ] tries  s schedule  W web UI  Esc back  ? help"
         );
         assert!(super::details_legend(true, 120).contains("L log"));
-        for width in [70, 40, 20] {
+        for width in [80, 70, 40, 20] {
             let text = super::details_legend(false, width);
             assert!(
                 text.contains("Esc back") && text.contains("? help"),
                 "{text}"
             );
+            assert!(text.contains('s') && text.contains('W'), "{text}");
         }
+        let at_80 = super::details_legend(false, 80);
+        assert!(at_80.chars().count() <= 80, "{at_80}");
+        assert!(
+            at_80.contains("s schedule") && at_80.contains("W web UI"),
+            "{at_80}"
+        );
         assert!(super::details_legend(false, 70).chars().count() <= 70);
         assert!(super::details_legend(true, 120).starts_with("↔/hl run  ↑↓/jk task"));
+    }
+
+    fn list_footer(width: u16) -> String {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.instances[0].last_refreshed = Some(m.now);
+        let out = render_to_string(width, 24, |f| crate::ui::render(f, &m));
+        out.lines().last().unwrap().to_string()
+    }
+
+    #[test]
+    fn the_list_legend_leads_with_the_screens_and_the_web_ui() {
+        assert_eq!(
+            list_footer(120),
+            "⏎ open  s schedule  v variables  c connections  W web UI  # tags  T tags  P paused  i instance  ? help  q quit"
+        );
+        let wide = list_footer(200);
+        for key in [
+            "g/G ends",
+            "S startup",
+            "z time zone",
+            "0–9 tag",
+            "T edit tags",
+        ] {
+            assert!(wide.contains(key), "{wide}");
+        }
+        for width in [80, 60, 30] {
+            let text = list_footer(width);
+            assert!(text.chars().count() <= usize::from(width), "{text}");
+            for key in ["s", "W", "? help", "q quit"] {
+                assert!(text.contains(key), "{width}: {text}");
+            }
+        }
     }
 
     #[test]
@@ -224,15 +276,10 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_legend_keeps_the_tag_keys_help_and_quit() {
-        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
-        let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.instances[0].last_refreshed = Some(m.now);
-        let out = render_to_string(80, 24, |f| crate::ui::render(f, &m));
-        let legend = out.lines().last().unwrap();
-        for key in ["0–9 tag", "# tags", "T edit tags", "? help", "q quit"] {
-            assert!(legend.contains(key), "{legend}");
-        }
+    fn the_legend_at_80_columns_keeps_the_screens_the_web_ui_help_and_quit() {
+        assert_eq!(
+            list_footer(80),
+            "⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit"
+        );
     }
 }

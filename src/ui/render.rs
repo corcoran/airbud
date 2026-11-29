@@ -134,6 +134,19 @@ mod tests {
     }
 
     #[test]
+    fn no_help_line_is_cut_at_80_columns() {
+        let mut m = model(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(80, 30, |f| render(f, &m));
+        let tries = out.lines().find(|l| l.contains("R X E [ ]")).unwrap();
+        assert!(tries.contains("events, tries "), "{out}");
+        for line in out.lines().filter(|l| l.matches('│').count() == 2) {
+            let inside = line.rsplit_once('│').unwrap().0;
+            assert!(inside.ends_with(' '), "cut: {line}");
+        }
+    }
+
+    #[test]
     fn help_lists_the_log_key() {
         let mut m = model(false);
         m.nav.push(Screen::Help);

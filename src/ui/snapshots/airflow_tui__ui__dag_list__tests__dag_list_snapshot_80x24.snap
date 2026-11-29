@@ -4,7 +4,7 @@ expression: "draw(&loaded(), 80, 24)"
 ---
 airflow-tui   demo                                          UTC · updated 0s ago
  ⚠ Import error  broken_dag.py:2  ModuleNotFoundError: No module named 'nope'
- tags  0 all  1 weather 2  2 caiso 1  3 ddr 1  4 geo 1  5 ieso 1  6 pricing 1
+ tags  0 all  1 weather 2  2 coast 1  3 dwh 1  4 geo 1  5 isle 1  6 pricing 1
    DAG                                sched     last run       last 10
  failing now
  ✗ broken_dag                         manual    —              —
@@ -25,4 +25,4 @@ airflow-tui   demo                                          UTC · updated 0s ag
 
 
 
-⏎ open  ↑↓ move  0–9 tag  # tags  T edit tags  P paused  ? help  q quit
+⏎ open  s schedule  v variables  c connections  W web UI  # tags  ? help  q quit

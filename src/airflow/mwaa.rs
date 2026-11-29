@@ -146,6 +146,10 @@ impl MwaaSession {
             .await
             .map_err(|e| LoginError::Unreachable(e.to_string()))?;
         let status = resp.status().as_u16();
+        // Flask can set an anonymous session cookie on an error page
+        if status >= 400 {
+            return Err(LoginError::Rejected(status));
+        }
         resp.headers()
             .get_all(SET_COOKIE)
             .iter()
@@ -522,6 +526,31 @@ mod tests {
             .await;
         let err = h.session.cookie().await.unwrap_err();
         assert_eq!(err, LoginError::Rejected(200));
+    }
+
+    #[tokio::test]
+    async fn the_web_login_sends_nothing_to_airflow() {
+        let h = harness().await;
+        let login = v1(&h).web_login().await.unwrap();
+        assert!(login.login_url.contains("abc"));
+        assert!(h.server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cookie_on_an_error_response_is_not_a_login() {
+        for status in [400, 403, 500] {
+            let h = harness().await;
+            Mock::given(method("POST"))
+                .and(path("/aws_mwaa/login"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .insert_header("Set-Cookie", "session=anonymous; HttpOnly; Path=/"),
+                )
+                .mount(&h.server)
+                .await;
+            let err = h.session.cookie().await.unwrap_err();
+            assert_eq!(err, LoginError::Rejected(status));
+        }
     }
 
     #[tokio::test]

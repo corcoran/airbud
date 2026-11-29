@@ -28,7 +28,7 @@ pub fn dag_fields(
     let mut f = Fields::new();
     let mut add = |label: &str, value: String| f.push((label.to_string(), value));
 
-    add("Total runs", runs.len().to_string());
+    add("Runs shown", runs.len().to_string());
     add(
         "Runs by state",
         state_counts(runs.iter().map(|r| r.state.as_str())),
@@ -616,7 +616,7 @@ mod tests {
         ];
         let f = dag_fields(&details(), &runs, &[task("t")], Tz::UTC, now());
         let labels: Vec<&str> = f.iter().map(|(l, _)| l.as_str()).collect();
-        assert_eq!(labels[0], "Total runs");
+        assert_eq!(labels[0], "Runs shown");
         for want in [
             "Max / Mean / Min run duration",
             "Timezone",
@@ -629,7 +629,7 @@ mod tests {
         }
         let at = |l: &str| labels.iter().position(|x| *x == l).unwrap();
         assert!(at("Max / Mean / Min run duration") < at("DAG ID"));
-        assert_eq!(value(&f, "Total runs"), "2");
+        assert_eq!(value(&f, "Runs shown"), "2");
         assert_eq!(value(&f, "Runs by state"), "1 success, 1 failed");
         assert_eq!(
             value(&f, "Max / Mean / Min run duration"),
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn dag_fields_without_runs_say_so() {
         let f = dag_fields(&details(), &[], &[], Tz::UTC, now());
-        assert_eq!(value(&f, "Total runs"), "0");
+        assert_eq!(value(&f, "Runs shown"), "0");
         assert_eq!(value(&f, "Max / Mean / Min run duration"), "—");
     }
 

@@ -161,6 +161,15 @@ impl Tui {
         None
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
+    /// Whether the app is still drawing on the alternate screen.
+    pub fn alternate_screen(&self) -> bool {
+        self.parser.lock().unwrap().screen().alternate_screen()
+    }
+
     pub fn wait_exit(&mut self, timeout: Duration) -> Result<i32> {
         let deadline = Instant::now() + timeout;
         loop {

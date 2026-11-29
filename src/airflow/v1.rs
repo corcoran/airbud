@@ -957,6 +957,8 @@ mod tests {
         ));
     }
 
+    /// Calls every method of the client trait. A new method must be added here,
+    /// so a write call can't slip in untested.
     #[tokio::test]
     async fn only_get_and_allowed_posts() {
         let server = MockServer::start().await;
@@ -968,6 +970,7 @@ mod tests {
         let _ = c.list_dags().await;
         let _ = c.dag_details("a").await;
         let _ = c.list_tasks("a").await;
+        let _ = c.dag_run("a", "r").await;
         let _ = c.list_dag_runs("a", &RunQuery::default()).await;
         let _ = c
             .list_dag_runs_batch(&BatchRunQuery {
@@ -981,6 +984,7 @@ mod tests {
         let _ = c.task_tries(&k).await;
         let _ = c.ti_dependencies(&k).await;
         let _ = c.task_log(&k, 1, None).await;
+        let _ = c.task_log_text(&k, 1).await;
         let _ = c.xcom_entries(&k).await;
         let _ = c.xcom_value(&k, "return_value").await;
         let _ = c.dag_source("tok").await;
@@ -990,28 +994,41 @@ mod tests {
         let _ = c.list_variables().await;
         let _ = c.list_connections().await;
         let _ = c.connection("x").await;
+        // Plain Airflow has no web login: it answers without a request
+        assert_eq!(c.web_login().await.unwrap_err(), ClientError::NotFound);
 
+        let ti = "/api/v1/dags/reports_ingest/dagRuns/scheduled__2026-11-28T06%3A00%3A00%2B00%3A00/taskInstances/load_rows";
+        let want: Vec<(&str, String)> = vec![
+            ("GET", "/api/v1/health".into()),
+            ("GET", "/api/v1/version".into()),
+            ("GET", "/api/v1/dags".into()),
+            ("GET", "/api/v1/dags/a/details".into()),
+            ("GET", "/api/v1/dags/a/tasks".into()),
+            ("GET", "/api/v1/dags/a/dagRuns/r".into()),
+            ("GET", "/api/v1/dags/a/dagRuns".into()),
+            ("POST", "/api/v1/dags/~/dagRuns/list".into()),
+            ("POST", "/api/v1/dags/~/dagRuns/~/taskInstances/list".into()),
+            ("GET", format!("{ti}/1")),
+            ("GET", format!("{ti}/listMapped")),
+            ("GET", format!("{ti}/1/tries")),
+            ("GET", format!("{ti}/1/dependencies")),
+            ("GET", format!("{ti}/logs/1")),
+            ("GET", format!("{ti}/logs/1")),
+            ("GET", format!("{ti}/xcomEntries")),
+            ("GET", format!("{ti}/xcomEntries/return_value")),
+            ("GET", "/api/v1/dagSources/tok".into()),
+            ("GET", "/api/v1/importErrors".into()),
+            ("GET", "/api/v1/dagWarnings".into()),
+            ("GET", "/api/v1/eventLogs".into()),
+            ("GET", "/api/v1/variables".into()),
+            ("GET", "/api/v1/connections".into()),
+            ("GET", "/api/v1/connections/x".into()),
+        ];
         let reqs = server.received_requests().await.unwrap();
-        assert_eq!(reqs.len(), 22);
-        let mut posts = 0;
-        for r in &reqs {
-            match r.method.as_str() {
-                "GET" => {}
-                "POST" => {
-                    posts += 1;
-                    assert!(
-                        matches!(
-                            r.url.path(),
-                            "/api/v1/dags/~/dagRuns/list"
-                                | "/api/v1/dags/~/dagRuns/~/taskInstances/list"
-                        ),
-                        "unexpected POST {}",
-                        r.url.path()
-                    );
-                }
-                m => panic!("unexpected method {m} {}", r.url.path()),
-            }
-        }
-        assert_eq!(posts, 2);
+        let got: Vec<(&str, String)> = reqs
+            .iter()
+            .map(|r| (r.method.as_str(), r.url.path().to_string()))
+            .collect();
+        assert_eq!(got, want);
     }
 }

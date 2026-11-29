@@ -173,10 +173,7 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
         ),
         ("#", "list every tag"),
         ("T", "edit this DAG's local tags"),
-        (
-            "R X E [ ]",
-            "on a DAG: templates, XCom, events, tries (PgUp/PgDn scroll)",
-        ),
+        ("R X E [ ]", "on a DAG: templates, XCom, events, tries"),
         (
             if model.ui.vim_mode { "L log" } else { "l log" },
             "on a task: open its log (e error, f follow, o pager)",

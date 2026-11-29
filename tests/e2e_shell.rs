@@ -114,6 +114,21 @@ fn q_quits_cleanly() {
 }
 
 #[test]
+fn sigterm_restores_the_terminal_and_exits_cleanly() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("alpha", WAIT).unwrap();
+    assert!(tui.alternate_screen());
+    let pid = tui.pid().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    assert_eq!(tui.wait_exit(Duration::from_secs(2)).unwrap(), 0);
+    assert!(!tui.alternate_screen(), "{}", tui.screen());
+}
+
+#[test]
 fn small_terminal_does_not_crash() {
     let mut tui = spawn(40, 10);
     std::thread::sleep(Duration::from_secs(1));
