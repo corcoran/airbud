@@ -120,3 +120,30 @@ fn small_terminal_does_not_crash() {
     tui.send("q").unwrap();
     assert_eq!(tui.wait_exit(Duration::from_secs(2)).unwrap(), 0);
 }
+
+#[test]
+fn unreachable_instance_says_so() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
+    assert_eq!(tui.fg_at("beta"), Some(vt100::Color::Idx(1)));
+}
+
+#[test]
+fn i_moves_the_highlight_and_a_failed_instance_gets_no_refresh_banner() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    // The bar row also holds the names; the first match is the bar tab.
+    assert_eq!(tui.inverse_at(" alpha "), Some(true));
+    assert_eq!(tui.inverse_at(" beta "), Some(false));
+    tui.send("i").unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while tui.inverse_at(" beta ") != Some(true) {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tui.inverse_at(" alpha "), Some(false));
+    tui.send("r").unwrap();
+    tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
+    assert!(!tui.screen().contains("Couldn't refresh"));
+}

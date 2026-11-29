@@ -1,0 +1,448 @@
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+
+use crate::airflow::types::{Dag, DagRun, ImportError, RunState};
+use crate::logic::format::schedule_short;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DagGroup {
+    FailingNow,
+    RecoveredRecently,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DagRow {
+    pub dag_id: String,
+    pub group: DagGroup,
+    pub paused: bool,
+    /// The newest run is running.
+    pub running: bool,
+    pub schedule: String,
+    /// The newest run: its state, when it started and how long it took.
+    /// `None` for the duration while it runs.
+    pub last_run: Option<(RunState, DateTime<Utc>, Option<f64>)>,
+    /// Oldest first, at most 10.
+    pub recent: Vec<RunState>,
+    pub next_run: Option<DateTime<Utc>>,
+    pub tags: Vec<String>,
+    pub failures_24h: u32,
+    pub import_error: bool,
+}
+
+/// Import-error files, for [`is_failing_now`].
+pub fn import_files(import_errors: &[ImportError]) -> HashSet<&str> {
+    import_errors.iter().map(|e| e.filename.as_str()).collect()
+}
+
+/// The latest finished run failed, or the DAG's file has an import error.
+/// A running or queued run does not hide the finished one before it.
+pub fn is_failing_now(dag: &Dag, runs: Option<&Vec<DagRun>>, import_files: &HashSet<&str>) -> bool {
+    dag.has_import_errors == Some(true)
+        || import_files.contains(dag.fileloc.as_str())
+        || runs
+            .into_iter()
+            .flatten()
+            .filter(|r| matches!(r.state, RunState::Success | RunState::Failed))
+            .max_by_key(|r| (r.end_date, r.start_date))
+            .is_some_and(|r| r.state == RunState::Failed)
+}
+
+/// Rows in display order. Empty groups are left out. `recent` holds each DAG's
+/// runs newest first. Paused DAGs are dropped from `Other` when `hide_paused`;
+/// a failing paused DAG stays visible.
+pub fn build_rows(
+    dags: &[Dag],
+    recent: &HashMap<String, Vec<DagRun>>,
+    failures_24h: &HashMap<String, u32>,
+    import_errors: &[ImportError],
+    visible: &dyn Fn(&str) -> bool,
+    hide_paused: bool,
+) -> Vec<(DagGroup, Vec<DagRow>)> {
+    let files = import_files(import_errors);
+    let mut groups: [Vec<DagRow>; 3] = Default::default();
+    for dag in dags.iter().filter(|d| visible(&d.dag_id)) {
+        let runs = recent.get(&dag.dag_id);
+        let failures = failures_24h.get(&dag.dag_id).copied().unwrap_or(0);
+        let (group, slot) = if is_failing_now(dag, runs, &files) {
+            (DagGroup::FailingNow, 0)
+        } else if failures > 0 {
+            (DagGroup::RecoveredRecently, 1)
+        } else if dag.is_paused && hide_paused {
+            continue;
+        } else {
+            (DagGroup::Other, 2)
+        };
+        groups[slot].push(row(dag, group, runs, failures, &files));
+    }
+    let order = [
+        DagGroup::FailingNow,
+        DagGroup::RecoveredRecently,
+        DagGroup::Other,
+    ];
+    order
+        .into_iter()
+        .zip(groups)
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(group, mut rows)| {
+            rows.sort_by(|a, b| a.dag_id.cmp(&b.dag_id));
+            (group, rows)
+        })
+        .collect()
+}
+
+fn row(
+    dag: &Dag,
+    group: DagGroup,
+    runs: Option<&Vec<DagRun>>,
+    failures_24h: u32,
+    files: &HashSet<&str>,
+) -> DagRow {
+    let runs = runs.map(Vec::as_slice).unwrap_or_default();
+    let last_run = runs.first().and_then(|run| {
+        let started = run.start_date.or(run.logical_date)?;
+        let secs = match (run.start_date, run.end_date) {
+            (Some(start), Some(end)) => Some((end - start).num_milliseconds() as f64 / 1000.0),
+            _ => None,
+        };
+        Some((run.state.clone(), started, secs))
+    });
+    DagRow {
+        dag_id: dag.dag_id.clone(),
+        group,
+        paused: dag.is_paused,
+        running: runs.first().is_some_and(|r| r.state == RunState::Running),
+        schedule: schedule_short(
+            dag.schedule_interval.as_ref(),
+            dag.timetable_description.as_deref(),
+        ),
+        last_run,
+        recent: runs
+            .iter()
+            .take(10)
+            .rev()
+            .map(|r| r.state.clone())
+            .collect(),
+        next_run: if dag.is_paused {
+            None
+        } else {
+            dag.next_dagrun_create_after
+        },
+        tags: dag.tags.iter().map(|t| t.name.clone()).collect(),
+        failures_24h,
+        import_error: dag.has_import_errors == Some(true) || files.contains(dag.fileloc.as_str()),
+    }
+}
+
+/// The one-line form of an import error for the banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSummary {
+    /// Relative to the remote DAGs folder when the file is inside it.
+    pub file: String,
+    /// The line of the file named in the trace, when the trace names one.
+    pub line: Option<u32>,
+    /// The last line of the trace.
+    pub message: String,
+}
+
+pub fn import_summary(error: &ImportError, remote_dags: Option<&str>) -> ImportSummary {
+    ImportSummary {
+        file: relative_file(&error.filename, remote_dags),
+        line: trace_line(&error.stack_trace, &error.filename),
+        message: error
+            .stack_trace
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    }
+}
+
+fn relative_file(file: &str, remote_dags: Option<&str>) -> String {
+    if let Some(root) = remote_dags {
+        let root = root.trim_end_matches('/');
+        if let Some(rest) = file.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+            return rest.to_string();
+        }
+    }
+    match file.rfind("/dags/") {
+        Some(i) => file[i + "/dags/".len()..].to_string(),
+        None => file.rsplit('/').next().unwrap_or(file).to_string(),
+    }
+}
+
+/// The last frame in the trace that is in `file`.
+fn trace_line(trace: &str, file: &str) -> Option<u32> {
+    let marker = format!("File \"{file}\", line ");
+    trace.lines().rev().find_map(|l| {
+        let rest = l.trim_start().strip_prefix(&marker)?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    })
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn error(file: &str, trace: &str) -> ImportError {
+        serde_json::from_value(serde_json::json!({
+            "filename": file, "stack_trace": trace, "timestamp": null,
+        }))
+        .unwrap()
+    }
+
+    const TRACE: &str = "Traceback (most recent call last):\n  File \"<frozen importlib._bootstrap>\", line 241, in _call\n  File \"/opt/airflow/dags/sub/broken_dag.py\", line 2, in <module>\n    import nope\nModuleNotFoundError: No module named 'nope'\n";
+
+    #[test]
+    fn file_is_relative_to_the_remote_dags_folder() {
+        let e = error("/opt/airflow/dags/sub/broken_dag.py", TRACE);
+        let s = import_summary(&e, Some("/opt/airflow/dags"));
+        assert_eq!(s.file, "sub/broken_dag.py");
+        assert_eq!(s.line, Some(2));
+        assert_eq!(s.message, "ModuleNotFoundError: No module named 'nope'");
+    }
+
+    #[test]
+    fn without_a_configured_folder_the_last_dags_directory_is_used() {
+        let e = error("/usr/local/airflow/dags/x/y.py", "boom");
+        let s = import_summary(&e, None);
+        assert_eq!(s.file, "x/y.py");
+        assert_eq!(s.line, None);
+        assert_eq!(s.message, "boom");
+        let e = error("/srv/other/y.py", "");
+        assert_eq!(import_summary(&e, None).file, "y.py");
+        assert_eq!(import_summary(&e, None).message, "");
+    }
+
+    #[test]
+    fn syntax_error_trace_gives_its_line() {
+        let trace = "Traceback (most recent call last):\n  File \"/d/dags/a.py\", line 7\n    x = (\n        ^\nSyntaxError: '(' was never closed\n";
+        let s = import_summary(&error("/d/dags/a.py", trace), Some("/d/dags/"));
+        assert_eq!((s.file.as_str(), s.line), ("a.py", Some(7)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dag(id: &str, file: &str) -> Dag {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": file, "file_token": "t",
+        }))
+        .unwrap()
+    }
+
+    fn paused(id: &str) -> Dag {
+        let mut d = dag(id, &format!("/{id}.py"));
+        d.is_paused = true;
+        d
+    }
+
+    fn run(dag_id: &str, id: &str, state: &str, hour: u32) -> DagRun {
+        let at = format!("2026-11-28T{hour:02}:00:00Z");
+        let end = (state != "running").then_some(format!("2026-11-28T{hour:02}:30:00Z"));
+        serde_json::from_value(serde_json::json!({
+            "dag_id": dag_id, "dag_run_id": id, "run_type": "scheduled", "state": state,
+            "logical_date": at, "start_date": at, "end_date": end,
+        }))
+        .unwrap()
+    }
+
+    /// Newest first, like the app keeps them.
+    fn recent(runs: Vec<DagRun>) -> HashMap<String, Vec<DagRun>> {
+        let mut map = HashMap::new();
+        crate::logic::runs::merge_recent(&mut map, runs, 10);
+        map
+    }
+
+    fn import_error(file: &str) -> ImportError {
+        serde_json::from_value(serde_json::json!({
+            "filename": file, "stack_trace": "x", "timestamp": null,
+        }))
+        .unwrap()
+    }
+
+    fn rows(
+        dags: &[Dag],
+        recent: &HashMap<String, Vec<DagRun>>,
+        failures: &[(&str, u32)],
+        errors: &[ImportError],
+        hide_paused: bool,
+    ) -> Vec<(DagGroup, Vec<DagRow>)> {
+        let failures = failures.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        build_rows(dags, recent, &failures, errors, &|_| true, hide_paused)
+    }
+
+    fn ids(groups: &[(DagGroup, Vec<DagRow>)], group: DagGroup) -> Vec<&str> {
+        groups
+            .iter()
+            .filter(|(g, _)| *g == group)
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.dag_id.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn latest_failed_run_is_failing_now() {
+        let dags = [dag("a", "/a.py"), dag("b", "/b.py")];
+        let runs = recent(vec![
+            run("a", "1", "success", 1),
+            run("a", "2", "failed", 2),
+            run("b", "1", "failed", 1),
+            run("b", "2", "success", 2),
+        ]);
+        let groups = rows(&dags, &runs, &[], &[], false);
+        assert_eq!(ids(&groups, DagGroup::FailingNow), ["a"]);
+        assert_eq!(ids(&groups, DagGroup::Other), ["b"]);
+    }
+
+    #[test]
+    fn import_error_is_failing_now() {
+        let mut flagged = dag("flagged", "/f.py");
+        flagged.has_import_errors = Some(true);
+        let dags = [flagged, dag("by_file", "/g.py"), dag("fine", "/h.py")];
+        let groups = rows(&dags, &HashMap::new(), &[], &[import_error("/g.py")], false);
+        assert_eq!(ids(&groups, DagGroup::FailingNow), ["by_file", "flagged"]);
+        assert!(groups[0].1.iter().all(|r| r.import_error));
+        assert_eq!(ids(&groups, DagGroup::Other), ["fine"]);
+    }
+
+    #[test]
+    fn recovered_dag_shows_24h_count() {
+        let dags = [dag("a", "/a.py")];
+        let runs = recent(vec![
+            run("a", "1", "failed", 1),
+            run("a", "2", "success", 2),
+        ]);
+        let groups = rows(&dags, &runs, &[("a", 2)], &[], false);
+        assert_eq!(ids(&groups, DagGroup::RecoveredRecently), ["a"]);
+        assert_eq!(groups[0].1[0].failures_24h, 2);
+    }
+
+    #[test]
+    fn running_latest_uses_previous_finished_run_for_grouping() {
+        let dags = [dag("a", "/a.py"), dag("b", "/b.py")];
+        let runs = recent(vec![
+            run("a", "1", "failed", 1),
+            run("a", "2", "running", 2),
+            run("b", "1", "success", 1),
+            run("b", "2", "running", 2),
+        ]);
+        let groups = rows(&dags, &runs, &[], &[], false);
+        assert_eq!(ids(&groups, DagGroup::FailingNow), ["a"]);
+        let b = &groups[1].1[0];
+        assert!(b.running);
+        assert_eq!(b.last_run.as_ref().unwrap().0, RunState::Running);
+        assert_eq!(b.last_run.as_ref().unwrap().2, None);
+    }
+
+    #[test]
+    fn paused_rows_hidden_when_requested() {
+        let dags = [dag("a", "/a.py"), paused("p"), paused("q")];
+        let runs = recent(vec![run("q", "1", "failed", 1)]);
+        let shown = rows(&dags, &runs, &[], &[], false);
+        assert_eq!(ids(&shown, DagGroup::Other), ["a", "p"]);
+        assert!(shown[1].1[1].paused);
+        let hidden = rows(&dags, &runs, &[], &[], true);
+        assert_eq!(ids(&hidden, DagGroup::Other), ["a"]);
+        assert_eq!(ids(&hidden, DagGroup::FailingNow), ["q"]);
+    }
+
+    #[test]
+    fn groups_in_order_and_empty_groups_omitted() {
+        let dags = [
+            dag("z_ok", "/z.py"),
+            dag("a_fail", "/a.py"),
+            dag("m_rec", "/m.py"),
+        ];
+        let runs = recent(vec![
+            run("a_fail", "1", "failed", 1),
+            run("m_rec", "1", "success", 1),
+        ]);
+        let groups = rows(&dags, &runs, &[("m_rec", 1)], &[], false);
+        let order: Vec<_> = groups.iter().map(|(g, _)| *g).collect();
+        assert_eq!(
+            order,
+            [
+                DagGroup::FailingNow,
+                DagGroup::RecoveredRecently,
+                DagGroup::Other
+            ]
+        );
+        let only = rows(&dags[..1], &HashMap::new(), &[], &[], false);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].0, DagGroup::Other);
+        assert!(rows(&[], &HashMap::new(), &[], &[], false).is_empty());
+    }
+
+    #[test]
+    fn row_fields_come_from_the_dag_and_its_runs() {
+        let mut d = dag("a", "/a.py");
+        d.next_dagrun_create_after = Some("2026-11-29T06:00:00Z".parse().unwrap());
+        d.tags = vec![crate::airflow::types::Tag { name: "ddr".into() }];
+        d.schedule_interval = Some(crate::airflow::types::ScheduleInterval::Cron(
+            "0 6 * * *".into(),
+        ));
+        let runs = recent(vec![
+            run("a", "1", "success", 1),
+            run("a", "2", "failed", 2),
+        ]);
+        let groups = rows(&[d], &runs, &[], &[], false);
+        let row = &groups[0].1[0];
+        assert_eq!(row.schedule, "06:00");
+        assert_eq!(row.tags, ["ddr"]);
+        assert_eq!(row.recent, [RunState::Success, RunState::Failed]);
+        assert_eq!(row.next_run, Some("2026-11-29T06:00:00Z".parse().unwrap()));
+        let (state, start, secs) = row.last_run.clone().unwrap();
+        assert_eq!(state, RunState::Failed);
+        assert_eq!(
+            start,
+            "2026-11-28T02:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        assert_eq!(secs, Some(1800.0));
+    }
+
+    #[test]
+    fn recent_keeps_ten_and_paused_has_no_next_run() {
+        let mut p = paused("p");
+        p.next_dagrun_create_after = Some("2026-11-29T06:00:00Z".parse().unwrap());
+        let runs: Vec<_> = (0..12)
+            .map(|i| run("p", &format!("r{i}"), "success", i))
+            .collect();
+        let groups = rows(&[p], &recent(runs), &[], &[], false);
+        assert_eq!(groups[0].1[0].recent.len(), 10);
+        assert_eq!(groups[0].1[0].next_run, None);
+    }
+
+    #[test]
+    fn the_instance_bar_count_equals_the_failing_now_rows() {
+        let mut flagged = dag("flagged", "/f.py");
+        flagged.has_import_errors = Some(true);
+        let dags = [flagged, dag("a", "/a.py"), dag("b", "/b.py"), paused("p")];
+        let runs = recent(vec![run("a", "1", "failed", 1), run("p", "1", "failed", 1)]);
+        let errors = [import_error("/b.py")];
+        let groups = rows(&dags, &runs, &[], &errors, true);
+        assert_eq!(
+            crate::logic::failing::failing_dags(&dags, &runs, &errors),
+            ids(&groups, DagGroup::FailingNow).len()
+        );
+    }
+
+    #[test]
+    fn visible_filter_applies() {
+        let dags = [dag("a", "/a.py"), dag("b", "/b.py")];
+        let groups = build_rows(
+            &dags,
+            &HashMap::new(),
+            &HashMap::new(),
+            &[],
+            &|id| id == "b",
+            false,
+        );
+        assert_eq!(ids(&groups, DagGroup::Other), ["b"]);
+    }
+}

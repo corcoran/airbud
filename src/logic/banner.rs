@@ -1,0 +1,164 @@
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+
+use crate::airflow::client::ClientError;
+use crate::logic::format::clock;
+use crate::logic::startup::{CheckError, CheckStep, failure_message};
+
+/// Where an instance is, for messages that name it.
+pub struct Target<'a> {
+    pub host: &'a str,
+    pub env: &'a str,
+    pub region: &'a str,
+}
+
+/// The yellow line shown when a refresh fails. Login problems use the same
+/// words as the startup check; everything else is one fixed sentence per
+/// error kind, so no server text or detail reaches the screen.
+pub fn refresh_banner(
+    error: &ClientError,
+    target: &Target,
+    last_refreshed: Option<DateTime<Utc>>,
+    tz: Tz,
+) -> String {
+    if let ClientError::Login(_) = error {
+        return login_message(error, target);
+    }
+    let short = short_phrase(error);
+    let time = match last_refreshed {
+        Some(t) => clock(t, tz),
+        None => "never".to_string(),
+    };
+    format!("Couldn't refresh: {short}. Showing data from {time}.")
+}
+
+/// The banner for a refresh whose DAG list arrived but another part failed.
+pub fn partial_banner(error: &ClientError, target: &Target) -> String {
+    if let ClientError::Login(_) = error {
+        return login_message(error, target);
+    }
+    format!("Some details didn't refresh: {}.", short_phrase(error))
+}
+
+fn login_message(error: &ClientError, target: &Target) -> String {
+    let ClientError::Login(e) = error else {
+        unreachable!("only called for login errors")
+    };
+    failure_message(
+        CheckStep::Credentials,
+        &CheckError::Login(e.clone()),
+        target.host,
+        target.env,
+        target.region,
+    )
+}
+
+fn short_phrase(error: &ClientError) -> String {
+    match error {
+        ClientError::Unauthorized => "Airflow rejected the login".to_string(),
+        ClientError::Forbidden => "Airflow refused access".to_string(),
+        ClientError::NotFound => "Airflow doesn't have that page".to_string(),
+        ClientError::Http { status, .. } => format!("Airflow returned an error (HTTP {status})"),
+        ClientError::Network(_) => "can't reach Airflow".to_string(),
+        ClientError::Decode(_) => "Airflow sent something unexpected".to_string(),
+        ClientError::Unbounded => "the app refused to send an unbounded request".to_string(),
+        ClientError::Login(_) => "can't log in".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airflow::client::LoginError;
+    use chrono::TimeZone;
+
+    const T: Target = Target {
+        host: "h:1",
+        env: "env1",
+        region: "eu-west-1",
+    };
+
+    fn at() -> Option<DateTime<Utc>> {
+        Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap())
+    }
+
+    #[test]
+    fn login_errors_use_the_startup_wording() {
+        let text = refresh_banner(
+            &ClientError::Login(LoginError::CredentialsExpired),
+            &T,
+            at(),
+            Tz::UTC,
+        );
+        assert_eq!(
+            text,
+            "AWS credentials expired. Log in again (for example with aws-azure-login), then press r"
+        );
+    }
+
+    #[test]
+    fn other_errors_get_a_fixed_phrase_and_the_time() {
+        let text = refresh_banner(
+            &ClientError::Network("secret detail".into()),
+            &T,
+            at(),
+            Tz::UTC,
+        );
+        assert_eq!(
+            text,
+            "Couldn't refresh: can't reach Airflow. Showing data from 10:42."
+        );
+    }
+
+    #[test]
+    fn time_is_in_the_display_zone() {
+        let text = refresh_banner(&ClientError::Unauthorized, &T, at(), Tz::Europe__Berlin);
+        assert!(text.ends_with("Showing data from 11:42."), "{text}");
+    }
+
+    #[test]
+    fn never_when_nothing_was_loaded() {
+        let text = refresh_banner(&ClientError::Forbidden, &T, None, Tz::UTC);
+        assert!(text.ends_with("Showing data from never."), "{text}");
+    }
+
+    #[test]
+    fn bodies_and_details_never_appear() {
+        for error in [
+            ClientError::Http {
+                status: 500,
+                body: "SECRET-BODY".into(),
+            },
+            ClientError::Decode("SECRET-DECODE".into()),
+            ClientError::Network("SECRET-NET".into()),
+        ] {
+            let text = refresh_banner(&error, &T, at(), Tz::UTC);
+            assert!(!text.contains("SECRET"), "{text}");
+        }
+    }
+
+    #[test]
+    fn partial_banner_says_details_and_no_time() {
+        let text = partial_banner(&ClientError::Forbidden, &T);
+        assert_eq!(text, "Some details didn't refresh: Airflow refused access.");
+        let text = partial_banner(&ClientError::Decode("SECRET".into()), &T);
+        assert!(
+            !text.contains("SECRET") && !text.contains("Showing"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn http_errors_name_the_status() {
+        let text = refresh_banner(
+            &ClientError::Http {
+                status: 503,
+                body: String::new(),
+            },
+            &T,
+            at(),
+            Tz::UTC,
+        );
+        assert!(text.contains("HTTP 503"), "{text}");
+    }
+}

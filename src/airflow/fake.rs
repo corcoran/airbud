@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -13,6 +14,11 @@ type Canned<T> = Option<Result<T, ClientError>>;
 #[derive(Default)]
 struct State {
     calls: Vec<String>,
+    batch_queries: Vec<BatchRunQuery>,
+    runs_for_dag: std::collections::HashMap<String, Result<Page<DagRun>, ClientError>>,
+    delay: Duration,
+    in_flight: usize,
+    max_in_flight: usize,
     health: Canned<Health>,
     version: Canned<Version>,
     list_dags: Canned<Vec<Dag>>,
@@ -97,6 +103,50 @@ impl FakeClient {
         FakeClient::default()
     }
 
+    /// Makes `list_dags`, `import_errors`, `list_dag_runs` and
+    /// `list_dag_runs_batch` wait this long (tokio clock) before answering.
+    pub fn set_delay(&self, delay: Duration) {
+        self.state.lock().unwrap().delay = delay;
+    }
+
+    /// Overrides `list_dag_runs` for one DAG id.
+    pub fn set_list_dag_runs_for(&self, dag_id: &str, result: Result<Page<DagRun>, ClientError>) {
+        self.state
+            .lock()
+            .unwrap()
+            .runs_for_dag
+            .insert(dag_id.to_string(), result);
+    }
+
+    /// The most delayed calls that were ever waiting at the same time.
+    pub fn max_in_flight(&self) -> usize {
+        self.state.lock().unwrap().max_in_flight
+    }
+
+    /// Every `list_dag_runs_batch` query so far, oldest first.
+    pub fn batch_queries(&self) -> Vec<BatchRunQuery> {
+        self.state.lock().unwrap().batch_queries.clone()
+    }
+
+    async fn delayed(&self) {
+        struct Guard<'a>(&'a FakeClient);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap().in_flight -= 1;
+            }
+        }
+        let delay = {
+            let mut s = self.state.lock().unwrap();
+            s.in_flight += 1;
+            s.max_in_flight = s.max_in_flight.max(s.in_flight);
+            s.delay
+        };
+        let _guard = Guard(self);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+
     /// Every call so far, oldest first, as `"method arg=value …"`.
     pub fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
@@ -129,6 +179,7 @@ impl AirflowClient for FakeClient {
     }
 
     async fn list_dags(&self) -> Result<Vec<Dag>, ClientError> {
+        self.delayed().await;
         self.record("list_dags".into(), |s| &s.list_dags)
     }
 
@@ -145,6 +196,15 @@ impl AirflowClient for FakeClient {
         dag_id: &str,
         query: &RunQuery,
     ) -> Result<Page<DagRun>, ClientError> {
+        self.delayed().await;
+        let over = self.state.lock().unwrap().runs_for_dag.get(dag_id).cloned();
+        if let Some(r) = over {
+            self.state.lock().unwrap().calls.push(format!(
+                "list_dag_runs dag_id={dag_id} limit={} offset={}",
+                query.limit, query.offset
+            ));
+            return r;
+        }
         self.record(
             format!(
                 "list_dag_runs dag_id={dag_id} limit={} offset={}",
@@ -155,6 +215,8 @@ impl AirflowClient for FakeClient {
     }
 
     async fn list_dag_runs_batch(&self, query: &BatchRunQuery) -> Result<Vec<DagRun>, ClientError> {
+        self.delayed().await;
+        self.state.lock().unwrap().batch_queries.push(query.clone());
         self.record(
             format!("list_dag_runs_batch dag_ids=[{}]", query.dag_ids.join(",")),
             |s| &s.list_dag_runs_batch,
@@ -231,6 +293,7 @@ impl AirflowClient for FakeClient {
     }
 
     async fn import_errors(&self) -> Result<Vec<ImportError>, ClientError> {
+        self.delayed().await;
         self.record("import_errors".into(), |s| &s.import_errors)
     }
 

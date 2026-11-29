@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod airflow;
 pub mod app;
+pub mod cache;
 pub mod config;
 pub mod handlers;
 pub mod logic;
 pub mod model;
 pub mod probe;
+pub mod services;
+pub mod tags_file;
 pub mod ui;
 
 pub static DEBUG: AtomicBool = AtomicBool::new(false);

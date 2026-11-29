@@ -1,0 +1,5 @@
+---
+source: src/ui/instance_bar.rs
+expression: out
+---
+airflow-tui   production   staging ✗1  demo                                     UTC · updated 4s ago

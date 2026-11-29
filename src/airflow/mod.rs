@@ -128,7 +128,7 @@ fn brief(err: &client::ClientError) -> String {
     text.chars().take(300).collect()
 }
 
-fn plain_host(url: &str) -> String {
+pub fn plain_host(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(u) => match (u.host_str(), u.port()) {
             (Some(h), Some(p)) => format!("{h}:{p}"),

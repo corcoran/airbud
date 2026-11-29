@@ -1,0 +1,24 @@
+---
+source: src/ui/render.rs
+expression: out
+---
+airflow-tui   dev   staging  production                                                          UTC
+ Instances
+ · dev         127.0.0.1:18080  not checked yet
+ · staging     stg-env          not checked yet
+ · production  prod-env         not checked yet
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↑↓ move  i next instance  r recheck  S startup  z time zone  ? help  q quit

@@ -5,6 +5,8 @@ pub const PRODUCTION: Style = Style::new().fg(Color::Red);
 pub const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
 pub const TOAST_INFO: Style = Style::new().fg(Color::Cyan);
 pub const TOAST_ERROR: Style = Style::new().fg(Color::Red);
+pub const WARNING: Style = Style::new().fg(Color::Yellow);
+pub const OK: Style = Style::new().fg(Color::Green);
 pub const DIM: Style = Style::new().fg(Color::DarkGray);
 pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 

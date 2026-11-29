@@ -7,3 +7,4 @@ instances:
     source:
       dags: demo/dags
       remote_dags: /opt/airflow/dags
+hide_tags_matching: '^DEMO-\d+$'

@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::{
@@ -11,22 +11,44 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
+use tokio::sync::mpsc;
+
+use crate::airflow;
+use crate::cache::{Cache, SaveQueue};
 use crate::config::Config;
 use crate::debug_log;
 use crate::handlers::{
+    cache::save,
     keyboard::{KeyOutcome, handle_key},
+    responses::apply,
     terminal::{handle_run_result, handle_spawn_error},
 };
 use crate::logic;
-use crate::model::{Model, TerminalRequest};
+use crate::logic::tags::LocalTags;
+use crate::model::{InstanceStatus, Model, TerminalRequest, WorkerCommand};
+use crate::services::instance::{Response, ResponseBody, WorkerHandle, spawn_instance_worker};
 use crate::ui;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
-const TOAST_LIFETIME: Duration = Duration::from_millis(1500);
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-pub fn run(config: Config, _cache_dir: PathBuf, vim: bool) -> Result<()> {
+pub fn run(
+    config: Config,
+    cache_dir: PathBuf,
+    vim: bool,
+    local_tags: Result<LocalTags>,
+    tags_path: PathBuf,
+) -> Result<()> {
     let mut model = Model::from_config(&config, system_tz());
     model.ui.vim_mode |= vim;
+    crate::handlers::tags::apply_loaded(&mut model, tags_path, local_tags);
+    let cache = crate::handlers::cache::open_and_load(&mut model, &cache_dir);
+
+    let runtime = tokio::runtime::Runtime::new()?;
+    let _in_runtime = runtime.enter();
+    let (responses_tx, mut responses) = mpsc::unbounded_channel();
+    model.start();
+    let workers = spawn_workers(&config, &mut model, &responses_tx);
+    dispatch(&mut model, &workers);
 
     install_panic_hook();
     let mut terminal = match enter_terminal() {
@@ -37,9 +59,64 @@ pub fn run(config: Config, _cache_dir: PathBuf, vim: bool) -> Result<()> {
         }
     };
 
-    let result = run_loop(&mut terminal, &mut model);
+    let result = run_loop(
+        &mut terminal,
+        &mut model,
+        &mut responses,
+        &workers,
+        cache.as_ref(),
+    );
     restore_terminal();
+    runtime.shutdown_background();
     result
+}
+
+/// One slot per instance. An instance whose client can't be built has no
+/// worker and shows the failure in the startup panel.
+fn spawn_workers(
+    config: &Config,
+    model: &mut Model,
+    responses: &mpsc::UnboundedSender<Response>,
+) -> Vec<Option<WorkerHandle>> {
+    let refresh = Duration::from_secs(config.refresh_seconds);
+    config
+        .instances
+        .iter()
+        .enumerate()
+        .map(|(index, cfg)| match airflow::build_client(cfg) {
+            Ok(client) => Some(spawn_instance_worker(
+                index,
+                cfg.clone(),
+                client,
+                responses.clone(),
+                refresh,
+            )),
+            Err(err) => {
+                debug_log(&format!("could not set up instance {}: {err:#}", cfg.name));
+                model.instances[index].status = InstanceStatus::Failed(
+                    "Couldn't set up this instance. Check its config, or run with --debug".into(),
+                );
+                None
+            }
+        })
+        .collect()
+}
+
+fn dispatch(model: &mut Model, workers: &[Option<WorkerHandle>]) {
+    for command in std::mem::take(&mut model.outbox) {
+        match command {
+            WorkerCommand::Send { instance, request } => {
+                if let Some(Some(worker)) = workers.get(instance) {
+                    worker.send(request);
+                }
+            }
+            WorkerCommand::SetActive { instance, active } => {
+                if let Some(Some(worker)) = workers.get(instance) {
+                    worker.set_active(active);
+                }
+            }
+        }
+    }
 }
 
 fn enter_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
@@ -85,6 +162,30 @@ fn install_panic_hook() {
 fn run_loop<B: ratatui::backend::Backend + Write>(
     terminal: &mut Terminal<B>,
     model: &mut Model,
+    responses: &mut mpsc::UnboundedReceiver<Response>,
+    workers: &[Option<WorkerHandle>],
+    cache: Option<&Cache>,
+) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
+    let mut saves = SaveQueue::new();
+    let result = run_loop_inner(terminal, model, responses, workers, cache, &mut saves);
+    if let Some(cache) = cache {
+        for index in saves.take_all() {
+            save(cache, model, index);
+        }
+    }
+    result
+}
+
+fn run_loop_inner<B: ratatui::backend::Backend + Write>(
+    terminal: &mut Terminal<B>,
+    model: &mut Model,
+    responses: &mut mpsc::UnboundedReceiver<Response>,
+    workers: &[Option<WorkerHandle>],
+    cache: Option<&Cache>,
+    saves: &mut SaveQueue,
 ) -> Result<()>
 where
     B::Error: Send + Sync + 'static,
@@ -92,10 +193,28 @@ where
     loop {
         run_terminal_requests(terminal, model)?;
         model.now = chrono::Utc::now();
+        while let Ok(response) = responses.try_recv() {
+            let index = response.instance;
+            let fills_cache = matches!(
+                response.body,
+                ResponseBody::DagList { .. } | ResponseBody::RecentRuns(_)
+            );
+            apply(model, response);
+            // Runs that arrive before any live list would re-save the old snapshot
+            if fills_cache && model.instances.get(index).is_some_and(|i| !i.stale) {
+                saves.mark(index);
+            }
+        }
+        if let Some(cache) = cache {
+            for index in saves.due(Instant::now()) {
+                save(cache, model, index);
+            }
+        }
+        dispatch(model, workers);
         model
             .ui
             .toasts
-            .retain(|toast| toast.shown_at.elapsed() < TOAST_LIFETIME);
+            .retain(|toast| toast.shown_at.elapsed() < toast.lifetime());
 
         terminal.draw(|f| ui::render(f, model))?;
 
@@ -106,6 +225,7 @@ where
             if handle_key(model, key) == KeyOutcome::Quit {
                 return Ok(());
             }
+            dispatch(model, workers);
         }
     }
 }

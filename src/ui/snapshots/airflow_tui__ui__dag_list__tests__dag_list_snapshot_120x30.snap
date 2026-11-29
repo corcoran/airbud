@@ -1,0 +1,34 @@
+---
+source: src/ui/dag_list.rs
+expression: "draw(&loaded(), 120, 30)"
+---
+airflow-tui   demo                                                                                  UTC · updated 0s ago
+ ⚠ Import error  broken_dag.py:2  ModuleNotFoundError: No module named 'nope'
+ tags  0 all  1 weather 2  2 caiso 1  3 ddr 1  4 geo 1  5 ieso 1  6 pricing 1
+   DAG                                sched     last run       last 10     next run     tags
+ failing now
+ ✗ broken_dag                         manual    —              —           —
+ ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗    tmrw 06:00   ddr
+ ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗        tmrw 02:05   weather
+ failed in the last 24h, ok now
+ ! price_data_5_mins                  2m        ■ 09:08 1m     ■           09:12        ✗2 24h  caiso pricing
+ everything else
+   address_geocoding                  04:00     ■ 04:00 52m    ■           tmrw 04:00   geo
+   never_run                          manual    —              —           —
+ ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶          10:05        ieso
+ ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■           —            weather
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+⏎ open  ↑↓ move  g/G ends  0–9 tag  # tags  T edit tags  P paused  i instance  S startup  z time zone  ? help  q quit

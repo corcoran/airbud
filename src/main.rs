@@ -11,6 +11,9 @@ struct Args {
     /// Config file (default: airflow-tui/config.yaml in your config directory)
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Local tags file (default: tags.yaml next to the config file)
+    #[arg(long)]
+    tags: Option<PathBuf>,
     /// Cache directory (default: airflow-tui in your cache directory)
     #[arg(long)]
     cache_dir: Option<PathBuf>,
@@ -70,12 +73,17 @@ fn main() {
         }
         return;
     }
+    let tags_path = args
+        .tags
+        .clone()
+        .unwrap_or_else(|| airflow_tui::tags_file::default_path(&path));
+    let local_tags = airflow_tui::tags_file::load(&tags_path);
     let cache_dir = args.cache_dir.clone().unwrap_or_else(|| {
         dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("airflow-tui")
     });
-    if let Err(err) = airflow_tui::app::run(config, cache_dir, args.vim) {
+    if let Err(err) = airflow_tui::app::run(config, cache_dir, args.vim, local_tags, tags_path) {
         eprintln!("{err:#}");
         std::process::exit(1);
     }

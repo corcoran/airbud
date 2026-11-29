@@ -2,7 +2,7 @@
 # Usage: demo/shot.sh NAME [--config FILE] [VHS commands...]
 # Each VHS command is one argument, written to the tape as is:
 #   demo/shot.sh help --config demo/e2e.yaml 'Type "?"' 'Sleep 500ms'
-# Writes demo/.run/shots/NAME.png. Binary: $AIRFLOW_TUI_BIN (default target/release/airflow-tui).
+# Writes demo/.run/shots/NAME.png (retries up to 3 times: vhs sometimes drops it). Binary: $AIRFLOW_TUI_BIN (default target/release/airflow-tui).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -60,6 +60,7 @@ tapedir=$(mktemp -d "${TMPDIR:-/tmp}/airflow-tui-shot.XXXXXX")
 tape=$tapedir/shot.tape
 trap 'rm -rf "$tapedir"' EXIT
 {
+  echo "Output \"$tapedir/out.gif\""
   echo 'Set Shell bash'
   echo 'Set Width 1440'
   echo 'Set Height 900'
@@ -75,6 +76,14 @@ trap 'rm -rf "$tapedir"' EXIT
   echo "Screenshot demo/.run/shots/$name.png"
 } > "$tape"
 
-vhs "$tape"
+# vhs sometimes finishes without writing the screenshot, with no error. Without
+# an Output line it dropped about half of the runs; with one it still drops the
+# odd run under load. Retry rather than fail.
+rm -f "demo/.run/shots/$name.png"
+for attempt in 1 2 3; do
+  vhs "$tape" || true
+  [ -f "demo/.run/shots/$name.png" ] && break
+  echo "vhs wrote no screenshot (attempt $attempt of 3)" >&2
+done
 test -f "demo/.run/shots/$name.png" || { echo "vhs wrote no screenshot" >&2; exit 1; }
 echo "wrote demo/.run/shots/$name.png"

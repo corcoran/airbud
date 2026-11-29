@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    Home,
+    DagList { selected: usize, hide_paused: bool },
+    DagDetails { dag_id: String },
     Help,
 }
 
@@ -12,7 +13,10 @@ pub struct Nav {
 impl Nav {
     pub fn new() -> Nav {
         Nav {
-            stack: vec![Screen::Home],
+            stack: vec![Screen::DagList {
+                selected: 0,
+                hide_paused: false,
+            }],
         }
     }
 
@@ -29,8 +33,40 @@ impl Nav {
         }
     }
 
+    /// The screen under any help overlay.
+    pub fn base(&self) -> &Screen {
+        self.stack
+            .iter()
+            .rev()
+            .find(|s| **s != Screen::Help)
+            .expect("the stack always holds the root screen")
+    }
+
+    /// The root screen is always the DAG list.
+    pub fn list(&self) -> (usize, bool) {
+        match self.stack.first() {
+            Some(Screen::DagList {
+                selected,
+                hide_paused,
+            }) => (*selected, *hide_paused),
+            _ => unreachable!("the root screen is the DAG list"),
+        }
+    }
+
+    pub fn list_mut(&mut self) -> (&mut usize, &mut bool) {
+        match self.stack.first_mut() {
+            Some(Screen::DagList {
+                selected,
+                hide_paused,
+            }) => (selected, hide_paused),
+            _ => unreachable!("the root screen is the DAG list"),
+        }
+    }
+
     pub fn current(&self) -> &Screen {
-        self.stack.last().expect("the stack always holds Home")
+        self.stack
+            .last()
+            .expect("the stack always holds the root screen")
     }
 }
 

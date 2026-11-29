@@ -1,39 +1,38 @@
-use chrono_tz::Tz;
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Layout},
+    layout::{Constraint, Layout},
     text::Line,
     widgets::Paragraph,
 };
 
 use crate::model::{Model, Screen};
-use crate::ui::{dialogs, home, legend, theme, toast};
+use crate::ui::{dag_list, dialogs, instance_bar, legend, startup, theme, toast};
 
 pub fn render(f: &mut Frame, model: &Model) {
-    let [header, body, footer] = Layout::vertical([
+    let banner = model.selected_instance().and_then(|i| i.banner.as_deref());
+    let [bar, banner_row, body, footer] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(u16::from(banner.is_some())),
         Constraint::Min(0),
         Constraint::Length(1),
     ])
     .areas(f.area());
 
-    f.render_widget(
-        Paragraph::new(Line::styled("airflow-tui", theme::HEADER)),
-        header,
-    );
-    let zone = if model.tz == Tz::UTC {
-        "UTC".to_string()
-    } else if model.tz == model.local_tz {
-        "local".to_string()
+    instance_bar::render(f, bar, model);
+    if let Some(text) = banner {
+        f.render_widget(
+            Paragraph::new(Line::styled(text, theme::WARNING)),
+            banner_row,
+        );
+    }
+    if startup::visible(model) {
+        startup::render(f, body, model);
     } else {
-        model.tz.name().to_string()
-    };
-    f.render_widget(
-        Paragraph::new(Line::styled(zone, theme::DIM)).alignment(Alignment::Right),
-        header,
-    );
-
-    home::render(f, body, model);
+        match model.nav.base() {
+            Screen::DagDetails { dag_id } => dag_list::render_details(f, body, model, dag_id),
+            _ => dag_list::render(f, body, model),
+        }
+    }
     legend::render(f, footer, model);
     if *model.nav.current() == Screen::Help {
         dialogs::render_help(f, f.area(), model);
@@ -63,7 +62,7 @@ mod tests {
     }
 
     #[test]
-    fn home_lists_instances_in_config_order() {
+    fn startup_panel_lists_instances_in_config_order() {
         let m = model(false);
         let out = render_to_string(100, 20, |f| render(f, &m));
         insta::assert_snapshot!(out);
@@ -83,11 +82,47 @@ mod tests {
     fn help_overlay_lists_keys() {
         let mut m = model(false);
         m.nav.push(Screen::Help);
-        let out = render_to_string(100, 20, |f| render(f, &m));
-        for key in ["Esc", "move", "next instance", "UTC", "quit"] {
+        let out = render_to_string(100, 24, |f| render(f, &m));
+        for key in [
+            "Esc",
+            "move",
+            "next instance",
+            "check the selected",
+            "UTC",
+            "quit",
+        ] {
             assert!(out.contains(key), "help is missing {key:?}:\n{out}");
         }
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn help_shows_the_version_warning_under_its_instance() {
+        let mut m = model(false);
+        m.nav.push(Screen::Help);
+        m.instances[0].status = crate::model::InstanceStatus::Ok {
+            dag_count: 3,
+            version: "2.9.0".into(),
+        };
+        m.instances[0].version_warning =
+            Some("Airflow 2.9.0 is older than 2.10. Some details may be missing.".into());
+        let out = render_to_string(100, 30, |f| render(f, &m));
+        assert!(out.contains("Airflow 2.9.0 is older than 2.10"), "{out}");
+    }
+
+    #[test]
+    fn stale_banner_is_drawn_under_the_bar() {
+        let mut m = model(false);
+        m.instances[0].banner =
+            Some("Couldn't refresh: can't reach Airflow. Showing data from 10:42.".into());
+        let out = render_to_string(100, 20, |f| render(f, &m));
+        assert_eq!(
+            out.lines().nth(1).unwrap(),
+            "Couldn't refresh: can't reach Airflow. Showing data from 10:42."
+        );
+        m.selected = 1;
+        let out = render_to_string(100, 20, |f| render(f, &m));
+        assert!(!out.contains("Couldn't refresh"));
     }
 
     #[test]
