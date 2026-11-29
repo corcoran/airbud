@@ -31,6 +31,9 @@
 //!   given DAG ids and the runs' start window, plus one for their queued runs. `LoadDayCounts` answers with one
 //!   `DayCounts`: two `limit=1` run calls whose `total_entries` are the counts.
 //!   Neither refreshes by itself.
+//! - `LoadVariables`, `LoadConnections` and `LoadConnection` answer one
+//!   request each, like the other loads. They never refresh by themselves.
+//! - `MintWebLogin` answers one `WebLogin` and never refreshes by itself.
 //! - Failures in the last 24 h come from one batch call and are sent as
 //!   per-DAG counts. A refresh's last response is sent after its request key
 //!   is freed, so the app may re-send the request at once.
@@ -44,9 +47,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use tokio::sync::{Semaphore, mpsc, watch};
 
-use crate::airflow::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey};
+use crate::airflow::client::{
+    AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
+};
 use crate::airflow::types::{
-    Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance, XComEntry,
+    Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance,
+    Variable, XComEntry,
 };
 use crate::cache::DayCounts;
 use crate::config::InstanceConfig;
@@ -122,6 +128,17 @@ pub enum Request {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     },
+    LoadVariables,
+    LoadConnections,
+    /// One connection by id. The list leaves out `extra`; this has it.
+    LoadConnection(String),
+    /// One run by id, to tell whether it exists.
+    LoadRun {
+        dag_id: String,
+        run_id: String,
+    },
+    /// A fresh web UI login link. MWAA only.
+    MintWebLogin,
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
     /// and how many of those failed. `finished` says the day will not change
     /// any more; the answer carries it back.
@@ -178,6 +195,14 @@ pub enum RequestKey {
         dag_id: String,
         day: NaiveDate,
         zone: Tz,
+    },
+    Variables,
+    Connections,
+    Connection(String),
+    WebLogin,
+    Run {
+        dag_id: String,
+        run_id: String,
     },
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
@@ -236,6 +261,14 @@ impl Request {
                 dag_id: dag_id.clone(),
                 day: *day,
                 zone: *zone,
+            },
+            Request::LoadVariables => RequestKey::Variables,
+            Request::LoadConnections => RequestKey::Connections,
+            Request::LoadConnection(id) => RequestKey::Connection(id.clone()),
+            Request::MintWebLogin => RequestKey::WebLogin,
+            Request::LoadRun { dag_id, run_id } => RequestKey::Run {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
             },
         }
     }
@@ -328,6 +361,18 @@ pub enum ResponseBody {
         zone: Tz,
         counts: DayCounts,
         finished: bool,
+    },
+    /// Values are in plain text. They go to the open screen only: never to the
+    /// cache or the debug log.
+    Variables(Vec<Variable>),
+    Connections(Vec<Connection>),
+    Connection(Box<Connection>),
+    /// The link carries a token: `Debug` leaves it out, and it goes nowhere but the browser.
+    WebLogin(WebLogin),
+    /// The run exists.
+    Run {
+        dag_id: String,
+        run_id: String,
     },
     Error {
         request: RequestKey,
@@ -605,6 +650,36 @@ async fn run(
                 Request::LoadWeekRuns { dag_ids, from, to } => {
                     or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
                 }
+                Request::LoadVariables => or_error(
+                    key,
+                    ctx.gated(ctx.client.list_variables())
+                        .await
+                        .map(ResponseBody::Variables),
+                ),
+                Request::LoadConnections => or_error(
+                    key,
+                    ctx.gated(ctx.client.list_connections())
+                        .await
+                        .map(ResponseBody::Connections),
+                ),
+                Request::LoadConnection(id) => or_error(
+                    key,
+                    ctx.gated(ctx.client.connection(&id))
+                        .await
+                        .map(|c| ResponseBody::Connection(Box::new(c))),
+                ),
+                Request::LoadRun { dag_id, run_id } => or_error(
+                    key,
+                    ctx.gated(ctx.client.dag_run(&dag_id, &run_id))
+                        .await
+                        .map(|_| ResponseBody::Run { dag_id, run_id }),
+                ),
+                Request::MintWebLogin => or_error(
+                    key,
+                    ctx.gated(ctx.client.web_login())
+                        .await
+                        .map(ResponseBody::WebLogin),
+                ),
                 Request::LoadDayCounts {
                     dag_id,
                     day,
@@ -1408,6 +1483,132 @@ mod tests {
             panic!("no Error")
         };
         assert!(matches!(request, RequestKey::WeekRuns { .. }));
+    }
+
+    fn variable(key: &str) -> crate::airflow::types::Variable {
+        crate::airflow::types::Variable {
+            key: key.into(),
+            value: Some("v".into()),
+            description: None,
+        }
+    }
+
+    fn connection(id: &str) -> crate::airflow::types::Connection {
+        crate::airflow::types::Connection {
+            connection_id: id.into(),
+            conn_type: "http".into(),
+            host: None,
+            schema: None,
+            login: None,
+            port: None,
+            description: None,
+            extra: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn variables_and_connections_each_answer_one_response() {
+        let f = fake(0);
+        f.set_list_variables(Ok(vec![variable("a")]));
+        f.set_list_connections(Ok(vec![connection("c1"), connection("c2")]));
+        f.set_connection(Ok(connection("c1")));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadVariables);
+        let ResponseBody::Variables(vars) = rx.recv().await.unwrap().body else {
+            panic!("no Variables")
+        };
+        assert_eq!(vars.len(), 1);
+        h.send(Request::LoadConnections);
+        let ResponseBody::Connections(conns) = rx.recv().await.unwrap().body else {
+            panic!("no Connections")
+        };
+        assert_eq!(conns.len(), 2);
+        h.send(Request::LoadConnection("c1".into()));
+        let ResponseBody::Connection(conn) = rx.recv().await.unwrap().body else {
+            panic!("no Connection")
+        };
+        assert_eq!(conn.connection_id, "c1");
+        assert!(f.calls().contains(&"connection id=c1".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_run_answers_found_or_an_error_keyed_by_the_run() {
+        let f = fake(0);
+        f.set_dag_run(Ok(serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": "r", "run_type": "scheduled", "state": "success",
+        }))
+        .unwrap()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let ask = || Request::LoadRun {
+            dag_id: "d".into(),
+            run_id: "r".into(),
+        };
+        h.send(ask());
+        assert!(matches!(
+            rx.recv().await.unwrap().body,
+            ResponseBody::Run { ref run_id, .. } if run_id == "r"
+        ));
+        f.set_dag_run(Err(ClientError::NotFound));
+        h.send(ask());
+        let ResponseBody::Error { request, error } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert_eq!(
+            request,
+            RequestKey::Run {
+                dag_id: "d".into(),
+                run_id: "r".into()
+            }
+        );
+        assert_eq!(error, ClientError::NotFound);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn web_login_request_answers_with_the_login_or_an_error() {
+        let f = fake(0);
+        f.set_web_login(Ok(crate::airflow::client::WebLogin {
+            origin: "https://h".into(),
+            login_url: "https://h/aws_mwaa/aws-console-sso?login=true#tok".into(),
+        }));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::MintWebLogin);
+        let ResponseBody::WebLogin(login) = rx.recv().await.unwrap().body else {
+            panic!("no WebLogin")
+        };
+        assert_eq!(login.origin, "https://h");
+        assert!(login.login_url.ends_with("#tok"));
+
+        f.set_web_login(Err(ClientError::Login(
+            crate::airflow::client::LoginError::CredentialsExpired,
+        )));
+        h.send(Request::MintWebLogin);
+        let body = rx.recv().await.unwrap().body;
+        assert!(matches!(
+            body,
+            ResponseBody::Error {
+                request: RequestKey::WebLogin,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_variables_load_sends_an_error_keyed_by_it() {
+        let f = fake(0);
+        f.set_list_variables(Err(ClientError::Forbidden));
+        f.set_list_connections(Err(ClientError::Network("down".into())));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadVariables);
+        let ResponseBody::Error { request, error } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert_eq!(request, RequestKey::Variables);
+        assert!(matches!(error, ClientError::Forbidden));
+        h.send(Request::LoadConnections);
+        let ResponseBody::Error { request, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert_eq!(request, RequestKey::Connections);
     }
 
     #[tokio::test(start_paused = true)]

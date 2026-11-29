@@ -3,6 +3,8 @@ pub mod log;
 pub mod nav;
 pub mod today;
 pub mod ui;
+pub mod varconn;
+pub mod web;
 pub mod week;
 
 use std::collections::{HashMap, HashSet};
@@ -27,9 +29,11 @@ use crate::services::instance::{Request, RequestKey};
 
 pub use code::CodeState;
 pub use log::LogState;
-pub use nav::{GridCursor, Nav, Screen};
+pub use nav::{GridCursor, Nav, Resume, RunCheck, Screen};
 pub use today::{TodayLoad, TodayState};
 pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
+pub use varconn::{Detail, Loaded, VarConnState};
+pub use web::WebState;
 pub use week::{DayEntry, WeekState};
 
 pub struct Model {
@@ -51,9 +55,18 @@ pub struct Model {
     pub log: LogState,
     /// The source of the open code screen.
     pub code: CodeState,
+    /// What the open variables or connections screen shows.
+    pub varconn: VarConnState,
     /// `editor` from the config. `$VISUAL` and `$EDITOR` come after it.
     pub editor: Option<String>,
     pub clipboard_command: Option<String>,
+    /// `open_command` from the config. The platform's opener is the default.
+    pub open_command: Option<String>,
+    /// Opening pages in the web UI.
+    pub web: WebState,
+    /// What a switch to another instance still has to load or check once the
+    /// instance has answered.
+    pub resume: Option<Resume>,
     /// Where the pager's temporary file goes.
     pub cache_dir: PathBuf,
 }
@@ -113,6 +126,8 @@ pub struct InstanceState {
     pub production: bool,
     pub read_only: bool,
     pub mwaa: bool,
+    /// Where the web UI of a plain Airflow instance is, without a trailing slash.
+    pub web_base: Option<String>,
     /// What the startup panel shows after the name: the MWAA environment or `host:port`.
     pub detail: String,
     /// Where the DAG files live on the Airflow side. Import error paths are shown relative to it.
@@ -329,8 +344,12 @@ impl Model {
             outbox: Vec::new(),
             log: LogState::default(),
             code: CodeState::default(),
+            varconn: VarConnState::default(),
             editor: config.editor.clone(),
             clipboard_command: config.clipboard_command.clone(),
+            open_command: config.open_command.clone(),
+            web: WebState::default(),
+            resume: None,
             cache_dir: dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("airflow-tui"),
@@ -375,14 +394,6 @@ impl Model {
             instance: index,
             active: true,
         });
-        // Until the screens keep your place across instances, the old DAG
-        // is not shown under the new instance.
-        while matches!(
-            self.nav.current(),
-            Screen::DagDetails { .. } | Screen::TaskLog { .. } | Screen::Code { .. }
-        ) {
-            self.nav.pop();
-        }
         let (cursor, _) = self.nav.list_mut();
         *cursor = 0;
         self.ui.selected_dag = None;
@@ -390,6 +401,11 @@ impl Model {
         self.tags.frozen = None;
         self.ui.banner_focus = false;
         self.ui.list_offset.set(0);
+        self.reload_base_screen();
+    }
+
+    /// Starts the instance-wide screen on top from the beginning, with the selected instance's data.
+    pub fn reload_base_screen(&mut self) {
         if let Screen::Today { scroll_row, .. } = self.nav.base_mut() {
             *scroll_row = 0;
             self.ui.today_selected = None;
@@ -401,6 +417,12 @@ impl Model {
             self.ui.week_selected = None;
             self.ui.week_offset.set(0);
             self.request_week(false);
+        }
+        if let Screen::Variables { selected } | Screen::Connections { selected } =
+            self.nav.base_mut()
+        {
+            *selected = 0;
+            self.reload_varconn();
         }
     }
 
@@ -544,6 +566,12 @@ impl Model {
         let Screen::DagDetails { dag_id, .. } = self.nav.base().clone() else {
             return;
         };
+        self.request_dag_loads(dag_id);
+        self.refresh_panel();
+    }
+
+    /// Asks the selected instance for the DAG, its warnings and its newest runs.
+    pub fn request_dag_loads(&mut self, dag_id: String) {
         let limit = self.run_limit(&dag_id);
         self.send_selected(Request::LoadDagDetails {
             dag_id: dag_id.clone(),
@@ -556,7 +584,6 @@ impl Model {
             before: None,
             limit,
         });
-        self.refresh_panel();
     }
 
     /// The task instance under the grid cursor, with the instance picked from a mapped list.
@@ -828,11 +855,18 @@ impl Model {
 
     /// Asks for the task instances of exactly the runs on screen.
     pub fn request_visible_tis(&mut self) {
-        let Screen::DagDetails {
+        // The last details screen, so a log or code screen on top of it doesn't stop its grid loading
+        let Some(Screen::DagDetails {
             dag_id,
             cursor,
             scroll,
-        } = self.nav.base().clone()
+        }) = self
+            .nav
+            .stack
+            .iter()
+            .rev()
+            .find(|s| matches!(s, Screen::DagDetails { .. }))
+            .cloned()
         else {
             return;
         };
@@ -901,6 +935,10 @@ impl InstanceState {
             host: detail.clone(),
             detail,
             source: instance.source.clone(),
+            web_base: match &instance.kind {
+                InstanceKind::Airflow { url, .. } => Some(url.trim_end_matches('/').to_string()),
+                InstanceKind::Mwaa { .. } => None,
+            },
             remote_dags: instance
                 .source
                 .as_ref()

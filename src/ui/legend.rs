@@ -1,6 +1,6 @@
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
-use crate::model::{Dialog, Model, Overlay, Screen};
+use crate::model::{Detail, Dialog, Model, Overlay, Screen};
 use crate::ui::{startup, theme};
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
@@ -35,6 +35,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Screen::Code { .. } => code_legend(area.width),
             Screen::Today { .. } => today_legend(model.ui.vim_mode, area.width),
             Screen::Week { .. } => week_legend(model.ui.vim_mode, area.width),
+            Screen::Variables { .. } | Screen::Connections { .. } => {
+                varconn_legend(model, area.width)
+            }
             _ if model.ui.banner_focus => {
                 format!("⏎ show error  {moves}  i instance  z time zone  ? help  q quit")
             }
@@ -102,6 +105,35 @@ fn week_legend(vim: bool, width: u16) -> String {
     options.iter().find(fits).unwrap_or(&options[2]).clone()
 }
 
+/// The variables and connections keys, cut down step by step to fit `width`.
+fn varconn_legend(model: &Model, width: u16) -> String {
+    let variables = matches!(model.nav.base(), Screen::Variables { .. });
+    let options: [&str; 3] = match (&model.varconn.detail, variables) {
+        (Some(Detail::Variable { .. }), _) => [
+            "↑↓ scroll  r reveal  y copy value  Esc back",
+            "↑↓  r  y  Esc back",
+            "Esc back",
+        ],
+        (Some(Detail::Connection { .. }), _) => [
+            "↑↓ scroll  r reveal  Esc back",
+            "↑↓  r  Esc back",
+            "Esc back",
+        ],
+        (None, true) => [
+            "⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help",
+            "⏎ view  y copy  r reveal  Tab  Esc back",
+            "⏎  y  r  Tab  Esc back",
+        ],
+        (None, false) => [
+            "⏎ view  ↑↓ move  Tab variables  Esc back  ? help",
+            "⏎ view  Tab  Esc back",
+            "⏎  Tab  Esc back",
+        ],
+    };
+    let fits = |s: &&&str| s.chars().count() <= usize::from(width);
+    (*options.iter().find(fits).unwrap_or(&options[2])).to_string()
+}
+
 /// The details keys, cut down step by step to fit `width`.
 fn details_legend(vim: bool, width: u16) -> String {
     let log = if vim { "L" } else { "l" };
@@ -146,6 +178,27 @@ mod tests {
         }
         assert!(super::details_legend(false, 70).chars().count() <= 70);
         assert!(super::details_legend(true, 120).starts_with("↔/hl run  ↑↓/jk task"));
+    }
+
+    #[test]
+    fn the_variables_legend_names_reveal_and_copy_and_shrinks_to_fit() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.nav.push(crate::model::Screen::Variables { selected: 0 });
+        assert_eq!(
+            super::varconn_legend(&m, 120),
+            "⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help"
+        );
+        let narrow = super::varconn_legend(&m, 50);
+        assert!(
+            narrow.contains("Esc back") && narrow.chars().count() <= 50,
+            "{narrow}"
+        );
+        m.nav.pop();
+        m.nav
+            .push(crate::model::Screen::Connections { selected: 0 });
+        assert!(super::varconn_legend(&m, 120).contains("Tab variables"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ instances:
   # It never asks for or stores AWS credentials.
   - name: production
     kind: mwaa
-    environment: production-electivire-airflow
+    environment: my-mwaa-env
     region: us-east-1
     # AWS profile to use. If it is not set, the standard AWS credential chain is used.
     aws_profile: default
@@ -18,19 +18,19 @@ instances:
     # Optional. Lets airflow-tui find your local copy of the DAG files.
     source:
       # Local folder that matches Airflow's dags folder
-      dags: ~/Peak/airflow-electivire/dags
+      dags: ~/work/my-airflow-repo/dags
       # Airflow's dags folder on the server (default for MWAA: /usr/local/airflow/dags)
       # remote_dags: /usr/local/airflow/dags
       # Extra prefix mappings. The longest match wins.
       paths:
-        "s3://example-data-lake/pyspark": ~/Peak/spark-electivire/pyspark
+        "s3://example-data-lake/pyspark": ~/work/my-spark-repo/pyspark
 
   - name: staging
     kind: mwaa
-    environment: staging-electivire-airflow
+    environment: my-mwaa-env-staging
     region: us-east-1
     source:
-      dags: ~/Peak/airflow-electivire/dags
+      dags: ~/work/my-airflow-repo/dags
 
   # Plain Airflow 2.x with basic auth
   - name: demo

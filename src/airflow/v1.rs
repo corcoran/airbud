@@ -10,7 +10,9 @@ use url::Url;
 use urlencoding::encode;
 
 use super::auth::Auth;
-use super::client::{AirflowClient, BatchRunQuery, ClientError, LoginError, RunQuery, TiKey};
+use super::client::{
+    AirflowClient, BatchRunQuery, ClientError, LoginError, RunQuery, TiKey, WebLogin,
+};
 use super::mwaa::origin;
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -239,6 +241,14 @@ impl AirflowClient for V1Client {
         Ok(page.items)
     }
 
+    async fn dag_run(&self, dag_id: &str, run_id: &str) -> Result<DagRun, ClientError> {
+        self.get(
+            &format!("/dags/{}/dagRuns/{}", seg(dag_id), seg(run_id)),
+            &[],
+        )
+        .await
+    }
+
     async fn list_dag_runs(
         &self,
         dag_id: &str,
@@ -456,6 +466,13 @@ impl AirflowClient for V1Client {
     async fn connection(&self, id: &str) -> Result<Connection, ClientError> {
         self.get(&format!("/connections/{}", seg(id)), &[]).await
     }
+
+    async fn web_login(&self) -> Result<WebLogin, ClientError> {
+        match &self.auth {
+            Auth::Mwaa(session) => session.web_ui_login().await.map_err(login_err),
+            Auth::Basic { .. } => Err(ClientError::NotFound),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -577,6 +594,43 @@ mod tests {
         assert_eq!(
             reqs[0].url.path(),
             "/api/v1/dags/reports_ingest/dagRuns/scheduled__2026-11-28T06%3A00%3A00%2B00%3A00/taskInstances/load_rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn dag_run_gets_one_run_with_both_ids_encoded() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/dags/my%20dag/dagRuns/scheduled__2026-11-28T06%3A00%3A00%2B00%3A00",
+            ))
+            .respond_with(json_body(
+                r#"{"dag_id":"my dag","dag_run_id":"scheduled__2026-11-28T06:00:00+00:00","state":"success","run_type":"scheduled"}"#,
+            ))
+            .mount(&server)
+            .await;
+        let run = client(&server)
+            .dag_run("my dag", "scheduled__2026-11-28T06:00:00+00:00")
+            .await
+            .unwrap();
+        assert_eq!(run.dag_run_id, "scheduled__2026-11-28T06:00:00+00:00");
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(
+            reqs[0].url.path(),
+            "/api/v1/dags/my%20dag/dagRuns/scheduled__2026-11-28T06%3A00%3A00%2B00%3A00"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_run_is_not_found() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client(&server).dag_run("a", "r").await.unwrap_err(),
+            ClientError::NotFound
         );
     }
 

@@ -7,8 +7,8 @@ use ratatui::{
 
 use crate::model::{Model, Screen};
 use crate::ui::{
-    code_view, dag_details, dag_list, dialogs, instance_bar, legend, log_view, overlay,
-    schedule_today, schedule_week, startup, theme, toast,
+    code_view, connections, dag_details, dag_list, dialogs, instance_bar, legend, log_view,
+    overlay, schedule_today, schedule_week, startup, theme, toast, variables,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
@@ -37,6 +37,8 @@ pub fn render(f: &mut Frame, model: &Model) {
             Screen::Code { .. } => code_view::render(f, body, model),
             Screen::Today { .. } => schedule_today::render(f, body, model),
             Screen::Week { .. } => schedule_week::render(f, body, model),
+            Screen::Variables { .. } => variables::render(f, body, model),
+            Screen::Connections { .. } => connections::render(f, body, model),
             _ => dag_list::render(f, body, model),
         }
     }
@@ -128,6 +130,7 @@ mod tests {
             out.contains("Esc or q") && out.contains("production"),
             "{out}"
         );
+        assert!(out.contains("web UI"), "{out}");
     }
 
     #[test]

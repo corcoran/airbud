@@ -1,0 +1,114 @@
+#![cfg(feature = "e2e")]
+//! Needs the demo Airflow: run `demo/up.sh` first.
+
+use std::path::Path;
+use std::time::Duration;
+
+use airflow_tui::dev::pty::Tui;
+
+const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const WAIT: Duration = Duration::from_secs(30);
+
+fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
+    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        140,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    (tui, cache)
+}
+
+/// Moves the cursor down until the row containing `needle` is the highlighted one.
+fn select(tui: &mut Tui, needle: &str) {
+    for _ in 0..30 {
+        if tui.inverse_at(needle) == Some(true) {
+            return;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{needle} never got the cursor:\n{}", tui.screen());
+}
+
+#[test]
+#[ignore]
+fn demo_api_key_is_hidden_until_r() {
+    let (mut tui, cache) = spawn("variables");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("v").unwrap();
+    tui.wait_for("demo_api_key", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let screen = tui.screen();
+    let row = screen.lines().find(|l| l.contains("demo_api_key")).unwrap();
+    assert!(row.contains("*** hidden"), "{screen}");
+    assert!(!screen.contains("demo-not-a-real-key"), "{screen}");
+    assert!(screen.contains("#data-alerts"), "{screen}");
+    select(&mut tui, "demo_api_key");
+    tui.send("r").unwrap();
+    tui.wait_for("demo-not-a-real-key", Duration::from_secs(5))
+        .unwrap();
+    tui.send("Up").unwrap();
+    tui.wait_gone("demo-not-a-real-key", Duration::from_secs(5))
+        .unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn a_json_variable_opens_pretty_printed() {
+    let (mut tui, cache) = spawn("variable-detail");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("v").unwrap();
+    tui.wait_for("reports_sites", WAIT).unwrap();
+    select(&mut tui, "reports_sites");
+    tui.send("Enter").unwrap();
+    tui.wait_for("Variables ▸ reports_sites", Duration::from_secs(5))
+        .unwrap();
+    let screen = tui.screen();
+    assert!(screen.lines().any(|l| l.trim() == "\"north\","), "{screen}");
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Variables ▸ reports_sites", Duration::from_secs(5))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn connections_show_their_fields_and_hide_extra_until_r() {
+    let (mut tui, cache) = spawn("connections");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("c").unwrap();
+    tui.wait_for("warehouse", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("warehouse.demo.example:5432"), "{screen}");
+    assert!(screen.contains("can't be read"), "{screen}");
+    assert!(!screen.contains("demo-password"), "{screen}");
+    assert!(screen.contains("secrets backend"), "{screen}");
+    select(&mut tui, "warehouse");
+    tui.send("Enter").unwrap();
+    tui.wait_for("Connections ▸ warehouse", Duration::from_secs(5))
+        .unwrap();
+    tui.wait_for("etl_user", Duration::from_secs(5)).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("*** hidden"), "{screen}");
+    assert!(!screen.contains("sslmode"), "{screen}");
+    tui.send("r").unwrap();
+    tui.wait_for("sslmode", Duration::from_secs(5)).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Connections ▸ warehouse", Duration::from_secs(5))
+        .unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("demo_api_key", Duration::from_secs(10))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

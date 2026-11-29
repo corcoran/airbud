@@ -54,6 +54,23 @@ impl fmt::Display for LoginError {
     }
 }
 
+/// Where to open an MWAA web UI. The login URL carries a token that works for
+/// about a minute, so `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebLogin {
+    /// `https://host`, with no path.
+    pub origin: String,
+    pub login_url: String,
+}
+
+impl fmt::Debug for WebLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebLogin")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientError {
     Unauthorized,
@@ -147,6 +164,8 @@ pub trait AirflowClient: Send + Sync {
     async fn list_dags(&self) -> Result<Vec<Dag>, ClientError>;
     async fn dag_details(&self, dag_id: &str) -> Result<DagDetails, ClientError>;
     async fn list_tasks(&self, dag_id: &str) -> Result<Vec<Task>, ClientError>;
+    /// One run, to tell whether it exists.
+    async fn dag_run(&self, dag_id: &str, run_id: &str) -> Result<DagRun, ClientError>;
     async fn list_dag_runs(
         &self,
         dag_id: &str,
@@ -183,4 +202,6 @@ pub trait AirflowClient: Send + Sync {
     async fn list_variables(&self) -> Result<Vec<Variable>, ClientError>;
     async fn list_connections(&self) -> Result<Vec<Connection>, ClientError>;
     async fn connection(&self, id: &str) -> Result<Connection, ClientError>;
+    /// A fresh login link for the web UI. Only MWAA has one.
+    async fn web_login(&self) -> Result<WebLogin, ClientError>;
 }

@@ -55,6 +55,60 @@ pub fn apply(model: &mut Model, r: Response) {
             }
             return;
         }
+        ResponseBody::Run { dag_id, run_id } => {
+            if selected {
+                crate::handlers::switch::run_answered(model, dag_id, run_id, None);
+            }
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::Run { dag_id, run_id },
+            error,
+        } => {
+            if selected {
+                crate::handlers::switch::run_answered(model, dag_id, run_id, Some(error));
+            }
+            return;
+        }
+        ResponseBody::WebLogin(login) => {
+            crate::handlers::web::on_login(model, r.instance, login.clone());
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::WebLogin,
+            error,
+        } => {
+            crate::handlers::web::on_login_error(model, r.instance, error);
+            return;
+        }
+        ResponseBody::Variables(variables) => {
+            if selected {
+                crate::handlers::varconn::apply_variables(model, variables.clone());
+            }
+            return;
+        }
+        ResponseBody::Connections(connections) => {
+            if selected {
+                crate::handlers::varconn::apply_connections(model, connections.clone());
+            }
+            return;
+        }
+        ResponseBody::Connection(connection) => {
+            if selected {
+                crate::handlers::varconn::apply_connection(model, (**connection).clone());
+            }
+            return;
+        }
+        ResponseBody::Error {
+            request:
+                request @ (RequestKey::Variables | RequestKey::Connections | RequestKey::Connection(_)),
+            error,
+        } => {
+            if selected {
+                crate::handlers::varconn::apply_error(model, request, error);
+            }
+            return;
+        }
         _ => {}
     }
     let ti_seen = match &r.body {
@@ -65,6 +119,11 @@ pub fn apply(model: &mut Model, r: Response) {
     let runs_arrived = selected && matches!(r.body, ResponseBody::Runs { .. });
     let anchors = match &r.body {
         ResponseBody::Runs { dag_id, .. } if selected => run_anchors(model, dag_id),
+        _ => None,
+    };
+    let list_arrived = selected && matches!(r.body, ResponseBody::DagList { .. });
+    let runs_dag = match &r.body {
+        ResponseBody::Runs { dag_id, .. } if selected => Some(dag_id.clone()),
         _ => None,
     };
     let tries_arrived = selected && matches!(r.body, ResponseBody::Tries { .. });
@@ -85,9 +144,23 @@ pub fn apply(model: &mut Model, r: Response) {
         if !older_page {
             model.request_visible_tis();
         }
+    } else if !older_page
+        && runs_dag.is_some_and(|dag| {
+            model
+                .nav
+                .stack
+                .iter()
+                .any(|s| matches!(s, Screen::DagDetails { dag_id, .. } if *dag_id == dag))
+        })
+    {
+        // A log or code screen is on top of the details grid
+        model.request_visible_tis();
     }
     if runs_arrived {
         crate::handlers::today::resolve_pending_run(model);
+    }
+    if list_arrived {
+        crate::handlers::switch::resume(model);
     }
     if refresh_details {
         model.refresh_details();
@@ -331,7 +404,13 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
         } => instance
             .week
             .apply_counts(dag_id, zone, day, counts, finished),
-        ResponseBody::Log { .. } | ResponseBody::Source { .. } => {}
+        ResponseBody::Log { .. }
+        | ResponseBody::Source { .. }
+        | ResponseBody::Variables(_)
+        | ResponseBody::Connections(_)
+        | ResponseBody::Connection(_)
+        | ResponseBody::WebLogin(_)
+        | ResponseBody::Run { .. } => {}
         ResponseBody::Error { request, error } => {
             // The startup panel already says why a never-loaded instance failed.
             if instance.last_refreshed.is_none()

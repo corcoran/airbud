@@ -3,7 +3,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::airflow::types::ImportError;
-use crate::handlers::{code, details, log, today, week};
+use crate::handlers::switch::switch_instance;
+use crate::handlers::{code, details, log, today, varconn, web, week};
 use crate::logic::dag_list::import_summary;
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, Model, Screen, Toast};
@@ -45,7 +46,11 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.modifiers.contains(KeyModifiers::ALT)
         && let KeyCode::Char(c @ '1'..='9') = key.code
     {
-        model.select_instance(c as usize - '1' as usize);
+        switch_instance(model, c as usize - '1' as usize);
+        return KeyOutcome::Continue;
+    }
+    if key.code == KeyCode::Char('W') {
+        web::open(model);
         return KeyOutcome::Continue;
     }
     if matches!(model.nav.base(), Screen::TaskLog { .. }) && log::key(model, key.code) {
@@ -58,6 +63,13 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         return KeyOutcome::Continue;
     }
     if matches!(model.nav.base(), Screen::Week { .. }) && week::key(model, key.code) {
+        return KeyOutcome::Continue;
+    }
+    if matches!(
+        model.nav.base(),
+        Screen::Variables { .. } | Screen::Connections { .. }
+    ) && varconn::key(model, key.code)
+    {
         return KeyOutcome::Continue;
     }
     let list_active = !model.shows_startup() && matches!(model.nav.base(), Screen::DagList { .. });
@@ -81,6 +93,8 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         KeyCode::Char('s') if list_active || in_details => model.open_today(),
         KeyCode::Char('c') if in_details => code::open(model),
+        KeyCode::Char('v') if list_active => varconn::open_variables(model),
+        KeyCode::Char('c') if list_active => varconn::open_connections(model),
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('l') if in_details && !vim => log::open(model),
         KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
@@ -109,11 +123,11 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('k') if in_details && vim => move_in_grid(model, GridMove::Up),
         KeyCode::Char('j') if in_details && vim => move_in_grid(model, GridMove::Down),
         KeyCode::Char('j' | 'k') if in_details => {}
-        KeyCode::Up => model.select_instance(previous),
-        KeyCode::Down => model.select_instance(next),
-        KeyCode::Char('k') if vim => model.select_instance(previous),
-        KeyCode::Char('j') if vim => model.select_instance(next),
-        KeyCode::Char('i') if count > 0 => model.select_instance((model.selected + 1) % count),
+        KeyCode::Up => switch_instance(model, previous),
+        KeyCode::Down => switch_instance(model, next),
+        KeyCode::Char('k') if vim => switch_instance(model, previous),
+        KeyCode::Char('j') if vim => switch_instance(model, next),
+        KeyCode::Char('i') if count > 0 => switch_instance(model, (model.selected + 1) % count),
         KeyCode::Char('r') => model.begin_check(model.selected),
         KeyCode::Char('S') => model.ui.startup_forced = !model.ui.startup_forced,
         KeyCode::Char('?') => model.nav.push(Screen::Help),
@@ -1217,16 +1231,23 @@ mod tests {
     }
 
     #[test]
-    fn switching_instance_from_details_goes_back_to_that_instances_list() {
+    fn switching_instance_from_details_keeps_the_dag_open_where_the_target_has_it() {
         let mut m = loaded(false);
         press(&mut m, KeyCode::Enter);
         press(&mut m, KeyCode::Char('i'));
         assert_eq!(m.selected, 1);
-        assert_eq!(*m.nav.current(), list_screen(0, false));
-        press(&mut m, KeyCode::Enter);
+        assert!(
+            matches!(m.nav.current(), Screen::DagDetails { dag_id, .. } if dag_id == "a1"),
+            "b has not answered yet, so the DAG stays"
+        );
+        m.instances[1].last_refreshed = Some(m.now);
+        m.instances[1].dags = vec![m.instances[0].dags[0].clone()];
+        m.resume = Some(crate::model::Resume::default());
+        crate::handlers::switch::resume(&mut m);
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
         handle_key(&mut m, KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
         assert_eq!(m.selected, 0);
-        assert!(matches!(m.nav.current(), Screen::DagList { .. }));
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
     }
 
     /// `a1`, `a2` tagged `Reports`/`reports`; `a3` tagged `prices`; `p` untagged.

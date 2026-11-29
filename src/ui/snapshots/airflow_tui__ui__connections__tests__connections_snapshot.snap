@@ -1,0 +1,16 @@
+---
+source: src/ui/connections.rs
+expression: "draw(&sample(), 100, 12)"
+---
+airflow-tui   production                                                        UTC · updated 0s ago
+ production ▸ Variables   Connections 3
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ conn id      type      host                                                 login     password
+ warehouse    postgres  warehouse.demo.example:5432                          etl_user  can't be read
+ notify_http  http      https://hooks.demo.example                           —         can't be read
+ aws_default  aws       —                                                    —         can't be read
+
+
+
+ Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here
+⏎ view  ↑↓ move  Tab variables  Esc back  ? help

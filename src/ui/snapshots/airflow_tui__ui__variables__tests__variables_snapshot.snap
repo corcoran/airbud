@@ -1,0 +1,18 @@
+---
+source: src/ui/variables.rs
+expression: "draw(&sample(), 100, 14)"
+---
+airflow-tui   production                                                        UTC · updated 0s ago
+ production ▸ Variables 4   Connections
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ key            value                                                    description
+ reports_sites  ["north", "south", "east", "west"]                       Sites the report DAGs cover
+ season_end     2026-12-31                                               Last day of the reporting …
+ demo_api_key   *** hidden · r reveals                                   Placeholder
+ alert_channel  #data-alerts
+
+
+
+
+
+⏎ view  ↑↓ move  y copy value  r reveal  Tab connections  Esc back  ? help

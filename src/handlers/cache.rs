@@ -187,4 +187,58 @@ mod tests {
         save(&cache, &m, 0);
         assert_eq!(cache.load_snapshot("a").unwrap().dags.len(), 1);
     }
+
+    #[test]
+    fn variable_and_connection_values_never_reach_the_cache() {
+        use crate::airflow::types::{Connection, Variable};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let mut m = model();
+        m.instances[0].dags = vec![dag("x")];
+        m.instances[0].last_refreshed = Some(Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap());
+        let variables = ResponseBody::Variables(vec![Variable {
+            key: "api_key".into(),
+            value: Some("needle-variable-value".into()),
+            description: None,
+        }]);
+        let connection = Connection {
+            connection_id: "warehouse".into(),
+            conn_type: "postgres".into(),
+            host: None,
+            schema: None,
+            login: Some("needle-login".into()),
+            port: None,
+            description: None,
+            extra: Some("needle-extra".into()),
+        };
+        crate::handlers::keyboard::handle_key(
+            &mut m,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('v'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        crate::handlers::responses::apply(
+            &mut m,
+            crate::services::instance::Response {
+                instance: 0,
+                body: variables.clone(),
+            },
+        );
+        save_day_counts(&cache, &m, 0, &variables);
+        save_day_counts(
+            &cache,
+            &m,
+            0,
+            &ResponseBody::Connection(Box::new(connection)),
+        );
+        save(&cache, &m, 0);
+        drop(cache);
+        let mut stored = Vec::new();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            stored.extend(std::fs::read(entry.unwrap().path()).unwrap());
+        }
+        assert!(!stored.is_empty());
+        assert!(!stored.windows(6).any(|w| w == b"needle"));
+    }
 }

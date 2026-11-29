@@ -147,3 +147,60 @@ fn i_moves_the_highlight_and_a_failed_instance_gets_no_refresh_banner() {
     tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
     assert!(!tui.screen().contains("Couldn't refresh"));
 }
+
+#[test]
+fn w_opens_url_with_open_command() {
+    let dir = std::env::temp_dir().join(format!(
+        "airflow-tui-e2e-open-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = CacheDir(dir.clone());
+    let out = dir.join("args.txt");
+    let script = dir.join("opener.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "open_command: {}\n{}",
+            script.display(),
+            std::fs::read_to_string(CONFIG).unwrap()
+        ),
+    )
+    .unwrap();
+
+    let cache = dir.join("cache");
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--cache-dir",
+            &cache.to_string_lossy(),
+        ],
+        100,
+        24,
+        &[],
+    )
+    .unwrap();
+    tui.wait_for("alpha", WAIT).unwrap();
+    tui.send("W").unwrap();
+    tui.wait_for("Opened in your browser", WAIT).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    let text = loop {
+        match std::fs::read_to_string(&out) {
+            Ok(t) if !t.is_empty() => break t,
+            _ if std::time::Instant::now() > deadline => panic!("the opener never ran"),
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    assert_eq!(text, "http://127.0.0.1:18999/home\n");
+}

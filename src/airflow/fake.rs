@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use super::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey};
+use super::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin};
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
     Task, TaskInstance, Variable, Version, XComEntry,
@@ -25,6 +25,7 @@ struct State {
     list_dags: Canned<Vec<Dag>>,
     dag_details: Canned<DagDetails>,
     list_tasks: Canned<Vec<Task>>,
+    dag_run: Canned<DagRun>,
     list_dag_runs: Canned<Page<DagRun>>,
     list_dag_runs_batch: Canned<Vec<DagRun>>,
     list_task_instances: Canned<Vec<TaskInstance>>,
@@ -43,6 +44,7 @@ struct State {
     list_variables: Canned<Vec<Variable>>,
     list_connections: Canned<Vec<Connection>>,
     connection: Canned<Connection>,
+    web_login: Canned<WebLogin>,
 }
 
 /// Returns the canned result set for a method, whatever its arguments. A method
@@ -70,6 +72,7 @@ setters! {
     set_list_dags => list_dags: Vec<Dag>,
     set_dag_details => dag_details: DagDetails,
     set_list_tasks => list_tasks: Vec<Task>,
+    set_dag_run => dag_run: DagRun,
     set_list_dag_runs => list_dag_runs: Page<DagRun>,
     set_list_dag_runs_batch => list_dag_runs_batch: Vec<DagRun>,
     set_list_task_instances => list_task_instances: Vec<TaskInstance>,
@@ -88,6 +91,7 @@ setters! {
     set_list_variables => list_variables: Vec<Variable>,
     set_list_connections => list_connections: Vec<Connection>,
     set_connection => connection: Connection,
+    set_web_login => web_login: WebLogin,
 }
 
 fn key_str(k: &TiKey) -> String {
@@ -197,6 +201,12 @@ impl AirflowClient for FakeClient {
 
     async fn list_tasks(&self, dag_id: &str) -> Result<Vec<Task>, ClientError> {
         self.record(format!("list_tasks dag_id={dag_id}"), |s| &s.list_tasks)
+    }
+
+    async fn dag_run(&self, dag_id: &str, run_id: &str) -> Result<DagRun, ClientError> {
+        self.record(format!("dag_run dag_id={dag_id} run_id={run_id}"), |s| {
+            &s.dag_run
+        })
     }
 
     async fn list_dag_runs(
@@ -334,6 +344,10 @@ impl AirflowClient for FakeClient {
 
     async fn connection(&self, id: &str) -> Result<Connection, ClientError> {
         self.record(format!("connection id={id}"), |s| &s.connection)
+    }
+
+    async fn web_login(&self) -> Result<WebLogin, ClientError> {
+        self.record("web_login".into(), |s| &s.web_login)
     }
 }
 

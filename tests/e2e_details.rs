@@ -137,3 +137,37 @@ fn code_view_lists_lib_import() {
         .unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
+
+#[test]
+#[ignore]
+fn switching_instance_keeps_the_open_dag() {
+    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-switch-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let config = cache.join("two.yaml");
+    let instance = |name: &str| {
+        format!(
+            "  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRFLOW_TUI_DEMO_PASSWORD\n"
+        )
+    };
+    std::fs::write(
+        &config,
+        format!("instances:\n{}{}", instance("demo"), instance("demo2")),
+    )
+    .unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", &config.to_string_lossy(), "--cache-dir", &arg],
+        140,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    open(&mut tui, "reports_ingest");
+    tui.wait_for("load_rows", WAIT).unwrap();
+    tui.send("i").unwrap();
+    tui.wait_for("demo2 ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("load_rows", WAIT).unwrap();
+    assert!(!tui.screen().contains("isn't on"), "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}

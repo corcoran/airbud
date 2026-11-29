@@ -1,4 +1,5 @@
 pub mod code_view;
+pub mod connections;
 pub mod dag_details;
 pub mod dag_list;
 pub mod details_panel;
@@ -14,5 +15,6 @@ pub mod startup;
 pub mod testing;
 pub mod theme;
 pub mod toast;
+pub mod variables;
 
 pub use render::render;

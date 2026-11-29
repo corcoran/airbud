@@ -1,0 +1,119 @@
+# Demo environment
+
+These scripts run airflow-tui against a throwaway Airflow with fake data, drive it with scripted keystrokes, and capture the screen. They have two jobs:
+
+- Regenerate the README images in `docs/assets/` (`record.sh`)
+- Check UI changes by looking at them, before and after, alongside the tests
+
+Nothing here touches a real Airflow, MWAA or AWS. It all runs in the `airflow-tui-demo` compose project on `127.0.0.1:18080` (login `admin` / `admin`). All runtime state lives in `demo/.run/`, and `down.sh` deletes it.
+
+## Requirements
+
+- Docker (Docker Desktop, OrbStack or colima)
+- `brew install vhs` (this also installs ttyd and ffmpeg)
+- `brew install --cask font-jetbrains-mono`
+- `jq` and `curl`
+
+On Linux the same tools work. `record.sh` and `shot.sh` check for them and print what is missing.
+
+## Regenerating README images
+
+```bash
+cargo build --release      # record.sh never builds; it runs target/release/airflow-tui
+demo/record.sh             # starts the demo, records every tape, checks the output, stops the demo
+```
+
+| Flag / env | Effect |
+|---|---|
+| `--only NAME[,NAME]` | Record just these tapes (`hero dag-list details log today week variables`) |
+| `--keep` | Leave the demo running afterwards |
+| `--reuse` | Skip `up.sh` when the demo already answers (implies `--keep`) |
+| `AIRFLOW_TUI_BIN=path` | Record a different binary |
+
+Without `--keep`, `record.sh` runs `down.sh` at the end. That deletes the seeded history, and seeding again takes about two minutes. Use `--reuse` while you iterate.
+
+`record.sh` checks that every PNG is 1440x900 and that `hero.gif` is under 8 MiB. If the GIF is too big, shorten `tapes/hero.tape`. A full run takes several minutes.
+
+Each file in `tapes/` holds only the keystrokes. `record.sh` adds the size, font, theme and the line that starts the app (against `airflow-tui.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
+
+vhs sometimes finishes without writing an image and reports no error. `record.sh` tries each tape up to three times.
+
+## Poking around by hand
+
+```bash
+demo/up.sh
+AIRFLOW_TUI_DEMO_PASSWORD=admin demo/run.sh     # extra arguments go to airflow-tui
+demo/down.sh
+```
+
+`up.sh` starts Airflow, waits until it is healthy, unpauses the DAGs and seeds the history. `run.sh` builds the working tree with the debug profile and runs it with `--debug` against `airflow-tui.yaml`. Its cache and debug log live in `demo/.run/` (log: `demo/.run/debug.log`), so your real config and cache are untouched.
+
+## For agents
+
+Look at the real binary. Three tools:
+
+- **`examples/screen`** prints the screen as text. It runs the app in a pseudo-terminal, sends keys, waits for some text and prints what is on screen:
+
+  ```bash
+  cargo build && cargo run --features e2e --example screen -- --size 100x20 --keys "i ?" --wait "Keys" -- --config demo/e2e.yaml
+  ```
+
+  Keys are space-separated names (`down`, `Enter`) or single characters. They are sent all at once, so a key can arrive before a screen has loaded. Raise `--settle-ms` for screens that load data.
+- **`tests/e2e_*.rs`** keep assertions. They use `airflow_tui::dev::pty::Tui` (`send`, `wait_for`, `wait_gone`, `screen`, `fg_at`, `wait_exit`). Tests that need the demo are `#[ignore]`; run them with `cargo test --features e2e -- --ignored`.
+- **`demo/shot.sh NAME [--config FILE] [VHS command...]`** takes a screenshot to `demo/.run/shots/NAME.png`. Each VHS command is one quoted argument:
+
+  ```bash
+  AIRFLOW_TUI_DEMO_PASSWORD=admin demo/shot.sh help --config demo/e2e.yaml 'Type "?"' 'Sleep 500ms'
+  ```
+
+  Open the PNG with an image viewer. Without `AIRFLOW_TUI_BIN` it runs `cargo build --release` first. It tries up to three times because of the vhs problem above.
+
+`demo/e2e.yaml` points at two dead ports, so it needs no demo and shows the startup screen with failed instances. `demo/airflow-tui.yaml` is the config for the running demo.
+
+## Before/after checks
+
+Use this for any change to what is drawn, once the tests pass. Build the old binary first and keep a copy:
+
+```bash
+cargo build --release
+cp target/release/airflow-tui /tmp/airflow-tui-before
+# ... make the change ...
+cargo build --release
+demo/up.sh
+export AIRFLOW_TUI_DEMO_PASSWORD=admin
+AIRFLOW_TUI_BIN=/tmp/airflow-tui-before demo/shot.sh before 'Down' 'Enter' 'Sleep 3s'
+demo/shot.sh after 'Down' 'Enter' 'Sleep 3s'
+```
+
+Compare `demo/.run/shots/before.png` and `after.png` for the intended change and for anything else that moved.
+
+## Seeded data
+
+The demo has 16 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
+
+| DAG | What it shows |
+|---|---|
+| `prices_every_2m`, `prices_every_5m` | Runs every few minutes. The 5-minute DAG fails now and then |
+| `weather_hourly`, `weather_projected`, `weather_6h` | Hourly and six-hourly DAGs. `weather_hourly` has no runs for 10:00, 11:00 and 12:00 on the seed day minus 3 days (`21 ○3` on the Week tab) |
+| `reports_ingest` | Fails with a traceback through the local helper `lib/db_helpers.py`, so the log shows underlined paths |
+| `reports_transform`, `reports_publish`, `backup_nightly` | Daily DAGs clustered at 06:00 and 06:15. `backup_nightly` has two late runs |
+| `mapped_fanout` | Mapped tasks (`1✗/12`). Always fails |
+| `sensor_wait` | A sensor that defers |
+| `manual_with_params` | Manual only, with declared params |
+| `cleanup_daily`, `digest_weekly`, `billing_monthly` | A `timedelta` schedule, a weekly and a monthly DAG |
+| `paused_legacy` | Paused. It stays paused after `up.sh` |
+| `broken_dag` | Not a DAG. It fails to import, which gives the import error banner |
+
+Tags are a mix of cases (`prices` and `Prices`, `reports` and `REPORTS`) and Jira-like ids (`DEMO-101`). `airflow-tui.yaml` hides the Jira-like ones with `hide_tags_matching`.
+
+Variables: `reports_sites`, `season_end`, `alert_channel`, and `demo_api_key`, which the app hides until you press `r`. Connections: `warehouse` (Postgres, has a password), `notify_http` and `aws_default`.
+
+`seed/seed.sh` seeds again, and replaces only its own rows. `record-fixtures.sh` records API responses into `tests/fixtures/v1/` for the client tests.
+
+## Gotchas
+
+- Run times are relative to the day you seed. The Week tab's last column is today, so the `weather_hourly` gap moves left each day. Seed again after a few days.
+- Which DAG sits in which list group depends on the live runs. Tapes press `Down` once to reach `reports_ingest`, the second DAG under "failing now". If a tape lands on the wrong DAG, check the order on screen.
+- The first keys after the app starts can arrive before the DAG list is drawn. The tapes wait two seconds first.
+- The Airflow image runs as uid 50000. `up.sh` makes `demo/.run/logs` world-writable so it can write logs there.
+- `AIRFLOW_TUI_DEMO_PASSWORD=admin` must be set for every script that starts the app. `record.sh` sets it for you.

@@ -67,7 +67,35 @@ pub enum Screen {
         /// The row under the cursor, counting from the top.
         scroll_row: usize,
     },
+    /// The variables of the selected instance. They are `Model::varconn`.
+    Variables {
+        selected: usize,
+    },
+    /// The connections of the selected instance. They are `Model::varconn`.
+    Connections {
+        selected: usize,
+    },
     Help,
+}
+
+/// What a switch to another instance has sent for the screens it kept. Each
+/// flag is set once, so a later check of the same screens sends nothing twice.
+#[derive(Debug, Clone, Default)]
+pub struct Resume {
+    pub dag_loaded: bool,
+    pub code_loaded: bool,
+    pub log_loaded: bool,
+    /// What asking the target about a run of a kept log screen came to, by `(dag id, run id)`.
+    pub runs: std::collections::HashMap<(String, String), RunCheck>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunCheck {
+    Asked,
+    Found,
+    Missing,
+    /// The lookup failed for another reason. The screen stays and shows the error.
+    Failed,
 }
 
 #[derive(Debug, Clone)]

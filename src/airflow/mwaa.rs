@@ -7,7 +7,7 @@ use aws_config::BehaviorVersion;
 use aws_sdk_mwaa::error::{ProvideErrorMetadata, SdkError};
 use reqwest::header::SET_COOKIE;
 
-use super::client::LoginError;
+use super::client::{LoginError, WebLogin};
 
 /// A session cookie older than this is replaced. MWAA expires it after 12 hours.
 /// Covers the token request and the login POST together.
@@ -168,8 +168,16 @@ impl MwaaSession {
 
     /// Mints a fresh token on every call.
     pub async fn web_ui_login_url(&self) -> Result<String, LoginError> {
+        Ok(self.web_ui_login().await?.login_url)
+    }
+
+    /// Mints a fresh token on every call.
+    pub async fn web_ui_login(&self) -> Result<WebLogin, LoginError> {
         let t = self.source.create().await?;
-        Ok(web_ui_url(&t.host, &t.token))
+        Ok(WebLogin {
+            origin: origin(&t.host),
+            login_url: web_ui_url(&t.host, &t.token),
+        })
     }
 }
 
@@ -532,6 +540,20 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.ends_with("/aws_mwaa/aws-console-sso?login=true#abc"));
         assert_eq!(h.source.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn client_web_login_gives_the_origin_and_a_login_url_that_debug_hides() {
+        let h = harness().await;
+        let login = v1(&h).web_login().await.unwrap();
+        assert!(
+            login
+                .login_url
+                .ends_with("/aws_mwaa/aws-console-sso?login=true#abc")
+        );
+        assert!(login.login_url.starts_with(&login.origin));
+        assert!(!login.origin.contains("aws-console-sso"));
+        assert!(!format!("{login:?}").contains("abc"));
     }
 
     #[tokio::test]
