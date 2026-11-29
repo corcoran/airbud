@@ -42,12 +42,12 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             let dimmed = if instance.production {
                 theme::PRODUCTION.add_modifier(Modifier::DIM)
             } else {
-                theme::DIM
+                theme::SECONDARY
             };
             left.push(Span::styled(instance.name.clone(), dimmed));
             left.push(Span::styled(" ⚠", theme::WARNING));
             if failing > 0 {
-                left.push(Span::styled(format!(" ✗{failing}"), theme::DIM));
+                left.push(Span::styled(format!(" ✗{failing}"), theme::SECONDARY));
             }
             continue;
         }
@@ -67,7 +67,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         right.push_str(&format!(" · {word} {} ago", short_duration(secs as f64)));
     }
     f.render_widget(
-        Paragraph::new(Line::styled(right, theme::DIM)).alignment(Alignment::Right),
+        Paragraph::new(Line::styled(right, theme::SECONDARY)).alignment(Alignment::Right),
         area,
     );
 }
@@ -123,8 +123,8 @@ mod tests {
         let buffer = render_to_buffer(100, 1, |f| render(f, f.area(), &m));
         let row: String = (0..100).map(|x| buffer[(x, 0)].symbol()).collect();
         let at = |needle: &str| row[..row.find(needle).unwrap()].chars().count() as u16;
-        assert_eq!(buffer[(at("staging"), 0)].fg, Color::DarkGray);
-        assert_eq!(buffer[(at("✗1"), 0)].fg, Color::DarkGray);
+        assert_eq!(buffer[(at("staging"), 0)].fg, theme::GRAY);
+        assert_eq!(buffer[(at("✗1"), 0)].fg, theme::GRAY);
         assert_eq!(buffer[(at("⚠"), 0)].fg, Color::Yellow);
     }
 

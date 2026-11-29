@@ -73,7 +73,7 @@ fn lines(model: &Model, width: u16, height: u16) -> Vec<Line<'static>> {
         .or_else(|| instance.and_then(|i| i.dags.iter().find(|d| d.dag_id == *dag_id)));
     let mut out = vec![
         header(model, dag_id, dag, usize::from(width)),
-        Line::styled("─".repeat(usize::from(width)), theme::DIM),
+        Line::styled("─".repeat(usize::from(width)), theme::SECONDARY),
     ];
     let empty = DetailsState::default();
     let state = state.unwrap_or(&empty);
@@ -138,7 +138,7 @@ fn header(model: &Model, dag_id: &str, dag: Option<&Dag>, width: usize) -> Line<
     if !tags.is_empty() {
         parts.push(Span::styled(
             format!("   tags {}", tags.join(" ")),
-            theme::DIM,
+            theme::SECONDARY,
         ));
     }
     fit(parts, width)
@@ -163,7 +163,7 @@ fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
         out.push(Span::styled(kept, span.style));
         break;
     }
-    out.push(Span::styled("…", theme::DIM));
+    out.push(Span::styled("…", theme::SECONDARY));
     Line::from(out)
 }
 
@@ -266,7 +266,7 @@ impl Grid<'_> {
             } else {
                 "no runs yet"
             };
-            spans.push(Span::styled(text, theme::DIM));
+            spans.push(Span::styled(text, theme::SECONDARY));
         }
         for (i, run) in &self.columns {
             let text = match run_time(run) {
@@ -274,7 +274,7 @@ impl Grid<'_> {
                 Some(t) => t.with_timezone(&model.tz).format("%m-%d").to_string(),
                 None => String::new(),
             };
-            column(&mut spans, &text, self.on_run_row(*i, theme::DIM));
+            column(&mut spans, &text, self.on_run_row(*i, theme::SECONDARY));
         }
         Line::from(spans)
     }
@@ -300,7 +300,7 @@ impl Grid<'_> {
                 let text = format!("{scale}{joint}");
                 let mut spans = vec![Span::styled(
                     format!("{text:>w$} ", w = self.label_cols - 1),
-                    theme::DIM,
+                    theme::SECONDARY,
                 )];
                 for ((_, run), c) in self.columns.iter().zip(row) {
                     let color = match run.state {
@@ -319,7 +319,7 @@ impl Grid<'_> {
         let mut spans = vec![self.blank()];
         for d in &self.durations {
             let text = d.map(short_duration).unwrap_or_default();
-            column(&mut spans, &text, theme::DIM);
+            column(&mut spans, &text, theme::SECONDARY);
         }
         Line::from(spans)
     }
@@ -327,7 +327,7 @@ impl Grid<'_> {
     fn run_row(&self) -> Line<'static> {
         let mut spans = vec![Span::raw(pad(" run", self.label_cols))];
         if self.columns.is_empty() {
-            column(&mut spans, "·", Style::new().fg(Color::DarkGray));
+            column(&mut spans, "·", Style::new().fg(theme::GRAY));
         }
         for (i, run) in &self.columns {
             let (symbol, color) = run_symbol(&run.state);
@@ -348,7 +348,7 @@ impl Grid<'_> {
         };
         let mut rows = Vec::new();
         if state.order.is_empty() && state.error.is_none() {
-            rows.push(Line::styled(" loading…", theme::DIM));
+            rows.push(Line::styled(" loading…", theme::SECONDARY));
         }
         for (t, task_id) in state.order.iter().enumerate().skip(top).take(room) {
             let is_mapped = state.task(task_id).and_then(|t| t.is_mapped) == Some(true);
@@ -363,7 +363,7 @@ impl Grid<'_> {
                 label_style,
             )];
             if self.columns.is_empty() {
-                column(&mut spans, "·", Style::new().fg(Color::DarkGray));
+                column(&mut spans, "·", Style::new().fg(theme::GRAY));
             }
             for (i, run) in &self.columns {
                 let tis = state.task_tis(&run.dag_run_id, task_id);
@@ -795,5 +795,10 @@ mod tests {
         for (w, h) in [(80, 24), (40, 10), (20, 5), (1, 1)] {
             draw(&m, w, h);
         }
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &model()));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "details");
     }
 }

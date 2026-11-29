@@ -199,7 +199,7 @@ mod tests {
             .into_iter()
             .filter_map(|c| match c {
                 WorkerCommand::Send { request, .. } => Some(request),
-                WorkerCommand::SetActive { .. } => None,
+                WorkerCommand::Background { .. } | WorkerCommand::SetActive { .. } => None,
             })
             .filter(|r| !matches!(r, Request::LoadDagDetails { .. }))
             .collect()

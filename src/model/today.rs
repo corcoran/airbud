@@ -231,6 +231,7 @@ impl Model {
             &|id| zone_of(instance, id),
             &instance.today.runs,
             &instance.recent_runs,
+            self.tz,
         )
     }
 

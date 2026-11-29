@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use crate::airflow::types::{Dag, DagRun, ImportError};
-use crate::logic::dag_list::{import_files, is_failing_now};
+use crate::logic::dag_list::{broken_file_errors, import_files, is_failing_now};
 
-/// DAGs that are in the "failing now" group of the DAG list.
+/// DAGs that are in the "failing now" group of the DAG list. Broken files are
+/// counted by [`broken_files`].
 pub fn failing_dags(
     dags: &[Dag],
     recent: &HashMap<String, Vec<DagRun>>,
@@ -13,6 +14,11 @@ pub fn failing_dags(
     dags.iter()
         .filter(|dag| is_failing_now(dag, recent.get(&dag.dag_id), &files))
         .count()
+}
+
+/// Files that failed to load and that no listed DAG comes from.
+pub fn broken_files(dags: &[Dag], import_errors: &[ImportError]) -> usize {
+    broken_file_errors(dags, import_errors).count()
 }
 
 #[cfg(test)]
@@ -86,6 +92,21 @@ mod tests {
     }
 
     #[test]
+    fn failing_count_leaves_paused_dags_out() {
+        let mut paused = dag("p", "/p.py", None);
+        paused.is_paused = true;
+        let mut broken = dag("b", "/b.py", Some(true));
+        broken.is_paused = true;
+        let dags = [paused, broken, dag("a", "/a.py", None)];
+        let runs = recent(vec![
+            run("p", "1", "failed", Some("2026-11-28T01:00:00Z")),
+            run("a", "1", "failed", Some("2026-11-28T01:00:00Z")),
+        ]);
+        // `b` still counts for its import error
+        assert_eq!(failing_dags(&dags, &runs, &[]), 2);
+    }
+
+    #[test]
     fn a_dag_is_counted_once() {
         let dags = [dag("a", "/a.py", Some(true))];
         let runs = recent(vec![run("a", "1", "failed", Some("2026-11-28T01:00:00Z"))]);
@@ -101,5 +122,14 @@ mod tests {
             Some("2026-11-28T01:00:00Z"),
         )]);
         assert_eq!(failing_dags(&[], &runs, &[]), 0);
+    }
+
+    #[test]
+    fn broken_files_are_files_no_listed_dag_comes_from() {
+        let dags = [dag("a", "/a.py", None)];
+        let errors = [import_error("/a.py"), import_error("/gone.py")];
+        assert_eq!(broken_files(&dags, &errors), 1);
+        assert_eq!(failing_dags(&dags, &HashMap::new(), &errors), 1);
+        assert_eq!(broken_files(&dags, &[]), 0);
     }
 }

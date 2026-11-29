@@ -38,13 +38,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Screen::Variables { .. } | Screen::Connections { .. } => {
                 varconn_legend(model, area.width)
             }
-            _ if model.ui.banner_focus => {
-                format!("⏎ show error  {moves}  i instance  z time zone  ? help  q quit")
-            }
             _ => list_legend(moves, area.width),
         }
     };
-    f.render_widget(Paragraph::new(Line::styled(text, theme::DIM)), area);
+    f.render_widget(Paragraph::new(Line::styled(text, theme::SECONDARY)), area);
 }
 
 /// The DAG list keys, cut down step by step to fit `width`. Every step keeps

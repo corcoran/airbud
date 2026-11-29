@@ -50,7 +50,7 @@ fn frame<'a>(title: &str, hint: &'a str) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
         .title(format!(" {title} "))
-        .title_bottom(Line::styled(hint.to_string(), theme::DIM))
+        .title_bottom(Line::styled(hint.to_string(), theme::SECONDARY))
         .border_style(theme::HEADER)
 }
 
@@ -91,7 +91,7 @@ fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize)], selecte
     let lines: Vec<Line> = if items.is_empty() {
         vec![Line::styled(
             "No tags yet. Press T on a DAG to add one.",
-            theme::DIM,
+            theme::SECONDARY,
         )]
     } else {
         window(items.len(), selected, room)
@@ -123,7 +123,7 @@ fn render_tag_edit(
     input: Option<&str>,
 ) {
     let mut lines: Vec<Line> = if tags.is_empty() {
-        vec![Line::styled(" No local tags.", theme::DIM)]
+        vec![Line::styled(" No local tags.", theme::SECONDARY)]
     } else {
         tags.iter()
             .enumerate()

@@ -27,9 +27,7 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
 
 /// Walks the DAG list down to `dag_id` and opens it.
 fn open(tui: &mut Tui, dag_id: &str) {
-    // The list shows "everything else" alone until the runs arrive and reorder it, which
-    // would move the cursor off the DAG being walked to.
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
     for _ in 0..60 {
         if tui.inverse_at(dag_id) == Some(true) {
             break;
@@ -81,12 +79,14 @@ fn the_newest_grid_column_has_the_lists_last_run_time() {
     let (mut tui, cache) = spawn("details-run-time");
     tui.wait_for("failing now", WAIT).unwrap();
     tui.wait_for("weather_hourly", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
     let screen = tui.screen();
     let row = screen
         .lines()
         .find(|l| l.contains("weather_hourly"))
-        .unwrap();
-    let last_run = first_clock(row).unwrap_or_else(|| panic!("no last run time: {row}"));
+        .unwrap()
+        .to_string();
+    let last_run = first_clock(&row).unwrap_or_else(|| panic!("no last run time: {row}"));
     open(&mut tui, "weather_hourly");
     // The dates row sits above the chart, whose first row says "duration"
     let newest = |screen: &str| {

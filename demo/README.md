@@ -89,7 +89,7 @@ Compare `demo/.run/shots/before.png` and `after.png` for the intended change and
 
 ## Seeded data
 
-The demo has 16 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
+The demo has 17 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
 
 | DAG | What it shows |
 |---|---|
@@ -98,6 +98,7 @@ The demo has 16 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of his
 | `reports_ingest` | Fails with a traceback through the local helper `lib/db_helpers.py`, so the log shows underlined paths |
 | `reports_transform`, `reports_publish`, `backup_nightly` | Daily DAGs clustered at 06:00 and 06:15. `backup_nightly` has two late runs |
 | `mapped_fanout` | Mapped tasks (`1✗/12`). Always fails |
+| `retry_demo` | Runs every 20 minutes. `fetch` fails twice and passes on its third try. `publish` fails both of its tries, so every run fails with a clear error |
 | `sensor_wait` | A sensor that defers |
 | `manual_with_params` | Manual only, with declared params |
 | `cleanup_daily`, `digest_weekly`, `billing_monthly` | A `timedelta` schedule, a weekly and a monthly DAG |

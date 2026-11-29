@@ -7,7 +7,8 @@ use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::cache::DayCounts;
 use crate::logic::format::{clock, schedule_short};
 use crate::logic::schedule::{
-    Interval, Schedule, expected_intervals, interval_minutes, is_frequent_for_week, is_late,
+    Interval, OrderKey, Schedule, expected_intervals, first_minute_of_day, is_frequent_for_week,
+    is_late, order_key,
 };
 use crate::logic::today::{Zone, day_start, schedule_of};
 
@@ -330,7 +331,7 @@ pub struct WeekRow {
 /// runs often (its counts need no zone) or is paused.
 pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
     let none: Vec<DagRun> = Vec::new();
-    let mut keyed: Vec<((u8, i64, String), WeekRow)> = dags
+    let mut keyed: Vec<(OrderKey, WeekRow)> = dags
         .iter()
         .map(|dag| {
             let zone = (inp.zone)(&dag.dag_id);
@@ -346,7 +347,6 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
             let mut cells = Vec::with_capacity(DAYS);
             let mut run_ids = Vec::with_capacity(DAYS);
             let mut any_expected = false;
-            let mut first_minute = None;
             for day in inp.days {
                 let (start, end) = day_bounds(day, inp.tz);
                 let covered = inp.loaded.is_some_and(|(f, t)| f <= start && end <= t);
@@ -374,9 +374,8 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                     )
                 } else {
                     let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
-                    if let Some(first) = expected_intervals(&schedule, start, end, anchor).first() {
+                    if !expected_intervals(&schedule, start, end, anchor).is_empty() {
                         any_expected = true;
-                        first_minute.get_or_insert_with(|| minute_of_day(first.end, inp.tz));
                     }
                     (
                         classify_day(
@@ -406,22 +405,16 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
             {
                 cells[DAYS - 1] = Cell::Next(label);
             }
-            let red = cells.iter().any(|c| {
-                matches!(c, Cell::Failed(_) | Cell::Missed)
-                    || matches!(c, Cell::Counts { failed: 1.., .. })
+            let red = !dag.is_paused
+                && cells.iter().any(|c| {
+                    matches!(c, Cell::Failed(_) | Cell::Missed)
+                        || matches!(c, Cell::Counts { failed: 1.., .. })
+                });
+            let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
+            let first_minute = inp.days.iter().find_map(|d| {
+                first_minute_of_day(&schedule, day_start(*d, inp.tz), inp.tz, anchor)
             });
-            let group = if frequent {
-                0
-            } else if any_expected && !dag.is_paused {
-                1
-            } else {
-                2
-            };
-            let order = if frequent {
-                interval_minutes(&schedule).unwrap_or(0)
-            } else {
-                first_minute.unwrap_or(0)
-            };
+            let key = order_key(dag, &schedule, first_minute);
             let row = WeekRow {
                 dag_id: dag.dag_id.clone(),
                 schedule: format!(
@@ -442,17 +435,11 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                 cells,
                 run_ids,
             };
-            ((group, order, dag.dag_id.clone()), row)
+            (key, row)
         })
         .collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     keyed.into_iter().map(|(_, row)| row).collect()
-}
-
-fn minute_of_day(at: DateTime<Utc>, tz: Tz) -> i64 {
-    use chrono::Timelike;
-    let local = at.with_timezone(&tz);
-    i64::from(local.hour() * 60 + local.minute())
 }
 
 /// The date of the next expected run, like `Dec 1`.
@@ -584,6 +571,38 @@ mod tests {
             day25(&s, &[r], utc(28, 9, 0), true),
             Cell::OnTime("06:00".into())
         );
+    }
+
+    #[test]
+    fn paused_dag_name_is_never_red_in_week() {
+        let dag = |paused: bool| -> Dag {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": paused, "fileloc": "/x.py", "file_token": "t",
+                "schedule_interval": {"__type": "CronExpression", "value": "0 6 * * *"},
+            }))
+            .unwrap()
+        };
+        let days: [NaiveDate; DAYS] =
+            std::array::from_fn(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap());
+        let runs = HashMap::from([(
+            "d".to_string(),
+            vec![run(utc(25, 6, 0), utc(25, 6, 0), "failed")],
+        )]);
+        let zone = |_: &str| Zone::Known("UTC".to_string());
+        let counts = |_: &str, _: NaiveDate| None;
+        let inp = Inputs {
+            days,
+            tz: Tz::UTC,
+            now: utc(28, 9, 0),
+            late_after_minutes: 10,
+            loaded: Some((utc(22, 0, 0), utc(28, 9, 0))),
+            zone: &zone,
+            runs: &runs,
+            counts: &counts,
+        };
+        assert!(build_week_rows(&inp, &[dag(false)])[0].red);
+        let rows = build_week_rows(&inp, &[dag(true)]);
+        assert!(rows[0].paused && !rows[0].red);
     }
 
     #[test]

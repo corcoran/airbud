@@ -103,3 +103,18 @@ pub fn details_model() -> crate::model::Model {
     m.outbox.clear();
     m
 }
+
+/// Fails when any cell that shows a character is drawn in `theme::GRAY`.
+#[cfg(test)]
+pub fn assert_no_dark_gray_text(buffer: &Buffer, screen: &str) {
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            let cell = &buffer[(x, y)];
+            assert!(
+                cell.symbol().trim().is_empty() || cell.fg != ratatui::style::Color::DarkGray,
+                "{screen}: {:?} at ({x}, {y}) is dark gray",
+                cell.symbol()
+            );
+        }
+    }
+}

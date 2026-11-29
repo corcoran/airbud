@@ -42,9 +42,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         Line::raw(""),
         Line::styled(
             format!("{pad}{}", hour_labels(&frame, model.tz)),
-            theme::DIM,
+            theme::SECONDARY,
         ),
-        Line::styled(format!("{pad}{}", ticks(&frame)), theme::DIM),
+        Line::styled(format!("{pad}{}", ticks(&frame)), theme::SECONDARY),
     ];
     lines.extend(
         rows.iter()
@@ -73,7 +73,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         f.render_widget(
             Paragraph::new(Line::styled(
                 " ~ time zone loading · ? time zone not known",
-                theme::DIM,
+                theme::SECONDARY,
             )),
             note,
         );
@@ -110,7 +110,7 @@ fn header(model: &Model, frame: &today::Frame, width: usize) -> Line<'static> {
     };
     let mut spans = vec![Span::styled(text, theme::HEADER)];
     if instance.is_some_and(|i| i.today.loaded.is_none()) {
-        spans.push(Span::styled("   loading…", theme::DIM));
+        spans.push(Span::styled("   loading…", theme::SECONDARY));
     }
     Line::from(spans)
 }
@@ -180,7 +180,7 @@ fn row_line(row: &Row, name_width: usize, selected: bool) -> Line<'static> {
     };
     let name_style = match (row.failed, row.paused) {
         (true, _) => Style::new().fg(Color::Red),
-        (_, true) => theme::DIM,
+        (_, true) => theme::SECONDARY,
         _ => Style::new(),
     };
     let name_style = if selected {
@@ -192,7 +192,7 @@ fn row_line(row: &Row, name_width: usize, selected: bool) -> Line<'static> {
         Span::raw(" "),
         Span::styled(fit(&row.dag_id, name_width), name_style),
         Span::raw(" "),
-        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::DIM),
+        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::SECONDARY),
         Span::raw(" "),
     ];
     let mut cells = row.cells.iter().map(glyph).peekable();
@@ -212,7 +212,7 @@ fn glyph(cell: &Cell) -> (char, Style) {
         Cell::Empty => (' ', Style::new()),
         Cell::Ran(state) => ('█', fg(theme::color(run_symbol(state).1))),
         Cell::Running | Cell::BandRunning => ('█', fg(Color::Yellow)),
-        Cell::Expected => ('░', fg(Color::DarkGray)),
+        Cell::Expected => ('░', fg(theme::GRAY)),
         Cell::Band => ('▒', fg(Color::Green)),
         Cell::BandFailed => ('█', fg(Color::Red)),
         Cell::Now => ('│', fg(Color::Magenta)),
@@ -231,7 +231,7 @@ fn fit(text: &str, width: usize) -> String {
 
 fn legend_line(frame: &today::Frame, tz: Tz) -> Line<'static> {
     let key = |ch: &str, color: Color| Span::styled(ch.to_string(), Style::new().fg(color));
-    let text = |t: String| Span::styled(t, theme::DIM);
+    let text = |t: String| Span::styled(t, theme::SECONDARY);
     Line::from(vec![
         text(" ".into()),
         key("█", Color::Green),
@@ -240,7 +240,7 @@ fn legend_line(frame: &today::Frame, tz: Tz) -> Line<'static> {
         text(" failed  ".into()),
         key("█", Color::Yellow),
         text(" running  ".into()),
-        key("░", Color::DarkGray),
+        key("░", theme::GRAY),
         text(" expected (length from recent runs)  ".into()),
         key("▒", Color::Green),
         text(" runs every few minutes  ".into()),
@@ -513,7 +513,7 @@ mod tests {
         };
         assert_eq!(buf[(2, line_of("daily_dwh_raw"))].fg, Color::Red);
         assert_ne!(buf[(2, line_of("daily_dwh_health"))].fg, Color::Red);
-        assert_eq!(buf[(2, line_of("weather_sync"))].fg, Color::DarkGray);
+        assert_eq!(buf[(2, line_of("weather_sync"))].fg, theme::GRAY);
     }
 
     #[test]
@@ -573,5 +573,10 @@ mod tests {
         );
         let narrow = draw(&model(), 40, 12);
         assert!(narrow.lines().last().unwrap().contains("Esc back"));
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &model()));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "today");
     }
 }

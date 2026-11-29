@@ -20,8 +20,9 @@ use crate::airflow::types::{
     XComEntry,
 };
 use crate::config::{Config, InstanceConfig, InstanceKind, SourceConfig};
-use crate::logic::dag_list::{DagGroup, DagRow, build_rows};
-use crate::logic::failing::failing_dags;
+use crate::logic::dag_list::{DagGroup, ListRow, build_rows};
+use crate::logic::failing::{broken_files, failing_dags};
+pub use crate::logic::failure::FailureLine;
 use crate::logic::grid::{self, COL_WIDTH};
 use crate::logic::startup::CheckStep;
 use crate::logic::tags::{LocalTags, TagIndex};
@@ -117,8 +118,19 @@ impl TagState {
 
 #[derive(Debug, Clone)]
 pub enum WorkerCommand {
-    Send { instance: usize, request: Request },
-    SetActive { instance: usize, active: bool },
+    Send {
+        instance: usize,
+        request: Request,
+    },
+    /// Starts only when no foreground request is waiting.
+    Background {
+        instance: usize,
+        request: Request,
+    },
+    SetActive {
+        instance: usize,
+        active: bool,
+    },
 }
 
 pub struct InstanceState {
@@ -156,6 +168,8 @@ pub struct InstanceState {
     pub today: TodayState,
     /// The runs and day counts the Week tab draws.
     pub week: WeekState,
+    /// What the DAG list shows under each failing DAG, by `(dag id, run id)`.
+    pub failure_lines: HashMap<(String, String), FailureLine>,
 }
 
 /// One task instance of one run. An unmapped task has map index -1, as in Airflow.
@@ -414,6 +428,10 @@ impl Model {
             instance: self.selected,
             active: false,
         });
+        // The worker drops its queued background loads when it goes inactive
+        if let Some(left) = self.instances.get_mut(self.selected) {
+            left.failure_lines.retain(|_, line| line.settled);
+        }
         self.selected = index;
         self.outbox.push(WorkerCommand::SetActive {
             instance: index,
@@ -424,7 +442,6 @@ impl Model {
         self.ui.selected_dag = None;
         self.tags.filter = None;
         self.tags.frozen = None;
-        self.ui.banner_focus = false;
         self.ui.list_offset.set(0);
         self.reload_base_screen();
     }
@@ -493,7 +510,7 @@ impl Model {
     }
 
     /// The DAG list rows of the selected instance, grouped and filtered to the chosen tag.
-    pub fn dag_rows(&self) -> Vec<(DagGroup, Vec<DagRow>)> {
+    pub fn dag_rows(&self) -> Vec<(DagGroup, Vec<ListRow>)> {
         let Some(instance) = self.selected_instance() else {
             return Vec::new();
         };
@@ -504,33 +521,44 @@ impl Model {
             &instance.recent_runs,
             &instance.failures_24h,
             &instance.import_errors,
+            instance.remote_dags.as_deref(),
             &|id| filter.is_none_or(|tag| index.has(id, tag)),
             self.nav.list().1,
+            filter.is_none(),
         );
         for row in groups.iter_mut().flat_map(|(_, rows)| rows) {
-            row.tags = index.tags_for(&row.dag_id);
+            if let ListRow::Dag(row) = row {
+                row.tags = index.tags_for(&row.dag_id);
+            }
         }
         groups
     }
 
-    /// The DAG under the list cursor.
-    pub fn selected_dag_id(&self) -> Option<String> {
+    /// The row under the list cursor.
+    pub fn selected_row(&self) -> Option<ListRow> {
         let (selected, _) = self.nav.list();
         self.dag_rows()
             .into_iter()
             .flat_map(|(_, rows)| rows)
             .nth(selected)
-            .map(|r| r.dag_id)
     }
 
-    /// Keeps the cursor on the DAG the user moved it to when the rows change
+    /// The DAG under the list cursor. `None` on a broken file.
+    pub fn selected_dag_id(&self) -> Option<String> {
+        match self.selected_row()? {
+            ListRow::Dag(row) => Some(row.dag_id),
+            ListRow::BrokenFile { .. } => None,
+        }
+    }
+
+    /// Keeps the cursor on the row the user moved it to when the rows change
     /// or reorder. A cursor the user has not moved stays on the first row. When
-    /// its DAG is gone it keeps its position, limited to the last row.
+    /// its row is gone it keeps its position, limited to the last row.
     pub fn sync_list_selection(&mut self) {
         let ids: Vec<String> = self
             .dag_rows()
             .into_iter()
-            .flat_map(|(_, rows)| rows.into_iter().map(|r| r.dag_id))
+            .flat_map(|(_, rows)| rows.into_iter().map(|r| r.key().to_string()))
             .collect();
         let (selected, _) = self.nav.list_mut();
         let anchor_at = self
@@ -922,6 +950,14 @@ impl Model {
             request,
         });
     }
+
+    /// Sends to the selected instance, behind anything asked for on screen.
+    pub fn send_background(&mut self, request: Request) {
+        self.outbox.push(WorkerCommand::Background {
+            instance: self.selected,
+            request,
+        });
+    }
 }
 
 /// A task instance in one of these states has not started, and Airflow can say why.
@@ -984,6 +1020,7 @@ impl InstanceState {
             details: HashMap::new(),
             today: TodayState::default(),
             week: WeekState::default(),
+            failure_lines: HashMap::new(),
         }
     }
 
@@ -1002,8 +1039,35 @@ impl InstanceState {
         matches!(self.status, InstanceStatus::Failed(_)) || self.stale
     }
 
-    /// DAGs whose latest finished run failed or that have an import error.
+    /// DAGs whose latest finished run failed or that have an import error, plus
+    /// files that failed to load.
     pub fn failing_count(&self) -> usize {
-        failing_dags(&self.dags, &self.recent_runs, &self.import_errors)
+        failing_dags(&self.dags, &self.recent_runs, &self.import_errors) + self.broken_file_count()
+    }
+
+    pub fn broken_file_count(&self) -> usize {
+        broken_files(&self.dags, &self.import_errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn send_background_targets_the_selected_instance_in_the_background_lane() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.selected = 1;
+        m.send_background(Request::LoadVariables);
+        assert!(matches!(
+            m.outbox.as_slice(),
+            [WorkerCommand::Background {
+                instance: 1,
+                request: Request::LoadVariables
+            }]
+        ));
     }
 }

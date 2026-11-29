@@ -7,7 +7,10 @@ pub const TOAST_INFO: Style = Style::new().fg(Color::Cyan);
 pub const TOAST_ERROR: Style = Style::new().fg(Color::Red);
 pub const WARNING: Style = Style::new().fg(Color::Yellow);
 pub const OK: Style = Style::new().fg(Color::Green);
-pub const DIM: Style = Style::new().fg(Color::DarkGray);
+pub const GRAY: Color = Color::Indexed(244);
+pub const SECONDARY: Style = Style::new().fg(GRAY);
+pub const BORDER: Style = Style::new().fg(GRAY);
+pub const FOCUS: Style = Style::new().fg(Color::Cyan);
 pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 
 pub fn color(c: StateColor) -> Color {
@@ -20,7 +23,7 @@ pub fn color(c: StateColor) -> Color {
         StateColor::Blue => Color::Blue,
         StateColor::Magenta => Color::Magenta,
         StateColor::Gray => Color::Gray,
-        StateColor::DarkGray => Color::DarkGray,
+        StateColor::DarkGray => GRAY,
     }
 }
 
@@ -32,7 +35,14 @@ mod tests {
     fn state_colors_map_to_named_ansi_colors() {
         assert_eq!(color(StateColor::LightRed), Color::LightRed);
         assert_eq!(color(StateColor::Gray), Color::Gray);
-        assert_eq!(color(StateColor::DarkGray), Color::DarkGray);
+        assert_eq!(color(StateColor::DarkGray), GRAY);
         assert_eq!(color(StateColor::Green), Color::Green);
+    }
+
+    #[test]
+    fn secondary_is_gray_244() {
+        assert_eq!(SECONDARY.fg, Some(Color::Indexed(244)));
+        assert_eq!(BORDER.fg, Some(Color::Indexed(244)));
+        assert_eq!(FOCUS.fg, Some(Color::Cyan));
     }
 }

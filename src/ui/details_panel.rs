@@ -51,7 +51,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         content
             .notes
             .iter()
-            .map(|n| Line::styled(format!(" {n}"), theme::DIM)),
+            .map(|n| Line::styled(format!(" {n}"), theme::SECONDARY)),
     );
 
     let room = usize::from(area.height).saturating_sub(1);
@@ -78,8 +78,8 @@ fn title(text: &str, more: &str, width: usize) -> Line<'static> {
     let rule = "─".repeat(width.saturating_sub(used));
     Line::from(vec![
         Span::styled(head, theme::HEADER),
-        Span::styled(rule, theme::DIM),
-        Span::styled(tail, theme::DIM),
+        Span::styled(rule, theme::SECONDARY),
+        Span::styled(tail, theme::SECONDARY),
     ])
 }
 
@@ -235,7 +235,7 @@ fn rows(fields: &Fields, width: usize, status_row: &str) -> Vec<Line<'static>> {
         let style = if label == status_row {
             state_style(value)
         } else if value.starts_with('—') {
-            theme::DIM
+            theme::SECONDARY
         } else {
             Style::new()
         };
@@ -246,7 +246,7 @@ fn rows(fields: &Fields, width: usize, status_row: &str) -> Vec<Line<'static>> {
                 " ".repeat(label_w + 3)
             };
             out.push(Line::from(vec![
-                Span::styled(shown_label, theme::DIM),
+                Span::styled(shown_label, theme::SECONDARY),
                 Span::styled(piece, style),
             ]));
         }

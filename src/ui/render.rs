@@ -227,4 +227,13 @@ mod tests {
         }
         panic!("{needle:?} not on screen");
     }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let mut m = model(false);
+        let b = render_to_buffer(120, 30, |f| render(f, &m));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "startup");
+        m.nav.push(Screen::Help);
+        let b = render_to_buffer(120, 30, |f| render(f, &m));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "help");
+    }
 }

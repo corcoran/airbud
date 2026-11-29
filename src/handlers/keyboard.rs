@@ -2,10 +2,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use chrono_tz::Tz;
 
-use crate::airflow::types::ImportError;
 use crate::handlers::switch::switch_instance;
 use crate::handlers::{code, details, log, today, varconn, web, week};
-use crate::logic::dag_list::import_summary;
+use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, Model, Screen, Toast};
 
@@ -98,9 +97,9 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char(c @ '0'..='9') if list_active => pick_tag_by_number(model, c),
         KeyCode::Char('#') if list_active => open_tag_list(model),
-        KeyCode::Char('T') if list_active && !model.ui.banner_focus => open_tag_editor(model),
+        KeyCode::Char('T') if list_active => open_tag_editor(model),
         KeyCode::Char('P') if list_active => {
-            model.ui.selected_dag = model.selected_dag_id();
+            model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
             let (_, hide_paused) = model.nav.list_mut();
             *hide_paused = !*hide_paused;
         }
@@ -148,32 +147,14 @@ enum Move {
     Bottom,
 }
 
-/// Moves the cursor, limited to the list. Up from the first row goes to the
-/// import-error banner when there is one, and Down leaves it again.
+/// Moves the cursor, limited to the list.
 fn move_cursor(model: &mut Model, movement: Move) {
-    if model.ui.banner_focus {
-        match movement {
-            Move::By(n) if n < 0 => return,
-            Move::By(1) => {
-                model.ui.banner_focus = false;
-                return;
-            }
-            _ => model.ui.banner_focus = false,
-        }
-    }
     let rows: Vec<String> = model
         .dag_rows()
         .into_iter()
-        .flat_map(|(_, rows)| rows.into_iter().map(|r| r.dag_id))
+        .flat_map(|(_, rows)| rows.into_iter().map(|r| r.key().to_string()))
         .collect();
-    let has_banner = model
-        .selected_instance()
-        .is_some_and(|i| !i.import_errors.is_empty());
     let (selected, _) = model.nav.list_mut();
-    if *selected == 0 && has_banner && matches!(movement, Move::By(-1)) {
-        model.ui.banner_focus = true;
-        return;
-    }
     let last = rows.len().saturating_sub(1);
     *selected = match movement {
         Move::By(n) => selected.saturating_add_signed(n).min(last),
@@ -260,42 +241,31 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
 }
 
 fn open_selected(model: &mut Model) {
-    if model.ui.banner_focus {
-        if let Some(dialog) = import_error_dialog(model) {
-            model.ui.dialog = Some(dialog);
+    match model.selected_row() {
+        Some(ListRow::Dag(row)) => {
+            model.ui.selected_dag = Some(row.dag_id.clone());
+            model.open_details(row.dag_id);
         }
-        return;
-    }
-    if let Some(dag_id) = model.selected_dag_id() {
-        model.ui.selected_dag = Some(dag_id.clone());
-        model.open_details(dag_id);
+        Some(ListRow::BrokenFile { file, .. }) => {
+            model.ui.selected_dag = Some(file.clone());
+            if let Some(dialog) = import_error_dialog(model, &file) {
+                model.ui.dialog = Some(dialog);
+            }
+        }
+        None => {}
     }
 }
 
-fn import_error_dialog(model: &Model) -> Option<Dialog> {
+fn import_error_dialog(model: &Model, file: &str) -> Option<Dialog> {
     let instance = model.selected_instance()?;
     let remote = instance.remote_dags.as_deref();
-    let errors = &instance.import_errors;
-    let first = errors.first()?;
-    let name = |e: &ImportError| import_summary(e, remote).file;
-    if errors.len() == 1 {
-        return Some(Dialog::Text {
-            title: format!("Import error: {}", name(first)),
-            lines: first.stack_trace.lines().map(str::to_string).collect(),
-            scroll: 0,
-        });
-    }
-    let mut lines = Vec::new();
-    for error in errors {
-        if !lines.is_empty() {
-            lines.push(String::new());
-        }
-        lines.push(format!("── {} ──", name(error)));
-        lines.extend(error.stack_trace.lines().map(str::to_string));
-    }
+    let error = instance
+        .import_errors
+        .iter()
+        .find(|e| import_summary(e, remote).file == file)?;
     Some(Dialog::Text {
-        title: format!("{} import errors", errors.len()),
-        lines,
+        title: format!("Import error: {file}"),
+        lines: error.stack_trace.lines().map(str::to_string).collect(),
         scroll: 0,
     })
 }
@@ -340,7 +310,7 @@ fn pick_tag_by_number(model: &mut Model, digit: char) {
 }
 
 fn set_tag_filter(model: &mut Model, tag: Option<String>) {
-    model.ui.selected_dag = model.selected_dag_id();
+    model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
     match tag {
         Some(tag) => {
             if model.tags.filter.is_none() {
@@ -531,7 +501,7 @@ mod tests {
     fn with_import_error(m: &mut Model) {
         m.instances[0].import_errors = vec![
             serde_json::from_value(serde_json::json!({
-                "filename": "/a1.py", "stack_trace": "Traceback\nBoom: bad\n", "timestamp": null,
+                "filename": "/d/dags/broken.py", "stack_trace": "Traceback\nBoom: bad\n", "timestamp": null,
             }))
             .unwrap(),
         ];
@@ -1255,31 +1225,36 @@ mod tests {
     }
 
     #[test]
-    fn up_from_the_first_row_focuses_the_import_banner_and_enter_opens_the_trace() {
+    fn enter_on_broken_file_opens_its_import_error() {
         let mut m = loaded(false);
         with_import_error(&mut m);
-        press(&mut m, KeyCode::Up);
-        assert!(m.ui.banner_focus);
+        m.sync_list_selection();
+        assert_eq!(m.selected_dag_id(), None);
         press(&mut m, KeyCode::Enter);
         let Some(crate::model::Dialog::Text { title, lines, .. }) = &m.ui.dialog else {
             panic!("no dialog");
         };
-        assert!(title.contains("a1.py"), "{title}");
+        assert!(title.contains("broken.py"), "{title}");
         assert!(lines.iter().any(|l| l == "Boom: bad"), "{lines:?}");
         assert_eq!(*m.nav.current(), list_screen(0, false));
         press(&mut m, KeyCode::Esc);
         assert!(m.ui.dialog.is_none());
         press(&mut m, KeyCode::Down);
-        assert!(!m.ui.banner_focus);
+        assert_eq!(m.selected_dag_id().as_deref(), Some("a1"));
         press(&mut m, KeyCode::Enter);
         assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
     }
 
     #[test]
-    fn up_from_the_first_row_does_nothing_without_import_errors() {
+    fn the_cursor_stays_on_a_broken_file_across_a_refresh() {
         let mut m = loaded(false);
+        with_import_error(&mut m);
+        m.sync_list_selection();
+        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Up);
-        assert!(!m.ui.banner_focus);
+        assert_eq!(m.ui.selected_dag.as_deref(), Some("broken.py"));
+        m.sync_list_selection();
+        assert_eq!(m.nav.list().0, 0);
     }
 
     #[test]
@@ -1395,7 +1370,10 @@ mod tests {
     fn shown(m: &Model) -> Vec<String> {
         m.dag_rows()
             .into_iter()
-            .flat_map(|(_, rows)| rows.into_iter().map(|r| r.dag_id))
+            .flat_map(|(_, rows)| {
+                rows.into_iter()
+                    .filter_map(|r| r.dag().map(|d| d.dag_id.clone()))
+            })
             .collect()
     }
 

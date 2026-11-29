@@ -31,35 +31,82 @@ pub struct DagRow {
     pub import_error: bool,
 }
 
+/// One line of the DAG list: a DAG, or a file that failed to load and so
+/// produced no DAG.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListRow {
+    Dag(DagRow),
+    BrokenFile {
+        /// Relative to the remote DAGs folder when the file is inside it.
+        file: String,
+        line: Option<u32>,
+        message: String,
+    },
+}
+
+impl ListRow {
+    /// Identifies the row across refreshes. A DAG id, or the file of a broken file.
+    pub fn key(&self) -> &str {
+        match self {
+            ListRow::Dag(row) => &row.dag_id,
+            ListRow::BrokenFile { file, .. } => file,
+        }
+    }
+
+    pub fn dag(&self) -> Option<&DagRow> {
+        match self {
+            ListRow::Dag(row) => Some(row),
+            ListRow::BrokenFile { .. } => None,
+        }
+    }
+}
+
 /// Import-error files, for [`is_failing_now`].
 pub fn import_files(import_errors: &[ImportError]) -> HashSet<&str> {
     import_errors.iter().map(|e| e.filename.as_str()).collect()
 }
 
 /// The latest finished run failed, or the DAG's file has an import error.
-/// A running or queued run does not hide the finished one before it.
+/// A running or queued run does not hide the finished one before it. A paused
+/// DAG only counts for an import error.
 pub fn is_failing_now(dag: &Dag, runs: Option<&Vec<DagRun>>, import_files: &HashSet<&str>) -> bool {
     dag.has_import_errors == Some(true)
         || import_files.contains(dag.fileloc.as_str())
-        || runs
-            .into_iter()
-            .flatten()
-            .filter(|r| matches!(r.state, RunState::Success | RunState::Failed))
-            .max_by_key(|r| (r.end_date, r.start_date))
-            .is_some_and(|r| r.state == RunState::Failed)
+        || !dag.is_paused
+            && runs
+                .into_iter()
+                .flatten()
+                .filter(|r| matches!(r.state, RunState::Success | RunState::Failed))
+                .max_by_key(|r| (r.end_date, r.start_date))
+                .is_some_and(|r| r.state == RunState::Failed)
+}
+
+/// Import errors of files that no listed DAG comes from.
+pub fn broken_file_errors<'a>(
+    dags: &'a [Dag],
+    import_errors: &'a [ImportError],
+) -> impl Iterator<Item = &'a ImportError> {
+    let loaded: HashSet<&str> = dags.iter().map(|d| d.fileloc.as_str()).collect();
+    import_errors
+        .iter()
+        .filter(move |e| !loaded.contains(e.filename.as_str()))
 }
 
 /// Rows in display order. Empty groups are left out. `recent` holds each DAG's
-/// runs newest first. Paused DAGs are dropped from `Other` when `hide_paused`;
-/// a failing paused DAG stays visible.
+/// runs newest first. Paused DAGs are always in `Other`, and dropped from it
+/// when `hide_paused`. Broken files come first in `FailingNow`, and only when
+/// `show_broken_files`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_rows(
     dags: &[Dag],
     recent: &HashMap<String, Vec<DagRun>>,
     failures_24h: &HashMap<String, u32>,
     import_errors: &[ImportError],
+    remote_dags: Option<&str>,
     visible: &dyn Fn(&str) -> bool,
     hide_paused: bool,
-) -> Vec<(DagGroup, Vec<DagRow>)> {
+    show_broken_files: bool,
+) -> Vec<(DagGroup, Vec<ListRow>)> {
     let files = import_files(import_errors);
     let mut groups: [Vec<DagRow>; 3] = Default::default();
     for dag in dags.iter().filter(|d| visible(&d.dag_id)) {
@@ -67,15 +114,30 @@ pub fn build_rows(
         let failures = failures_24h.get(&dag.dag_id).copied().unwrap_or(0);
         let (group, slot) = if is_failing_now(dag, runs, &files) {
             (DagGroup::FailingNow, 0)
-        } else if failures > 0 {
-            (DagGroup::RecoveredRecently, 1)
         } else if dag.is_paused && hide_paused {
             continue;
+        } else if failures > 0 && !dag.is_paused {
+            (DagGroup::RecoveredRecently, 1)
         } else {
             (DagGroup::Other, 2)
         };
         groups[slot].push(row(dag, group, runs, failures, &files));
     }
+    let mut broken: Vec<ListRow> = if show_broken_files {
+        broken_file_errors(dags, import_errors)
+            .map(|error| {
+                let summary = import_summary(error, remote_dags);
+                ListRow::BrokenFile {
+                    file: summary.file,
+                    line: summary.line,
+                    message: summary.message,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    broken.sort_by(|a, b| a.key().cmp(b.key()));
     let order = [
         DagGroup::FailingNow,
         DagGroup::RecoveredRecently,
@@ -84,11 +146,17 @@ pub fn build_rows(
     order
         .into_iter()
         .zip(groups)
-        .filter(|(_, rows)| !rows.is_empty())
-        .map(|(group, mut rows)| {
-            rows.sort_by(|a, b| a.dag_id.cmp(&b.dag_id));
+        .map(|(group, mut dag_rows)| {
+            dag_rows.sort_by(|a, b| a.dag_id.cmp(&b.dag_id));
+            let mut rows = if group == DagGroup::FailingNow {
+                std::mem::take(&mut broken)
+            } else {
+                Vec::new()
+            };
+            rows.extend(dag_rows.into_iter().map(ListRow::Dag));
             (group, rows)
         })
+        .filter(|(_, rows)| !rows.is_empty())
         .collect()
 }
 
@@ -274,8 +342,37 @@ mod tests {
         errors: &[ImportError],
         hide_paused: bool,
     ) -> Vec<(DagGroup, Vec<DagRow>)> {
+        list_rows(dags, recent, failures, errors, hide_paused, true)
+            .into_iter()
+            .map(|(g, rows)| {
+                (
+                    g,
+                    rows.into_iter().filter_map(|r| r.dag().cloned()).collect(),
+                )
+            })
+            .filter(|(_, rows): &(DagGroup, Vec<DagRow>)| !rows.is_empty())
+            .collect()
+    }
+
+    fn list_rows(
+        dags: &[Dag],
+        recent: &HashMap<String, Vec<DagRun>>,
+        failures: &[(&str, u32)],
+        errors: &[ImportError],
+        hide_paused: bool,
+        show_broken_files: bool,
+    ) -> Vec<(DagGroup, Vec<ListRow>)> {
         let failures = failures.iter().map(|(k, v)| (k.to_string(), *v)).collect();
-        build_rows(dags, recent, &failures, errors, &|_| true, hide_paused)
+        build_rows(
+            dags,
+            recent,
+            &failures,
+            errors,
+            Some("/opt/airflow/dags"),
+            &|_| true,
+            hide_paused,
+            show_broken_files,
+        )
     }
 
     fn ids(groups: &[(DagGroup, Vec<DagRow>)], group: DagGroup) -> Vec<&str> {
@@ -345,11 +442,49 @@ mod tests {
         let dags = [dag("a", "/a.py"), paused("p"), paused("q")];
         let runs = recent(vec![run("q", "1", "failed", 1)]);
         let shown = rows(&dags, &runs, &[], &[], false);
-        assert_eq!(ids(&shown, DagGroup::Other), ["a", "p"]);
-        assert!(shown[1].1[1].paused);
+        assert_eq!(ids(&shown, DagGroup::Other), ["a", "p", "q"]);
+        assert!(shown[0].1[1].paused);
         let hidden = rows(&dags, &runs, &[], &[], true);
         assert_eq!(ids(&hidden, DagGroup::Other), ["a"]);
-        assert_eq!(ids(&hidden, DagGroup::FailingNow), ["q"]);
+        assert!(ids(&hidden, DagGroup::FailingNow).is_empty());
+    }
+
+    #[test]
+    fn hide_paused_hides_a_paused_failed_dag() {
+        let dags = [paused("q")];
+        let runs = recent(vec![run("q", "1", "failed", 1)]);
+        assert!(rows(&dags, &runs, &[("q", 1)], &[], true).is_empty());
+    }
+
+    #[test]
+    fn paused_dag_with_failed_last_run_is_not_failing_now() {
+        let d = paused("q");
+        let runs = recent(vec![run("q", "1", "failed", 1)]);
+        assert!(!is_failing_now(&d, runs.get("q"), &HashSet::new()));
+    }
+
+    #[test]
+    fn paused_dag_with_import_error_is_still_failing_now() {
+        let mut flagged = paused("flagged");
+        flagged.has_import_errors = Some(true);
+        assert!(is_failing_now(&flagged, None, &HashSet::new()));
+        let by_file = paused("by_file");
+        let files = HashSet::from(["/by_file.py"]);
+        assert!(is_failing_now(&by_file, None, &files));
+    }
+
+    #[test]
+    fn paused_dags_never_sit_in_failing_or_recent_groups() {
+        let dags = [paused("q")];
+        let runs = recent(vec![run("q", "1", "failed", 1)]);
+        let groups = rows(&dags, &runs, &[("q", 3)], &[], false);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, DagGroup::Other);
+        assert_eq!(groups[0].1[0].dag_id, "q");
+        assert_eq!(
+            groups[0].1[0].last_run.as_ref().unwrap().0,
+            RunState::Failed
+        );
     }
 
     #[test]
@@ -424,11 +559,16 @@ mod tests {
         flagged.has_import_errors = Some(true);
         let dags = [flagged, dag("a", "/a.py"), dag("b", "/b.py"), paused("p")];
         let runs = recent(vec![run("a", "1", "failed", 1), run("p", "1", "failed", 1)]);
-        let errors = [import_error("/b.py")];
-        let groups = rows(&dags, &runs, &[], &errors, true);
+        let errors = [import_error("/b.py"), import_error("/gone.py")];
+        let groups = list_rows(&dags, &runs, &[], &errors, true, true);
+        let failing_rows = groups
+            .iter()
+            .find(|(g, _)| *g == DagGroup::FailingNow)
+            .map_or(0, |(_, rows)| rows.len());
         assert_eq!(
-            crate::logic::failing::failing_dags(&dags, &runs, &errors),
-            ids(&groups, DagGroup::FailingNow).len()
+            crate::logic::failing::failing_dags(&dags, &runs, &errors)
+                + crate::logic::failing::broken_files(&dags, &errors),
+            failing_rows
         );
     }
 
@@ -440,9 +580,82 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             &[],
+            None,
             &|id| id == "b",
             false,
+            true,
         );
+        let groups: Vec<_> = groups
+            .into_iter()
+            .map(|(g, rows)| {
+                (
+                    g,
+                    rows.into_iter().filter_map(|r| r.dag().cloned()).collect(),
+                )
+            })
+            .collect();
         assert_eq!(ids(&groups, DagGroup::Other), ["b"]);
+    }
+
+    fn broken(file: &str, trace: &str) -> ImportError {
+        serde_json::from_value(serde_json::json!({
+            "filename": file, "stack_trace": trace, "timestamp": null,
+        }))
+        .unwrap()
+    }
+
+    const TRACE: &str = "Traceback (most recent call last):\n  File \"/opt/airflow/dags/broken_dag.py\", line 2, in <module>\n    import nope\nModuleNotFoundError: No module named 'nope'\n";
+
+    #[test]
+    fn broken_file_becomes_the_first_failing_row() {
+        let dags = [dag("a", "/a.py")];
+        let runs = recent(vec![run("a", "1", "failed", 1)]);
+        let errors = [broken("/opt/airflow/dags/broken_dag.py", TRACE)];
+        let groups = list_rows(&dags, &runs, &[], &errors, false, true);
+        let (group, failing) = &groups[0];
+        assert_eq!(*group, DagGroup::FailingNow);
+        assert_eq!(
+            failing[0],
+            ListRow::BrokenFile {
+                file: "broken_dag.py".into(),
+                line: Some(2),
+                message: "ModuleNotFoundError: No module named 'nope'".into(),
+            }
+        );
+        assert_eq!(failing[1].key(), "a");
+    }
+
+    #[test]
+    fn a_broken_file_alone_makes_the_failing_group() {
+        let errors = [broken("/opt/airflow/dags/x.py", "boom")];
+        let groups = list_rows(&[], &HashMap::new(), &[], &errors, false, true);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, DagGroup::FailingNow);
+    }
+
+    #[test]
+    fn no_file_row_when_a_listed_dag_comes_from_that_file() {
+        let dags = [dag("a", "/opt/airflow/dags/a.py")];
+        let errors = [broken("/opt/airflow/dags/a.py", "boom")];
+        let groups = list_rows(&dags, &HashMap::new(), &[], &errors, false, true);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].1.iter().all(|r| r.dag().is_some()));
+        assert_eq!(groups[0].1.len(), 1);
+    }
+
+    #[test]
+    fn broken_files_hide_under_a_tag_filter() {
+        let errors = [broken("/opt/airflow/dags/x.py", "boom")];
+        let groups = list_rows(&[], &HashMap::new(), &[], &errors, false, false);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn broken_files_stay_when_paused_dags_are_hidden() {
+        let dags = [paused("p")];
+        let errors = [broken("/opt/airflow/dags/x.py", "boom")];
+        let groups = list_rows(&dags, &HashMap::new(), &[], &errors, true, true);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1[0].key(), "x.py");
     }
 }

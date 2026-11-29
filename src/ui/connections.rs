@@ -63,12 +63,12 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     ])
     .areas(body);
     f.render_widget(
-        Paragraph::new(Line::styled(BACKEND_NOTE, theme::DIM)).wrap(Wrap { trim: false }),
+        Paragraph::new(Line::styled(BACKEND_NOTE, theme::SECONDARY)).wrap(Wrap { trim: false }),
         note,
     );
     if connections.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::styled(" No connections.", theme::DIM)),
+            Paragraph::new(Line::styled(" No connections.", theme::SECONDARY)),
             list,
         );
         return;
@@ -79,7 +79,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         " {:<id_w$}  {:<type_w$}  {:<host_w$}  {:<login_w$}  password",
         "conn id", "type", "host", "login"
     );
-    f.render_widget(Paragraph::new(Line::styled(title, theme::DIM)), titles);
+    f.render_widget(
+        Paragraph::new(Line::styled(title, theme::SECONDARY)),
+        titles,
+    );
     let offset = window_offset(state, selected, connections.len(), list.height);
     let lines: Vec<Line> = connections
         .iter()
@@ -101,7 +104,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                             .map_or_else(|| crate::logic::varconn::NONE.to_string(), one_line),
                         Style::default(),
                     ),
-                    (PASSWORD.to_string(), theme::DIM),
+                    (PASSWORD.to_string(), theme::SECONDARY),
                 ],
                 [id_w, type_w, host_w, login_w, PASSWORD.len()],
                 width,
@@ -146,7 +149,7 @@ fn render_detail(
                 Style::default()
             };
             Line::from(vec![
-                Span::styled(format!(" {label:<LABEL$}"), theme::DIM),
+                Span::styled(format!(" {label:<LABEL$}"), theme::SECONDARY),
                 Span::styled(text, style),
             ])
         })
@@ -327,5 +330,10 @@ mod tests {
             out.contains("production ▸ Variables   Connections 3"),
             "{out}"
         );
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let b = crate::ui::testing::render_to_buffer(120, 30, |f| crate::ui::render(f, &sample()));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "connections");
     }
 }

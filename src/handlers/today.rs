@@ -226,7 +226,7 @@ mod tests {
             .into_iter()
             .filter_map(|c| match c {
                 WorkerCommand::Send { request, .. } => Some(request),
-                WorkerCommand::SetActive { .. } => None,
+                WorkerCommand::Background { .. } | WorkerCommand::SetActive { .. } => None,
             })
             .filter(|r| !matches!(r, Request::LoadDagDetails { .. }))
             .collect()
@@ -625,14 +625,14 @@ mod tests {
         (1..w).map(|x| buf[(x, y)].symbol()).collect::<String>()
     }
 
-    /// Five DAGs whose first runs are at different hours, at 100 columns.
+    /// Five DAGs scheduled at different hours, at 100 columns.
     fn five() -> Model {
         let mut m = model();
         m.instances[0].dags = vec![
-            dag("aaa_late_one", "0 13 * * *"),
+            dag("aaa_late_one", "0 20 * * *"),
             dag("bbb_mid_one", "0 13 * * *"),
-            dag("ccc_early_one", "0 13 * * *"),
-            dag("ddd_none_one", "0 13 * * *"),
+            dag("ccc_early_one", "0 6 * * *"),
+            dag("ddd_none_one", "0 23 * * *"),
             dag("eee_busy_one", "*/2 * * * *"),
         ];
         crate::ui::testing::know_zones(&mut m, "UTC");
@@ -703,32 +703,16 @@ mod tests {
     #[test]
     fn the_cursor_stays_on_its_dag_when_the_rows_reorder() {
         let mut m = five();
-        // Move to bbb (third row), then let ddd get a run that sorts it first
+        // Move to bbb (third row), then let aaa's schedule move it ahead of bbb
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         assert!(highlighted(&m, 100, 30).starts_with("bbb_mid"));
-        feed(
-            &mut m,
-            ResponseBody::Today {
-                from: at(0, 0),
-                at: at(9, 11),
-                full: false,
-                band_dag_ids: vec!["eee_busy_one".into()],
-                runs: vec![run(
-                    "ddd_none_one",
-                    "n",
-                    "success",
-                    "2026-11-28T00:15:00Z",
-                    Some("2026-11-28T00:20:00Z"),
-                )],
-            },
-        );
+        m.instances[0].dags[0] = dag("aaa_late_one", "0 1 * * *");
         assert!(highlighted(&m, 100, 30).starts_with("bbb_mid"));
-        // A window move reorders too
         press(&mut m, KeyCode::Char('+'));
         assert!(highlighted(&m, 100, 30).starts_with("bbb_mid"));
         press(&mut m, KeyCode::Down);
-        assert!(highlighted(&m, 100, 30).starts_with("aaa_late"));
+        assert!(highlighted(&m, 100, 30).starts_with("ddd_none"));
     }
 
     #[test]

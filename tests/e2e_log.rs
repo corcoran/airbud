@@ -43,8 +43,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
     )
     .unwrap();
 
-    // The list shows "everything else" alone until the runs arrive and reorder it
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
     for _ in 0..60 {
         if tui.inverse_at("reports_ingest") == Some(true) {
             break;
@@ -126,7 +125,7 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
     )
     .unwrap();
 
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
     for _ in 0..60 {
         if tui.inverse_at("reports_ingest") == Some(true) {
             break;

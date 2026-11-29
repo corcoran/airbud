@@ -3,7 +3,7 @@ use chrono_tz::Tz;
 use croner::parser::{CronParser, Seconds};
 use croner::{Cron, Direction};
 
-use crate::airflow::types::{DagRun, RunState, ScheduleInterval};
+use crate::airflow::types::{Dag, DagRun, RunState, ScheduleInterval};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Schedule {
@@ -180,6 +180,43 @@ pub fn is_band(s: &Schedule, cell_minutes: i64) -> bool {
 
 pub fn is_frequent_for_week(s: &Schedule) -> bool {
     interval_minutes(s).is_some_and(|m| m <= 60)
+}
+
+/// The minute of the day, in `tz`, at which the first expected interval of the
+/// day starting at `day_start` ends. `anchor` is the end of the latest known
+/// interval; a fixed-interval schedule has no times without one.
+pub fn first_minute_of_day(
+    schedule: &Schedule,
+    day_start: DateTime<Utc>,
+    tz: Tz,
+    anchor: Option<DateTime<Utc>>,
+) -> Option<i64> {
+    use chrono::Timelike;
+    let day = day_start.with_timezone(&tz).date_naive();
+    let first = expected_intervals(schedule, day_start, day_start + Duration::hours(25), anchor)
+        .into_iter()
+        .map(|i| i.end.with_timezone(&tz))
+        .find(|end| end.date_naive() == day)?;
+    Some(i64::from(first.hour() * 60 + first.minute()))
+}
+
+/// Group, sort value, then DAG id.
+pub type OrderKey = (u8, i64, String);
+
+/// Where a DAG sits on the Today and Week screens: frequent DAGs first (by
+/// interval), then unpaused scheduled DAGs by the time of day of their first
+/// run, then the rest by name.
+pub fn order_key(dag: &Dag, schedule: &Schedule, first_minute: Option<i64>) -> OrderKey {
+    let (group, value) = if is_frequent_for_week(schedule) {
+        (0, interval_minutes(schedule).unwrap_or(0))
+    } else if let Some(minute) = first_minute
+        && !dag.is_paused
+    {
+        (1, minute)
+    } else {
+        (2, 0)
+    };
+    (group, value, dag.dag_id.clone())
 }
 
 /// Median run time in seconds over the 10 most recent successful runs that
@@ -440,6 +477,29 @@ mod tests {
         let v = expected_intervals(&s, utc(2026, 11, 1, 4, 0), utc(2026, 11, 2, 5, 0), None);
         assert_eq!(v.len(), 25);
         assert!(v.windows(2).all(|w| w[0].end == w[1].start));
+    }
+
+    #[test]
+    fn first_minute_of_day_is_in_the_display_zone() {
+        let start = Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap();
+        let daily = cron("15 6 * * *", "UTC");
+        assert_eq!(first_minute_of_day(&daily, start, Tz::UTC, None), Some(375));
+        let toronto: Tz = "America/Toronto".parse().unwrap();
+        let toronto_start = Utc.with_ymd_and_hms(2026, 11, 28, 5, 0, 0).unwrap();
+        assert_eq!(
+            first_minute_of_day(&daily, toronto_start, toronto, None),
+            Some(75)
+        );
+        assert_eq!(
+            first_minute_of_day(&Schedule::Manual, start, Tz::UTC, None),
+            None
+        );
+        let every = Schedule::Every(Duration::hours(5));
+        assert_eq!(first_minute_of_day(&every, start, Tz::UTC, None), None);
+        assert_eq!(
+            first_minute_of_day(&every, start, Tz::UTC, Some(start - Duration::hours(2))),
+            Some(180)
+        );
     }
 
     #[test]

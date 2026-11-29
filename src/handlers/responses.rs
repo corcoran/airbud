@@ -70,6 +70,43 @@ pub fn apply(model: &mut Model, r: Response) {
             }
             return;
         }
+        ResponseBody::FailedTask {
+            dag_id,
+            run_id,
+            task,
+        } => {
+            crate::handlers::failure::apply_task(
+                model,
+                r.instance,
+                dag_id.clone(),
+                run_id.clone(),
+                task.clone(),
+            );
+            return;
+        }
+        ResponseBody::FailureError { key, error } => {
+            crate::handlers::failure::apply_error(model, r.instance, key, error.clone());
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::FailedTask { dag_id, run_id },
+            ..
+        } => {
+            crate::handlers::failure::apply_failed_load(model, r.instance, dag_id, run_id);
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::FailureError(key, _),
+            ..
+        } => {
+            crate::handlers::failure::apply_failed_load(
+                model,
+                r.instance,
+                &key.dag_id,
+                &key.run_id,
+            );
+            return;
+        }
         ResponseBody::WebLogin(login) => {
             crate::handlers::web::on_login(model, r.instance, login.clone());
             return;
@@ -122,6 +159,11 @@ pub fn apply(model: &mut Model, r: Response) {
         _ => None,
     };
     let list_arrived = selected && matches!(r.body, ResponseBody::DagList { .. });
+    let runs_changed = selected
+        && matches!(
+            r.body,
+            ResponseBody::DagList { .. } | ResponseBody::RecentRuns(_)
+        );
     let runs_dag = match &r.body {
         ResponseBody::Runs { dag_id, .. } if selected => Some(dag_id.clone()),
         _ => None,
@@ -161,6 +203,9 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if list_arrived {
         crate::handlers::switch::resume(model);
+    }
+    if runs_changed {
+        crate::handlers::failure::request_lines(model);
     }
     if refresh_details {
         model.refresh_details();
@@ -407,6 +452,8 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
             .week
             .apply_counts(dag_id, zone, day, counts, finished),
         ResponseBody::Log { .. }
+        | ResponseBody::FailedTask { .. }
+        | ResponseBody::FailureError { .. }
         | ResponseBody::Source { .. }
         | ResponseBody::Variables(_)
         | ResponseBody::Connections(_)
@@ -535,6 +582,42 @@ mod tests {
             import_errors: vec![],
             at: Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap(),
         }
+    }
+
+    #[test]
+    fn failed_runs_ask_for_their_error_and_failed_loads_raise_no_banner() {
+        let mut m = model();
+        send(&mut m, 0, dag_list(&["x"]));
+        assert!(m.outbox.is_empty());
+        send(
+            &mut m,
+            0,
+            ResponseBody::RecentRuns(vec![run("x", "r", "failed")]),
+        );
+        assert!(matches!(
+            m.outbox.as_slice(),
+            [crate::model::WorkerCommand::Background {
+                instance: 0,
+                request: Request::LoadFailedTask { .. }
+            }]
+        ));
+        send(
+            &mut m,
+            0,
+            ResponseBody::Error {
+                request: RequestKey::FailedTask {
+                    dag_id: "x".into(),
+                    run_id: "r".into(),
+                },
+                error: ClientError::Http {
+                    status: 500,
+                    body: "x".into(),
+                },
+            },
+        );
+        assert!(m.instances[0].banner.is_none());
+        let line = &m.instances[0].failure_lines[&("x".to_string(), "r".to_string())];
+        assert!(line.settled);
     }
 
     #[test]

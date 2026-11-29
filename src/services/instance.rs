@@ -2,7 +2,12 @@
 //!
 //! The app sends `Request`s and gets `Response`s back; the worker holds no UI
 //! data. Rules:
-//! - A request whose `RequestKey` is already queued or running is dropped.
+//! - A request whose `RequestKey` is already queued or running, in either
+//!   lane, is dropped.
+//! - A background request (`send_background`) starts only when no call is
+//!   waiting for a permit. At most `MAX_BACKGROUND` run at once. A foreground
+//!   request with the same key as a queued background one takes its place and
+//!   starts at once.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
 //!   a permit, including the per-DAG run calls inside one refresh.
 //! - The worker starts paused. A successful `Check` unpauses it and starts a
@@ -24,7 +29,8 @@
 //!   list ends a refresh with `Error { RefreshDagList }`.
 //! - `LoadDagDetails`, `LoadRuns`, `LoadGridTis` and the task instance loads
 //!   (`LoadTi`, `LoadMapped`, `LoadTries`, `LoadXcom`, `LoadXcomValue`,
-//!   `LoadEventLog`, `LoadDagWarnings`, `LoadLog`, `LoadSource`) answer one request each and never
+//!   `LoadEventLog`, `LoadDagWarnings`, `LoadLog`, `LoadSource`, `LoadFailedTask`,
+//!   `LoadFailureError`) answer one request each and never
 //!   refresh by themselves. Their keys carry the DAG id (and the page, run
 //!   ids or task instance), so loads for different DAGs are not duplicates. A
 //!   failed load sends `Error` keyed by that request.
@@ -42,7 +48,9 @@
 //!   per-DAG counts. A refresh's last response is sent after its request key
 //!   is freed, so the app may re-send the request at once.
 
+use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,10 +67,12 @@ use crate::airflow::types::{
 };
 use crate::cache::DayCounts;
 use crate::config::InstanceConfig;
+use crate::logic::failure::{error_summary, first_failed_task};
 use crate::logic::startup::CheckReport;
 use crate::logic::week::day_bounds;
 
 pub const MAX_IN_FLIGHT: usize = 4;
+const MAX_BACKGROUND: usize = 2;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
 const EVENT_LOG_LIMIT: u32 = 100;
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(60);
@@ -142,6 +152,16 @@ pub enum Request {
         dag_id: String,
         run_id: String,
     },
+    /// The first task that failed in one run, from one bounded batch.
+    LoadFailedTask {
+        dag_id: String,
+        run_id: String,
+    },
+    /// The error line of one try of a failed task, from its log.
+    LoadFailureError {
+        key: TiKey,
+        try_number: u32,
+    },
     /// A fresh web UI login link. MWAA only.
     MintWebLogin,
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
@@ -209,6 +229,11 @@ pub enum RequestKey {
         dag_id: String,
         run_id: String,
     },
+    FailedTask {
+        dag_id: String,
+        run_id: String,
+    },
+    FailureError(TiKey, u32),
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
     ImportErrors,
@@ -271,6 +296,13 @@ impl Request {
             Request::LoadConnections => RequestKey::Connections,
             Request::LoadConnection(id) => RequestKey::Connection(id.clone()),
             Request::MintWebLogin => RequestKey::WebLogin,
+            Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+            },
+            Request::LoadFailureError { key, try_number } => {
+                RequestKey::FailureError(key.clone(), *try_number)
+            }
             Request::LoadRun { dag_id, run_id } => RequestKey::Run {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
@@ -379,6 +411,16 @@ pub enum ResponseBody {
         dag_id: String,
         run_id: String,
     },
+    /// The first failed task of the run and the try to read the log of, if any task failed.
+    FailedTask {
+        dag_id: String,
+        run_id: String,
+        task: Option<(TiKey, u32)>,
+    },
+    FailureError {
+        key: TiKey,
+        error: Option<String>,
+    },
     Error {
         request: RequestKey,
         error: ClientError,
@@ -386,13 +428,30 @@ pub enum ResponseBody {
 }
 
 pub struct WorkerHandle {
-    pub tx: mpsc::UnboundedSender<Request>,
+    tx: mpsc::UnboundedSender<Sent>,
     active: watch::Sender<bool>,
+}
+
+/// A request and the lane it was sent in.
+struct Sent {
+    request: Request,
+    background: bool,
 }
 
 impl WorkerHandle {
     pub fn send(&self, request: Request) {
-        let _ = self.tx.send(request);
+        let _ = self.tx.send(Sent {
+            request,
+            background: false,
+        });
+    }
+
+    /// Like `send`, but the request waits behind foreground ones.
+    pub fn send_background(&self, request: Request) {
+        let _ = self.tx.send(Sent {
+            request,
+            background: true,
+        });
     }
 
     pub fn set_active(&self, active: bool) {
@@ -433,6 +492,8 @@ pub fn spawn_with_clock(
         client,
         responses,
         permits: Semaphore::new(MAX_IN_FLIGHT),
+        background_calls: Semaphore::new(MAX_BACKGROUND),
+        waiting: AtomicUsize::new(0),
         now,
         refresh: Mutex::new(RefreshState::default()),
         paused,
@@ -451,6 +512,10 @@ struct Ctx {
     client: Arc<dyn AirflowClient>,
     responses: mpsc::UnboundedSender<Response>,
     permits: Semaphore,
+    /// Limits background client calls to `MAX_BACKGROUND` at once.
+    background_calls: Semaphore,
+    /// Calls blocked on `permits`.
+    waiting: AtomicUsize,
     now: Clock,
     refresh: Mutex<RefreshState>,
     /// True until a `Check` succeeds, and again after one fails. The timer
@@ -458,7 +523,7 @@ struct Ctx {
     paused: watch::Sender<bool>,
     /// Lets a successful check start the first refresh. Weak so the worker
     /// still stops when the handle is dropped.
-    requeue: mpsc::WeakUnboundedSender<Request>,
+    requeue: mpsc::WeakUnboundedSender<Sent>,
 }
 
 #[derive(Default)]
@@ -486,12 +551,47 @@ impl Ctx {
 
     /// Runs one client call once a permit is free. Waiters are served in order.
     async fn gated<T>(&self, call: impl std::future::Future<Output = T>) -> T {
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .expect("semaphore is never closed");
+        // A background call also holds one of `MAX_BACKGROUND` slots, so
+        // background work never fills the main permits.
+        let _slot = if BACKGROUND.try_with(|b| *b).unwrap_or(false) {
+            Some(
+                self.background_calls
+                    .acquire()
+                    .await
+                    .expect("semaphore is never closed"),
+            )
+        } else {
+            None
+        };
+        let permit = {
+            let _waiting = Waiting::new(&self.waiting);
+            self.permits
+                .acquire()
+                .await
+                .expect("semaphore is never closed")
+        };
+        let _permit = permit;
         call.await
+    }
+}
+
+tokio::task_local! {
+    /// True inside a task that runs a background request.
+    static BACKGROUND: bool;
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Waiting(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -499,12 +599,75 @@ impl Ctx {
 /// stay in the in-flight set and block every later request of that kind.
 struct Done {
     key: RequestKey,
-    tx: mpsc::UnboundedSender<RequestKey>,
+    background: bool,
+    tx: mpsc::UnboundedSender<Finished>,
+}
+
+struct Finished {
+    key: RequestKey,
+    background: bool,
 }
 
 impl Drop for Done {
     fn drop(&mut self) {
-        let _ = self.tx.send(self.key.clone());
+        let _ = self.tx.send(Finished {
+            key: self.key.clone(),
+            background: self.background,
+        });
+    }
+}
+
+/// What the loop knows about requests: which keys are started, and the
+/// background ones still waiting to start.
+#[derive(Default)]
+struct Lanes {
+    /// Started: running, or waiting for a permit.
+    in_flight: HashSet<RequestKey>,
+    background_running: usize,
+    queued: VecDeque<Request>,
+}
+
+enum Admit {
+    Start(Request),
+    Queued,
+    Dropped,
+}
+
+impl Lanes {
+    /// A duplicate is dropped. A foreground request whose key is queued in
+    /// the background takes that place and starts now.
+    fn admit(&mut self, request: Request, background: bool) -> Admit {
+        let key = request.key();
+        if self.in_flight.contains(&key) {
+            return Admit::Dropped;
+        }
+        let queued_at = self.queued.iter().position(|q| q.key() == key);
+        if background {
+            if queued_at.is_some() {
+                return Admit::Dropped;
+            }
+            self.queued.push_back(request);
+            return Admit::Queued;
+        }
+        if let Some(i) = queued_at {
+            self.queued.remove(i);
+        }
+        self.in_flight.insert(key);
+        Admit::Start(request)
+    }
+
+    fn next_background(&mut self) -> Option<Request> {
+        let request = self.queued.pop_front()?;
+        self.in_flight.insert(request.key());
+        self.background_running += 1;
+        Some(request)
+    }
+
+    fn finish(&mut self, finished: &Finished) {
+        self.in_flight.remove(&finished.key);
+        if finished.background {
+            self.background_running -= 1;
+        }
     }
 }
 
@@ -524,13 +687,13 @@ fn ticker(period: Duration) -> tokio::time::Interval {
 
 async fn run(
     ctx: Arc<Ctx>,
-    mut rx: mpsc::UnboundedReceiver<Request>,
+    mut rx: mpsc::UnboundedReceiver<Sent>,
     mut active_rx: watch::Receiver<bool>,
     mut paused_rx: watch::Receiver<bool>,
     refresh: Duration,
 ) {
-    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<RequestKey>();
-    let mut in_flight: HashSet<RequestKey> = HashSet::new();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Finished>();
+    let mut lanes = Lanes::default();
     let timer_for = |active: &watch::Receiver<bool>, paused: &watch::Receiver<bool>| {
         ticker(period(*active.borrow(), *paused.borrow(), refresh))
     };
@@ -540,10 +703,11 @@ async fn run(
         // Finished keys are handled first. A task drops its `Done` before it
         // sends its last response, so a request sent after that response
         // always finds its key already free.
-        let request = tokio::select! {
+        let first = tokio::select! {
             biased;
-            Some(key) = done_rx.recv() => {
-                in_flight.remove(&key);
+            Some(finished) = done_rx.recv() => {
+                lanes.finish(&finished);
+                start_background(&ctx, &mut lanes, &done_tx).await;
                 continue;
             }
             r = rx.recv() => match r {
@@ -553,6 +717,9 @@ async fn run(
             changed = active_rx.changed() => {
                 if changed.is_err() {
                     break;
+                }
+                if !*active_rx.borrow() {
+                    lanes.queued.clear();
                 }
                 timer = timer_for(&active_rx, &paused_rx);
                 continue;
@@ -564,163 +731,229 @@ async fn run(
                 timer = timer_for(&active_rx, &paused_rx);
                 continue;
             }
-            _ = timer.tick() => {
-                if *paused_rx.borrow() {
+            _ = timer.tick() => Sent {
+                request: if *paused_rx.borrow() {
                     Request::Check
                 } else {
                     Request::RefreshDagList
-                }
-            }
+                },
+                background: false,
+            },
         };
-        let key = request.key();
-        if !in_flight.insert(key.clone()) {
-            continue;
+        // Everything already sent is sorted into its lane before anything
+        // background starts, so a foreground request sent just after a
+        // background one still goes first.
+        let mut batch = vec![first];
+        while let Ok(more) = rx.try_recv() {
+            batch.push(more);
         }
-        let guard = Done {
-            key: key.clone(),
-            tx: done_tx.clone(),
-        };
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let last = match request {
-                Request::Check => check(&ctx).await,
-                Request::RefreshDagList => refresh_dag_list(&ctx).await,
-                Request::LoadDagDetails { dag_id } => {
-                    or_error(key, load_details(&ctx, &dag_id).await)
-                }
-                Request::LoadRuns {
-                    dag_id,
-                    before,
-                    limit,
-                } => or_error(key, load_runs(&ctx, dag_id, before, limit).await),
-                Request::LoadGridTis { dag_id, run_ids } => {
-                    or_error(key, load_grid_tis(&ctx, dag_id, &run_ids).await)
-                }
-                Request::LoadTi(k) => or_error(
-                    key,
-                    ctx.gated(ctx.client.task_instance(&k))
-                        .await
-                        .map(|ti| ResponseBody::Ti(Box::new(ti))),
-                ),
-                Request::LoadMapped(k) => or_error(
-                    key,
-                    ctx.gated(ctx.client.list_mapped(&k))
-                        .await
-                        .map(|tis| ResponseBody::Mapped { key: k, tis }),
-                ),
-                Request::LoadTries(k) => or_error(
-                    key,
-                    ctx.gated(ctx.client.task_tries(&k))
-                        .await
-                        .map(|tries| ResponseBody::Tries { key: k, tries }),
-                ),
-                Request::LoadDeps(k) => or_error(
-                    key,
-                    ctx.gated(ctx.client.ti_dependencies(&k))
-                        .await
-                        .map(|deps| ResponseBody::Deps { key: k, deps }),
-                ),
-                Request::LoadXcom(k) => or_error(
-                    key,
-                    ctx.gated(ctx.client.xcom_entries(&k))
-                        .await
-                        .map(|entries| ResponseBody::Xcom { key: k, entries }),
-                ),
-                Request::LoadXcomValue(k, name) => or_error(
-                    key,
-                    ctx.gated(ctx.client.xcom_value(&k, &name))
-                        .await
-                        .map(|entry| ResponseBody::XcomValue { key: k, entry }),
-                ),
-                Request::LoadEventLog { dag_id } => or_error(
-                    key,
-                    ctx.gated(ctx.client.event_logs(&dag_id, EVENT_LOG_LIMIT))
-                        .await
-                        .map(|events| ResponseBody::EventLog { dag_id, events }),
-                ),
-                Request::LoadDagWarnings { dag_id } => or_error(
-                    key,
-                    ctx.gated(ctx.client.dag_warnings(&dag_id))
-                        .await
-                        .map(|warnings| ResponseBody::DagWarnings { dag_id, warnings }),
-                ),
-                Request::LoadLog { key: k, try_number } => or_error(
-                    key,
-                    ctx.gated(ctx.client.task_log_text(&k, try_number))
-                        .await
-                        .map(|text| ResponseBody::Log {
-                            key: k,
-                            try_number,
-                            text,
-                        }),
-                ),
-                Request::LoadSource { dag_id, file_token } => or_error(
-                    key,
-                    ctx.gated(ctx.client.dag_source(&file_token))
-                        .await
-                        .map(|text| ResponseBody::Source { dag_id, text }),
-                ),
-                Request::LoadToday {
-                    from,
-                    band_dag_ids,
-                    other_dag_ids,
-                    since,
-                } => or_error(
-                    key,
-                    load_today(&ctx, from, band_dag_ids, other_dag_ids, since).await,
-                ),
-                Request::LoadWeekRuns { dag_ids, from, to } => {
-                    or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
-                }
-                Request::LoadVariables => or_error(
-                    key,
-                    ctx.gated(ctx.client.list_variables())
-                        .await
-                        .map(ResponseBody::Variables),
-                ),
-                Request::LoadConnections => or_error(
-                    key,
-                    ctx.gated(ctx.client.list_connections())
-                        .await
-                        .map(ResponseBody::Connections),
-                ),
-                Request::LoadConnection(id) => or_error(
-                    key,
-                    ctx.gated(ctx.client.connection(&id))
-                        .await
-                        .map(|c| ResponseBody::Connection(Box::new(c))),
-                ),
-                Request::LoadRun { dag_id, run_id } => or_error(
-                    key,
-                    ctx.gated(ctx.client.dag_run(&dag_id, &run_id))
-                        .await
-                        .map(|_| ResponseBody::Run { dag_id, run_id }),
-                ),
-                Request::MintWebLogin => or_error(
-                    key,
-                    ctx.gated(ctx.client.web_login())
-                        .await
-                        .map(ResponseBody::WebLogin),
-                ),
-                Request::LoadDayCounts {
-                    dag_id,
-                    day,
-                    zone,
-                    interval_minutes,
-                    finished,
-                } => or_error(
-                    key,
-                    load_day_counts(&ctx, dag_id, day, zone, interval_minutes, finished).await,
-                ),
-            };
-            drop(guard);
-            let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
-            ctx.send(last);
-            if check_ok && let Some(tx) = ctx.requeue.upgrade() {
-                let _ = tx.send(Request::RefreshDagList);
+        // A re-send in the batch may follow the response of the same key.
+        while let Ok(finished) = done_rx.try_recv() {
+            lanes.finish(&finished);
+        }
+        for Sent {
+            request,
+            background,
+        } in batch
+        {
+            match lanes.admit(request, background) {
+                Admit::Start(request) => spawn_request(&ctx, request, false, &done_tx),
+                Admit::Queued | Admit::Dropped => {}
             }
-        });
+        }
+        start_background(&ctx, &mut lanes, &done_tx).await;
     }
+}
+
+/// Starts queued background requests while no call is waiting for a permit,
+/// fewer than `MAX_BACKGROUND` run, and a permit is free. The waiting check
+/// is best effort on a multi-thread runtime: a call that was just spawned
+/// may not have reached its permit wait yet.
+async fn start_background(
+    ctx: &Arc<Ctx>,
+    lanes: &mut Lanes,
+    done_tx: &mpsc::UnboundedSender<Finished>,
+) {
+    // Gives requests that were just spawned the chance to reach their first permit wait.
+    tokio::task::yield_now().await;
+    let mut free = ctx.permits.available_permits();
+    while free > 0
+        && ctx.waiting.load(Ordering::SeqCst) == 0
+        && lanes.background_running < MAX_BACKGROUND
+    {
+        let Some(request) = lanes.next_background() else {
+            break;
+        };
+        free -= 1;
+        spawn_request(ctx, request, true, done_tx);
+    }
+}
+
+fn spawn_request(
+    ctx: &Arc<Ctx>,
+    request: Request,
+    background: bool,
+    done_tx: &mpsc::UnboundedSender<Finished>,
+) {
+    let key = request.key();
+    let guard = Done {
+        key: key.clone(),
+        background,
+        tx: done_tx.clone(),
+    };
+    let ctx = ctx.clone();
+    tokio::spawn(BACKGROUND.scope(background, async move {
+        let last = match request {
+            Request::Check => check(&ctx).await,
+            Request::RefreshDagList => refresh_dag_list(&ctx).await,
+            Request::LoadDagDetails { dag_id } => or_error(key, load_details(&ctx, &dag_id).await),
+            Request::LoadRuns {
+                dag_id,
+                before,
+                limit,
+            } => or_error(key, load_runs(&ctx, dag_id, before, limit).await),
+            Request::LoadGridTis { dag_id, run_ids } => {
+                or_error(key, load_grid_tis(&ctx, dag_id, &run_ids).await)
+            }
+            Request::LoadTi(k) => or_error(
+                key,
+                ctx.gated(ctx.client.task_instance(&k))
+                    .await
+                    .map(|ti| ResponseBody::Ti(Box::new(ti))),
+            ),
+            Request::LoadMapped(k) => or_error(
+                key,
+                ctx.gated(ctx.client.list_mapped(&k))
+                    .await
+                    .map(|tis| ResponseBody::Mapped { key: k, tis }),
+            ),
+            Request::LoadTries(k) => or_error(
+                key,
+                ctx.gated(ctx.client.task_tries(&k))
+                    .await
+                    .map(|tries| ResponseBody::Tries { key: k, tries }),
+            ),
+            Request::LoadDeps(k) => or_error(
+                key,
+                ctx.gated(ctx.client.ti_dependencies(&k))
+                    .await
+                    .map(|deps| ResponseBody::Deps { key: k, deps }),
+            ),
+            Request::LoadXcom(k) => or_error(
+                key,
+                ctx.gated(ctx.client.xcom_entries(&k))
+                    .await
+                    .map(|entries| ResponseBody::Xcom { key: k, entries }),
+            ),
+            Request::LoadXcomValue(k, name) => or_error(
+                key,
+                ctx.gated(ctx.client.xcom_value(&k, &name))
+                    .await
+                    .map(|entry| ResponseBody::XcomValue { key: k, entry }),
+            ),
+            Request::LoadEventLog { dag_id } => or_error(
+                key,
+                ctx.gated(ctx.client.event_logs(&dag_id, EVENT_LOG_LIMIT))
+                    .await
+                    .map(|events| ResponseBody::EventLog { dag_id, events }),
+            ),
+            Request::LoadDagWarnings { dag_id } => or_error(
+                key,
+                ctx.gated(ctx.client.dag_warnings(&dag_id))
+                    .await
+                    .map(|warnings| ResponseBody::DagWarnings { dag_id, warnings }),
+            ),
+            Request::LoadLog { key: k, try_number } => or_error(
+                key,
+                ctx.gated(ctx.client.task_log_text(&k, try_number))
+                    .await
+                    .map(|text| ResponseBody::Log {
+                        key: k,
+                        try_number,
+                        text,
+                    }),
+            ),
+            Request::LoadSource { dag_id, file_token } => or_error(
+                key,
+                ctx.gated(ctx.client.dag_source(&file_token))
+                    .await
+                    .map(|text| ResponseBody::Source { dag_id, text }),
+            ),
+            Request::LoadToday {
+                from,
+                band_dag_ids,
+                other_dag_ids,
+                since,
+            } => or_error(
+                key,
+                load_today(&ctx, from, band_dag_ids, other_dag_ids, since).await,
+            ),
+            Request::LoadWeekRuns { dag_ids, from, to } => {
+                or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
+            }
+            Request::LoadVariables => or_error(
+                key,
+                ctx.gated(ctx.client.list_variables())
+                    .await
+                    .map(ResponseBody::Variables),
+            ),
+            Request::LoadConnections => or_error(
+                key,
+                ctx.gated(ctx.client.list_connections())
+                    .await
+                    .map(ResponseBody::Connections),
+            ),
+            Request::LoadConnection(id) => or_error(
+                key,
+                ctx.gated(ctx.client.connection(&id))
+                    .await
+                    .map(|c| ResponseBody::Connection(Box::new(c))),
+            ),
+            Request::LoadRun { dag_id, run_id } => or_error(
+                key,
+                ctx.gated(ctx.client.dag_run(&dag_id, &run_id))
+                    .await
+                    .map(|_| ResponseBody::Run { dag_id, run_id }),
+            ),
+            Request::LoadFailedTask { dag_id, run_id } => {
+                or_error(key, load_failed_task(&ctx, dag_id, run_id).await)
+            }
+            Request::LoadFailureError { key: k, try_number } => or_error(
+                key,
+                ctx.gated(ctx.client.task_log_text(&k, try_number))
+                    .await
+                    .map(|text| ResponseBody::FailureError {
+                        key: k,
+                        error: error_summary(&text),
+                    }),
+            ),
+            Request::MintWebLogin => or_error(
+                key,
+                ctx.gated(ctx.client.web_login())
+                    .await
+                    .map(ResponseBody::WebLogin),
+            ),
+            Request::LoadDayCounts {
+                dag_id,
+                day,
+                zone,
+                interval_minutes,
+                finished,
+            } => or_error(
+                key,
+                load_day_counts(&ctx, dag_id, day, zone, interval_minutes, finished).await,
+            ),
+        };
+        drop(guard);
+        let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
+        ctx.send(last);
+        if check_ok && let Some(tx) = ctx.requeue.upgrade() {
+            let _ = tx.send(Sent {
+                request: Request::RefreshDagList,
+                background: false,
+            });
+        }
+    }));
 }
 
 fn or_error(request: RequestKey, result: Result<ResponseBody, ClientError>) -> ResponseBody {
@@ -774,6 +1007,33 @@ async fn load_grid_tis(
         .await?
     };
     Ok(ResponseBody::GridTis { dag_id, tis })
+}
+
+async fn load_failed_task(
+    ctx: &Ctx,
+    dag_id: String,
+    run_id: String,
+) -> Result<ResponseBody, ClientError> {
+    let tis = ctx
+        .gated(
+            ctx.client
+                .list_task_instances(std::slice::from_ref(&dag_id), std::slice::from_ref(&run_id)),
+        )
+        .await?;
+    let task = first_failed_task(&tis).map(|ti| {
+        let key = TiKey {
+            dag_id: dag_id.clone(),
+            run_id: run_id.clone(),
+            task_id: ti.task_id.clone(),
+            map_index: (ti.map_index >= 0).then_some(ti.map_index),
+        };
+        (key, ti.try_number.max(1))
+    });
+    Ok(ResponseBody::FailedTask {
+        dag_id,
+        run_id,
+        task,
+    })
 }
 
 async fn load_today(
@@ -2354,6 +2614,97 @@ mod tests {
         assert_ne!(log(1), log(2));
     }
 
+    fn failed_ti(task: &str, map_index: i64, end: &str) -> TaskInstance {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "x", "dag_run_id": "r", "task_id": task, "map_index": map_index,
+            "state": "failed", "try_number": 2, "end_date": end,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_failed_task_picks_the_first_failure_of_one_bounded_batch() {
+        let f = fake(0);
+        f.set_list_task_instances(Ok(vec![
+            failed_ti("b", -1, "2026-11-28T10:00:09Z"),
+            failed_ti("fan", 3, "2026-11-28T10:00:05Z"),
+        ]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(Request::LoadFailedTask {
+            dag_id: "x".into(),
+            run_id: "r".into(),
+        });
+        let body = rx.recv().await.unwrap().body;
+        let ResponseBody::FailedTask {
+            dag_id,
+            run_id,
+            task,
+        } = body
+        else {
+            panic!("{body:?}");
+        };
+        assert_eq!((dag_id.as_str(), run_id.as_str()), ("x", "r"));
+        let (key, try_number) = task.unwrap();
+        assert_eq!(
+            (key.task_id.as_str(), key.map_index, try_number),
+            ("fan", Some(3), 2)
+        );
+        assert_eq!(
+            f.calls(),
+            vec!["list_task_instances dag_ids=[x] run_ids=[r]"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_failed_task_without_a_failure_answers_none() {
+        let f = fake(0);
+        f.set_list_task_instances(Ok(vec![]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(Request::LoadFailedTask {
+            dag_id: "x".into(),
+            run_id: "r".into(),
+        });
+        let body = rx.recv().await.unwrap().body;
+        assert!(
+            matches!(body, ResponseBody::FailedTask { task: None, .. }),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_failure_error_reads_the_log_and_keeps_only_the_summary() {
+        let f = fake(0);
+        f.set_task_log_text(Ok("host\nline\nValueError: boom\nINFO - done\n".into()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(Request::LoadFailureError {
+            key: tikey(None),
+            try_number: 2,
+        });
+        let body = rx.recv().await.unwrap().body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::FailureError { error: Some(ref e), .. } if e == "ValueError: boom"
+            ),
+            "{body:?}"
+        );
+        assert_eq!(
+            f.calls(),
+            vec!["task_log_text dag_id=x run_id=r task_id=t try=2"]
+        );
+        let a = Request::LoadFailureError {
+            key: tikey(None),
+            try_number: 1,
+        }
+        .key();
+        let b = Request::LoadFailureError {
+            key: tikey(None),
+            try_number: 2,
+        }
+        .key();
+        assert_ne!(a, b);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn load_source_asks_for_the_text_by_file_token() {
         let f = fake(0);
@@ -2395,5 +2746,189 @@ mod tests {
             Request::LoadEventLog { dag_id: "x".into() }.key(),
             Request::LoadEventLog { dag_id: "y".into() }.key()
         );
+    }
+
+    fn runs_request(dag_id: &str) -> Request {
+        Request::LoadRuns {
+            dag_id: dag_id.into(),
+            before: None,
+            limit: 10,
+        }
+    }
+
+    /// The DAG ids of the next `n` `Runs` responses, in arrival order.
+    async fn run_ids(rx: &mut mpsc::UnboundedReceiver<Response>, n: usize) -> Vec<String> {
+        let mut ids = Vec::new();
+        while ids.len() < n {
+            let ResponseBody::Runs { dag_id, .. } = next(rx).await.body else {
+                panic!("not a Runs response")
+            };
+            ids.push(dag_id);
+        }
+        ids
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_waits_behind_foreground() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        for id in ["b0", "b1", "b2"] {
+            h.send_background(runs_request(id));
+        }
+        for id in ["f0", "f1", "f2"] {
+            h.send(runs_request(id));
+        }
+        let t0 = Instant::now();
+        let first = run_ids(&mut rx, 4).await;
+        for id in ["f0", "f1", "f2"] {
+            assert!(first.contains(&id.to_string()), "{first:?}");
+        }
+        assert_eq!(first[3], "b0");
+        assert_eq!(t0.elapsed(), Duration::from_secs(1));
+        // Only one background request fits beside the three foreground ones
+        // until they finish, so b1 and b2 come a second later.
+        let rest = run_ids(&mut rx, 2).await;
+        assert_eq!(rest, ["b1", "b2"]);
+        assert_eq!(t0.elapsed(), Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_two_background_requests_run_at_once() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        for id in ["b0", "b1", "b2", "b3", "b4", "b5"] {
+            h.send_background(runs_request(id));
+        }
+        let t0 = Instant::now();
+        run_ids(&mut rx, 6).await;
+        assert_eq!(f.max_in_flight(), 2);
+        assert_eq!(t0.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreground_send_promotes_a_queued_background_request() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        for id in ["f0", "f1", "f2", "f3"] {
+            h.send(runs_request(id));
+        }
+        for id in ["b0", "b1", "b2"] {
+            h.send_background(runs_request(id));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        h.send(runs_request("b2"));
+        let t0 = Instant::now();
+        run_ids(&mut rx, 7).await;
+        // Promoted, b2 starts with b0 and b1 when the first four finish. Left
+        // in the background lane it would wait for one of them.
+        assert_eq!(
+            t0.elapsed(),
+            Duration::from_secs(2) - Duration::from_millis(10)
+        );
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id=b2"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_dedupes_against_foreground() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(runs_request("x"));
+        h.send_background(runs_request("x"));
+        h.send_background(runs_request("y"));
+        h.send_background(runs_request("y"));
+        h.send(runs_request("y"));
+        let mut ids = run_ids(&mut rx, 2).await;
+        ids.sort();
+        assert_eq!(ids, ["x", "y"]);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id=x"), 1);
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id=y"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_calls_never_hold_more_than_two_permits() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        for hours in [0, 1] {
+            h.send_background(Request::LoadToday {
+                from: now() - chrono::Duration::hours(hours),
+                band_dag_ids: vec!["b".into()],
+                other_dag_ids: vec!["c".into()],
+                since: Some(now()),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        h.send(runs_request("f"));
+        let t0 = Instant::now();
+        loop {
+            if let ResponseBody::Runs { .. } = next(&mut rx).await.body {
+                break;
+            }
+        }
+        assert_eq!(t0.elapsed(), Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_sent_again_as_soon_as_it_answers_runs() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(runs_request("x"));
+        for _ in 0..5 {
+            run_ids(&mut rx, 1).await;
+            h.send(runs_request("x"));
+            h.send_background(runs_request("y"));
+        }
+        assert_eq!(run_ids(&mut rx, 1).await.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_inactive_drops_queued_background_requests() {
+        let f = fake(1);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.set_active(true);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        for id in ["b0", "b1", "b2", "b3"] {
+            h.send_background(runs_request(id));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        h.set_active(false);
+        let mut ids = run_ids(&mut rx, 2).await;
+        ids.sort();
+        assert_eq!(ids, ["b0", "b1"]);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id=b"), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_background_request_frees_its_slot() {
+        let f = Arc::new(FakeClient::new());
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(runs_request("bad"));
+        let ResponseBody::Error { .. } = next(&mut rx).await.body else {
+            panic!("no Error")
+        };
+        f.set_list_dag_runs(Ok(Page {
+            items: vec![],
+            total_entries: 0,
+        }));
+        for id in ["b0", "b1", "b2", "b3"] {
+            h.send_background(runs_request(id));
+        }
+        let t0 = Instant::now();
+        run_ids(&mut rx, 4).await;
+        assert_eq!(f.max_in_flight(), 2);
+        assert_eq!(t0.elapsed(), Duration::from_secs(2));
     }
 }

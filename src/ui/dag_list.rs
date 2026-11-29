@@ -7,7 +7,8 @@ use ratatui::{
 };
 
 use crate::airflow::types::RunState;
-use crate::logic::dag_list::{DagGroup, DagRow, import_summary};
+use crate::logic::dag_list::{DagGroup, DagRow, ListRow, import_summary};
+use crate::logic::failure::{FailureLine, newest_failed_run};
 use crate::logic::format::{next_run_label, run_time_label, short_duration};
 use crate::logic::states::{StateColor, run_symbol};
 use crate::model::Model;
@@ -69,21 +70,16 @@ fn cell(text: &str, width: usize) -> String {
 }
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let Some(instance) = model.selected_instance() else {
+    if model.selected_instance().is_none() {
         return;
-    };
-    let banner = u16::from(!instance.import_errors.is_empty());
-    let [banner_row, tag_row, header, list] = Layout::vertical([
-        Constraint::Length(banner),
+    }
+    let [tag_row, header, list] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
     ])
     .areas(area);
 
-    if banner == 1 {
-        render_banner(f, banner_row, model);
-    }
     let inset = |r: Rect| Rect {
         x: r.x + 1.min(r.width),
         width: r.width.saturating_sub(1),
@@ -100,25 +96,41 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let (selected, _) = model.nav.list();
     let groups = model.dag_rows();
     let mut lines: Vec<Line> = Vec::new();
-    let mut headers: Vec<bool> = Vec::new();
+    let mut kinds: Vec<LineKind> = Vec::new();
     let mut cursor_line = 0;
+    let mut cursor_end = 0;
     let mut index = 0;
     for (group, rows) in &groups {
-        lines.push(Line::styled(group_title(*group), theme::DIM));
-        headers.push(true);
+        lines.push(Line::styled(group_title(*group), theme::SECONDARY));
+        kinds.push(LineKind::Header);
         for row in rows {
-            let is_selected = index == selected && !model.ui.banner_focus;
+            let is_selected = index == selected;
             if is_selected {
                 cursor_line = lines.len();
             }
-            lines.push(row_line(
-                row,
-                &cols,
-                model,
-                is_selected,
-                list.width as usize,
-            ));
-            headers.push(false);
+            let width = list.width as usize;
+            match row {
+                ListRow::Dag(row) => {
+                    lines.push(row_line(row, &cols, model, is_selected, width));
+                }
+                ListRow::BrokenFile { file, .. } => {
+                    lines.push(broken_file_line(file, &cols, is_selected, width));
+                }
+            }
+            kinds.push(LineKind::Row);
+            let detail = match row {
+                ListRow::BrokenFile { line, message, .. } => {
+                    Some(import_detail(*line, message, width))
+                }
+                ListRow::Dag(row) => dag_detail(row, model, width),
+            };
+            if let Some(detail) = detail {
+                lines.push(detail);
+                kinds.push(LineKind::Detail);
+            }
+            if is_selected {
+                cursor_end = lines.len() - 1;
+            }
             index += 1;
         }
     }
@@ -129,11 +141,11 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     for _ in 0..2 {
         if cursor_line < offset {
             offset = cursor_line;
-            if offset > 0 && headers[offset - 1] {
+            if offset > 0 && kinds[offset - 1] == LineKind::Header {
                 offset -= 1;
             }
-        } else if cursor_line >= offset + window {
-            offset = cursor_line + 1 - window;
+        } else if cursor_end >= offset + window {
+            offset = cursor_end + 1 - window;
         }
         if offset + window < lines.len() && window == height {
             window = height.saturating_sub(1).max(1);
@@ -142,16 +154,22 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         }
     }
     offset = offset.min(lines.len().saturating_sub(window));
+    if kinds.get(offset) == Some(&LineKind::Detail) && offset < cursor_line {
+        offset += 1;
+    }
     model.ui.list_offset.set(offset);
 
     let below = lines.len().saturating_sub(offset + window);
     let mut shown: Vec<Line> = lines.into_iter().skip(offset).take(window).collect();
     if below > 0 {
-        let hidden_rows = headers[offset + window..].iter().filter(|h| !**h).count();
+        let hidden_rows = kinds[offset + window..]
+            .iter()
+            .filter(|k| **k == LineKind::Row)
+            .count();
         let indent = " ".repeat(MARK + cols.id + if cols.schedule { SCHEDULE } else { 0 });
         shown.push(Line::styled(
             format!("{indent}… {hidden_rows} more"),
-            theme::DIM,
+            theme::SECONDARY,
         ));
     }
     f.render_widget(Paragraph::new(shown), list);
@@ -182,14 +200,14 @@ fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
             .map(|s| s.content.chars().count())
             .sum::<usize>()
     };
-    let mut spans = vec![Span::styled("tags", theme::DIM)];
+    let mut spans = vec![Span::styled("tags", theme::SECONDARY)];
     let mut used = 4;
     let total = items.len();
     for (i, parts) in items.into_iter().enumerate() {
         let need = 2 + width_of(&parts);
         let last = i + 1 == total;
         if used + need + if last { 0 } else { 2 } > width {
-            spans.push(Span::styled(" …", theme::DIM));
+            spans.push(Span::styled(" …", theme::SECONDARY));
             break;
         }
         used += need;
@@ -213,11 +231,11 @@ fn item(
     };
     let mut parts = Vec::new();
     if let Some(key) = key {
-        parts.push((format!("{key} "), theme::DIM));
+        parts.push((format!("{key} "), theme::SECONDARY));
     }
     parts.push((label.to_string(), Style::new()));
     if let Some(count) = count {
-        parts.push((format!(" {count}"), theme::DIM));
+        parts.push((format!(" {count}"), theme::SECONDARY));
     }
     parts
         .into_iter()
@@ -247,54 +265,104 @@ fn header_line(cols: &Columns) -> Line<'static> {
     if cols.tags {
         text += "tags";
     }
-    Line::styled(text, theme::DIM)
+    Line::styled(text, theme::SECONDARY)
 }
 
-fn render_banner(f: &mut Frame, area: Rect, model: &Model) {
-    let Some(instance) = model.selected_instance() else {
-        return;
-    };
-    let Some(first) = instance.import_errors.first() else {
-        return;
-    };
-    let summary = import_summary(first, instance.remote_dags.as_deref());
-    let (dir, name) = match summary.file.rsplit_once('/') {
-        Some((dir, name)) => (format!("{dir}/"), name.to_string()),
-        None => (String::new(), summary.file.clone()),
-    };
-    let line_no = summary.line.map(|n| format!(":{n}")).unwrap_or_default();
-    let more = match instance.import_errors.len() {
-        1 => String::new(),
-        n => format!("  (+{} more)", n - 1),
-    };
-    let fixed = " ⚠ Import error  ".chars().count()
-        + dir.chars().count()
-        + name.chars().count()
-        + line_no.chars().count()
-        + 2
-        + more.chars().count();
-    let room = (area.width as usize).saturating_sub(fixed);
-    let message = if summary.message.chars().count() > room {
-        fit(&summary.message, room.max(1)).trim_end().to_string()
-    } else {
-        summary.message.clone()
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Header,
+    Row,
+    /// The second line of a row. The cursor never lands on it.
+    Detail,
+}
+
+/// A file that failed to load: no schedule, runs or tags to show.
+fn broken_file_line<'a>(file: &str, cols: &Columns, selected: bool, width: usize) -> Line<'a> {
     let mut spans = vec![
-        Span::styled(" ⚠ Import error", theme::WARNING),
-        Span::raw("  "),
-        Span::styled(dir, theme::DIM),
-        Span::raw(name),
-        Span::styled(line_no, theme::DIM),
-        Span::raw("  "),
-        Span::raw(message),
-        Span::styled(more, theme::DIM),
+        Span::styled("✗ ", theme::PRODUCTION),
+        Span::styled(cell(file, cols.id), theme::PRODUCTION),
     ];
-    if model.ui.banner_focus {
-        for span in &mut spans {
-            span.style = span.style.patch(theme::SELECTED);
-        }
+    if cols.schedule {
+        spans.push(Span::styled(cell("—", SCHEDULE), theme::SECONDARY));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    spans.push(Span::styled(cell("import error", LAST_RUN), Style::new()));
+    spans.push(Span::styled(cell("—", LAST_TEN), theme::SECONDARY));
+    if cols.next_run {
+        spans.push(Span::styled(cell("—", NEXT_RUN), theme::SECONDARY));
+    }
+    if cols.tags {
+        spans.push(Span::styled("—", theme::SECONDARY));
+    }
+    if selected {
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        return Line::styled(format!("{text:<width$}"), theme::SELECTED);
+    }
+    Line::from(spans)
+}
+
+fn import_detail<'a>(line: Option<u32>, message: &str, width: usize) -> Line<'a> {
+    let text = match line {
+        Some(n) => format!("    ↳ line {n}: {message}"),
+        None => format!("    ↳ {message}"),
+    };
+    Line::styled(fit(&text, width).trim_end().to_string(), theme::SECONDARY)
+}
+
+/// The line under a failing DAG: the failed task and its error, or the import error.
+fn dag_detail<'a>(row: &DagRow, model: &Model, width: usize) -> Option<Line<'a>> {
+    if row.group != DagGroup::FailingNow {
+        return None;
+    }
+    let instance = model.selected_instance()?;
+    let failed_run = (!row.paused)
+        .then(|| instance.recent_runs.get(&row.dag_id))
+        .flatten()
+        .and_then(|runs| newest_failed_run(runs));
+    let line = failed_run
+        .and_then(|run| {
+            instance
+                .failure_lines
+                .get(&(row.dag_id.clone(), run.dag_run_id.clone()))
+        })
+        .filter(|line| line.task.is_some());
+    if let Some(FailureLine {
+        task: Some(task),
+        error,
+        ..
+    }) = line
+    {
+        return Some(failure_detail(task, error.as_deref(), width));
+    }
+    if !row.import_error {
+        return None;
+    }
+    let dag = instance.dags.iter().find(|d| d.dag_id == row.dag_id)?;
+    let error = instance
+        .import_errors
+        .iter()
+        .find(|e| e.filename == dag.fileloc)?;
+    let summary = import_summary(error, instance.remote_dags.as_deref());
+    Some(import_detail(summary.line, &summary.message, width))
+}
+
+/// `↳ task: error` with the task part dim, or `↳ task failed` while there is no error.
+fn failure_detail<'a>(task: &str, error: Option<&str>, width: usize) -> Line<'a> {
+    let Some(error) = error else {
+        let text = format!("    ↳ {task} failed");
+        return Line::styled(fit(&text, width).trim_end().to_string(), theme::SECONDARY);
+    };
+    let head = format!("    ↳ {task}:");
+    let text = fit(&format!("{head} {error}"), width);
+    let text = text.trim_end();
+    let split = text
+        .char_indices()
+        .nth(head.chars().count())
+        .map_or(text.len(), |(at, _)| at);
+    let (dim, plain) = text.split_at(split);
+    Line::from(vec![
+        Span::styled(dim.to_string(), theme::SECONDARY),
+        Span::raw(plain.to_string()),
+    ])
 }
 
 fn state_style(color: StateColor) -> Style {
@@ -308,14 +376,14 @@ fn row_line<'a>(
     selected: bool,
     width: usize,
 ) -> Line<'a> {
-    let dim = |style: Style| if row.paused { theme::DIM } else { style };
+    let dim = |style: Style| if row.paused { theme::SECONDARY } else { style };
     let mut spans: Vec<Span> = Vec::new();
 
     let (mark, mark_style) = match row.group {
         DagGroup::FailingNow => ("✗", theme::PRODUCTION),
         DagGroup::RecoveredRecently => ("!", theme::WARNING),
         DagGroup::Other if row.running => ("▶", theme::WARNING),
-        DagGroup::Other if row.paused => ("⏸", theme::DIM),
+        DagGroup::Other if row.paused => ("⏸", theme::SECONDARY),
         DagGroup::Other => (" ", Style::new()),
     };
     spans.push(Span::styled(format!("{mark} "), dim(mark_style)));
@@ -353,9 +421,9 @@ fn row_line<'a>(
         let tags = row.tags.join(" ");
         let room = width.saturating_sub(used);
         if tags.chars().count() > room {
-            spans.push(Span::styled(fit(&tags, room), theme::DIM));
+            spans.push(Span::styled(fit(&tags, room), theme::SECONDARY));
         } else {
-            spans.push(Span::styled(tags, theme::DIM));
+            spans.push(Span::styled(tags, theme::SECONDARY));
         }
     }
     if selected {
@@ -368,7 +436,7 @@ fn row_line<'a>(
 
 fn last_run_spans<'a>(row: &DagRow, model: &Model) -> Vec<Span<'a>> {
     let Some((state, started, secs)) = &row.last_run else {
-        return vec![Span::styled(cell("—", LAST_RUN), theme::DIM)];
+        return vec![Span::styled(cell("—", LAST_RUN), theme::SECONDARY)];
     };
     let (symbol, color) = run_symbol(state);
     let when = run_time_label(*started, model.now, model.tz);
@@ -384,7 +452,7 @@ fn last_run_spans<'a>(row: &DagRow, model: &Model) -> Vec<Span<'a>> {
     };
     let rest = format!("{when} {took}");
     let style = if row.paused {
-        theme::DIM
+        theme::SECONDARY
     } else {
         state_style(color)
     };
@@ -392,14 +460,18 @@ fn last_run_spans<'a>(row: &DagRow, model: &Model) -> Vec<Span<'a>> {
         Span::styled(format!("{symbol} "), style),
         Span::styled(
             fit(rest.trim_end(), LAST_RUN - 3) + " ",
-            if row.paused { theme::DIM } else { Style::new() },
+            if row.paused {
+                theme::SECONDARY
+            } else {
+                Style::new()
+            },
         ),
     ]
 }
 
 fn strip_spans<'a>(row: &DagRow) -> Vec<Span<'a>> {
     if row.recent.is_empty() {
-        return vec![Span::styled(cell("—", LAST_TEN), theme::DIM)];
+        return vec![Span::styled(cell("—", LAST_TEN), theme::SECONDARY)];
     }
     let mut spans: Vec<Span> = row
         .recent
@@ -407,7 +479,7 @@ fn strip_spans<'a>(row: &DagRow) -> Vec<Span<'a>> {
         .map(|state| {
             let (symbol, color) = run_symbol(state);
             let style = if row.paused {
-                theme::DIM
+                theme::SECONDARY
             } else {
                 state_style(color)
             };
@@ -505,7 +577,6 @@ mod tests {
                 None,
                 true,
             ),
-            dag("broken_dag", "", &[], None, false),
         ];
         m.instances[0].dags = dags
             .iter()
@@ -578,11 +649,10 @@ mod tests {
             .insert("price_data_5_mins".into(), 2);
         m.instances[0].import_errors = vec![serde_json::from_value(serde_json::json!({
             "filename": "/opt/airflow/dags/broken_dag.py",
-            "stack_trace": "Traceback (most recent call last):\n  File \"/opt/airflow/dags/broken_dag.py\", line 2, in <module>\n    import nope\nModuleNotFoundError: No module named 'nope'\n",
+            "stack_trace": "Traceback (most recent call last):\n  File \"/opt/airflow/dags/broken_dag.py\", line 2, in <module>\n    import module_that_does_not_exist\nModuleNotFoundError: No module named 'module_that_does_not_exist'\n",
             "timestamp": null,
         }))
         .unwrap()];
-        m.instances[0].dags[7].has_import_errors = Some(true);
         m.instances[0].last_refreshed = Some(m.now);
         m.sync_list_selection();
         m
@@ -688,22 +758,252 @@ mod tests {
         let (x, y) = at("weather_historical_daily");
         assert_eq!(b[(x + 3, y)].fg, Color::Red);
         let (x, y) = at("weather_sync_forecast");
-        assert_eq!(b[(x, y)].fg, Color::DarkGray);
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
         let (x, y) = at("✗2 24h");
         assert_eq!(b[(x, y)].fg, Color::Yellow);
     }
 
     #[test]
-    fn import_error_banner_shows_file_line_and_message() {
-        let out = draw(&loaded(), 120, 30);
-        let banner = out.lines().nth(1).unwrap();
-        assert!(banner.contains("Import error"), "{banner}");
-        assert!(banner.contains("broken_dag.py:2"), "{banner}");
+    fn broken_file_row_text() {
+        let out = draw(&loaded(), 100, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("broken_dag.py"))
+            .unwrap();
+        let row = lines[at];
+        assert!(row.contains("import error"), "{row}");
+        assert!(row.contains("—"), "{row}");
+        assert!(!row.contains("/opt/airflow"), "{row}");
         assert!(
-            banner.contains("ModuleNotFoundError: No module named 'nope'"),
-            "{banner}"
+            lines[at + 1].contains(
+                "    ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_exist'"
+            ),
+            "{}",
+            lines[at + 1]
         );
-        assert!(!banner.contains("/opt/airflow"), "{banner}");
+        assert!(lines[at - 1].contains("failing now"), "{}", lines[at - 1]);
+    }
+
+    fn with_failures() -> Model {
+        let mut m = loaded();
+        let lines = &mut m.instances[0].failure_lines;
+        lines.insert(
+            ("daily_raw_ingestion".into(), "r7".into()),
+            crate::logic::failure::FailureLine {
+                task: Some("load_rows".into()),
+                error: Some("ValueError: duplicate key value violates unique constraint".into()),
+                settled: true,
+            },
+        );
+        lines.insert(
+            ("weather_historical_daily".into(), "r3".into()),
+            crate::logic::failure::FailureLine {
+                task: Some("publish".into()),
+                ..Default::default()
+            },
+        );
+        m
+    }
+
+    #[test]
+    fn failure_line_text_states() {
+        let out = draw(&with_failures(), 120, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        let under = |dag: &str| {
+            let at = lines.iter().position(|l| l.contains(dag)).unwrap();
+            lines[at + 1].trim_end()
+        };
+        assert_eq!(
+            under("daily_raw_ingestion"),
+            "     ↳ load_rows: ValueError: duplicate key value violates unique constraint"
+        );
+        assert_eq!(under("weather_historical_daily"), "     ↳ publish failed");
+        assert!(
+            !under("price_data_5_mins").contains('↳'),
+            "a DAG that is not failing has no line"
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.contains('↳')).count(),
+            3,
+            "the broken file and the two failing DAGs: {out}"
+        );
+    }
+
+    #[test]
+    fn a_failing_dag_with_an_unknown_task_has_no_line() {
+        let mut m = with_failures();
+        m.instances[0].failure_lines.clear();
+        let out = draw(&m, 120, 30);
+        assert_eq!(out.lines().filter(|l| l.contains('↳')).count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_placeholder_line_with_no_task_yet_draws_nothing() {
+        let mut m = with_failures();
+        for line in m.instances[0].failure_lines.values_mut() {
+            *line = crate::logic::failure::FailureLine::default();
+        }
+        let out = draw(&m, 120, 30);
+        assert_eq!(out.lines().filter(|l| l.contains('↳')).count(), 1, "{out}");
+        assert!(!out.contains("↳  failed"), "{out}");
+    }
+
+    #[test]
+    fn a_dag_failing_by_import_error_shows_the_error() {
+        let mut m = loaded();
+        m.instances[0].import_errors.push(
+            serde_json::from_value(serde_json::json!({
+                "filename": "/opt/airflow/dags/never_run.py",
+                "stack_trace": "Traceback (most recent call last):\n  File \"/opt/airflow/dags/never_run.py\", line 4, in <module>\n    x\nNameError: name 'x' is not defined\n",
+                "timestamp": null,
+            }))
+            .unwrap(),
+        );
+        let out = draw(&m, 120, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines.iter().position(|l| l.contains("never_run")).unwrap();
+        assert!(
+            lines[at + 1].contains("    ↳ line 4: NameError: name 'x' is not defined"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_failure_line_is_dim_then_plain_and_never_reversed() {
+        let mut m = with_failures();
+        *m.nav.list_mut().0 = 1;
+        m.ui.selected_dag = None;
+        m.sync_list_selection();
+        assert_eq!(m.selected_dag_id().as_deref(), Some("daily_raw_ingestion"));
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = (0..b.area.height)
+            .find_map(|y| {
+                let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                row.find("↳ load_rows").map(|x| (x as u16, y))
+            })
+            .unwrap();
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert_eq!(b[(x + 12, y)].fg, Color::Reset);
+        assert!(!b[(x, y)].modifier.contains(Modifier::REVERSED));
+        assert!(b[(8, y - 1)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn cursor_skips_failure_lines() {
+        let mut m = with_failures();
+        let before = m.dag_rows();
+        let ids = |m: &Model| -> Vec<String> {
+            m.dag_rows()
+                .into_iter()
+                .flat_map(|(_, rows)| rows.into_iter().map(|r| r.key().to_string()))
+                .collect()
+        };
+        assert_eq!(ids(&m), ids(&loaded()));
+        assert_eq!(before.len(), m.dag_rows().len());
+        let down = || {
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            )
+        };
+        let order = ids(&m);
+        let mut seen = vec![m.selected_row().unwrap().key().to_string()];
+        for _ in 0..3 {
+            crate::handlers::keyboard::handle_key(&mut m, down());
+            seen.push(m.selected_row().unwrap().key().to_string());
+        }
+        assert_eq!(seen, order[..4].to_vec());
+    }
+
+    #[test]
+    fn a_failure_line_scrolls_with_its_row() {
+        let mut m = with_failures();
+        let extra: Vec<crate::airflow::types::Dag> = (0..10)
+            .map(|i| {
+                serde_json::from_value(dag(&format!("zz_{i:02}"), "", &[], None, false)).unwrap()
+            })
+            .collect();
+        m.instances[0].dags.extend(extra);
+        *m.nav.list_mut().0 = 2;
+        m.ui.selected_dag = None;
+        m.sync_list_selection();
+        assert_eq!(
+            m.selected_dag_id().as_deref(),
+            Some("weather_historical_daily")
+        );
+        let out = draw(&m, 100, 9);
+        assert!(out.contains("↳ publish failed"), "{out}");
+    }
+
+    #[test]
+    fn picking_a_tag_leaves_no_broken_file_row() {
+        let mut m = loaded();
+        assert!(
+            m.dag_rows()
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .any(|r| r.dag().is_none())
+        );
+        m.tags.pick("weather");
+        assert!(
+            m.dag_rows()
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .all(|r| r.dag().is_some())
+        );
+        assert!(!draw(&m, 100, 30).contains("broken_dag.py"));
+    }
+
+    #[test]
+    fn the_old_import_error_line_is_gone() {
+        let out = draw(&loaded(), 120, 30);
+        assert!(!out.contains("⚠ Import error"), "{out}");
+        assert!(!out.contains("Import error"), "{out}");
+    }
+
+    #[test]
+    fn the_detail_line_is_cut_to_fit() {
+        let out = draw(&loaded(), 60, 24);
+        let line = out.lines().find(|l| l.contains("↳")).unwrap();
+        assert!(line.trim_end().ends_with('…'), "{line}");
+        assert!(line.chars().count() <= 60, "{line}");
+    }
+
+    #[test]
+    fn a_selected_broken_file_row_is_one_bar_and_its_detail_is_not() {
+        let m = loaded();
+        let b = render_to_buffer(100, 30, |f| crate::ui::render(f, &m));
+        let find = |needle: &str| {
+            (0..b.area.height)
+                .find(|&y| {
+                    (0..b.area.width)
+                        .map(|x| b[(x, y)].symbol())
+                        .collect::<String>()
+                        .contains(needle)
+                })
+                .unwrap()
+        };
+        let row = find("broken_dag.py");
+        let detail = find("↳");
+        assert_eq!(detail, row + 1);
+        assert!(b[(10, row)].modifier.contains(Modifier::REVERSED));
+        assert!(!b[(10, detail)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_broken_file_at_the_bottom_scrolls_whole_into_view() {
+        let mut m = loaded();
+        let extra: Vec<crate::airflow::types::Dag> = (0..10)
+            .map(|i| {
+                serde_json::from_value(dag(&format!("zz_{i:02}"), "", &[], None, false)).unwrap()
+            })
+            .collect();
+        m.instances[0].dags.extend(extra);
+        m.sync_list_selection();
+        let out = draw(&m, 100, 12);
+        assert!(out.contains("broken_dag.py"), "{out}");
+        assert!(out.contains("↳ line 2"), "{out}");
     }
 
     #[test]
@@ -737,7 +1037,6 @@ mod tests {
     #[test]
     fn import_error_dialog_shows_the_full_trace() {
         let mut m = loaded();
-        m.ui.banner_focus = true;
         crate::handlers::keyboard::handle_key(
             &mut m,
             crossterm::event::KeyEvent::new(
@@ -747,7 +1046,7 @@ mod tests {
         );
         let out = draw(&m, 80, 24);
         assert!(out.contains("Import error: broken_dag.py"), "{out}");
-        assert!(out.contains("import nope"), "{out}");
+        assert!(out.contains("import module_that_does_not_exist"), "{out}");
         assert!(out.contains("Esc closes"), "{out}");
     }
 
@@ -766,13 +1065,12 @@ mod tests {
     }
 
     #[test]
-    fn tag_row_sits_between_the_banner_and_the_header_with_counts() {
+    fn tag_row_sits_right_above_the_header_with_counts() {
         let out = draw(&loaded(), 120, 30);
         let lines: Vec<&str> = out.lines().collect();
         let row = lines.iter().position(|l| l.contains("0 all")).unwrap();
         let header = lines.iter().position(|l| l.contains("DAG")).unwrap();
         assert_eq!(row + 1, header, "{out}");
-        assert!(lines[row - 1].contains("Import error"), "{out}");
         assert!(
             lines[row].contains("1 weather 2  2 coast 1  3 dwh 1  4 geo 1"),
             "{}",
@@ -871,6 +1169,13 @@ mod tests {
         let legend = out.lines().last().unwrap();
         for key in ["0–9 tag", "# tags", "T edit tags"] {
             assert!(legend.contains(key), "{legend}");
+        }
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        for m in [loaded(), with_failures()] {
+            let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+            crate::ui::testing::assert_no_dark_gray_text(&b, "dag list");
         }
     }
 }

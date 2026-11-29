@@ -6,7 +6,8 @@ use chrono_tz::Tz;
 use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::logic::format::schedule_short;
 use crate::logic::schedule::{
-    Schedule, expected_intervals, is_band, median_duration, parse_schedule,
+    OrderKey, Schedule, expected_intervals, first_minute_of_day, is_band, median_duration,
+    order_key, parse_schedule,
 };
 
 /// Cell sizes the `+` and `-` keys step through.
@@ -176,22 +177,6 @@ fn band_cells(frame: &Frame, schedule: &Schedule, runs: &[DagRun]) -> Vec<Cell> 
     cells
 }
 
-/// Indexes of `rows` (name, time of the first thing on the row) from the
-/// earliest first thing to the latest. Rows with nothing come last.
-pub fn row_order(rows: &[(String, Option<DateTime<Utc>>)]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by(|&a, &b| {
-        let by_name = || rows[a].0.cmp(&rows[b].0);
-        match (rows[a].1, rows[b].1) {
-            (Some(x), Some(y)) => x.cmp(&y).then_with(by_name),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => by_name(),
-        }
-    });
-    order
-}
-
 /// Name column width and timeline columns for a terminal `width`.
 /// The name column shrinks before the timeline does.
 pub fn layout(width: u16) -> (usize, usize) {
@@ -316,21 +301,34 @@ pub fn build_rows(
     zone: &dyn Fn(&str) -> Zone,
     window: &HashMap<String, Vec<DagRun>>,
     recent: &HashMap<String, Vec<DagRun>>,
+    tz: Tz,
 ) -> Vec<Row> {
     let none: Vec<DagRun> = Vec::new();
-    let rows: Vec<(Row, Option<DateTime<Utc>>)> = dags
+    let today_start = midnight(frame.now, tz);
+    let rows: Vec<(Row, OrderKey)> = dags
         .iter()
         .map(|dag| {
             let zone = zone(&dag.dag_id);
-            let tz = match &zone {
+            let zone_name = match &zone {
                 Zone::Known(name) => Some(name.as_str()),
                 _ => None,
             };
-            let schedule = schedule_of(dag, tz);
+            let schedule = schedule_of(dag, zone_name);
             let band = !dag.is_paused && is_band(&schedule, frame.cell_minutes);
             // A cron time means nothing until the DAG's zone is known
-            let zone_unknown = tz.is_none() && matches!(schedule, Schedule::Cron { .. }) && !band;
+            let zone_unknown =
+                zone_name.is_none() && matches!(schedule, Schedule::Cron { .. }) && !band;
             // A paused DAG expects nothing
+            // A schedule with no known zone is parsed as UTC, so the row sits
+            // where it will unless its real zone differs.
+            let anchor = [&window, &recent]
+                .into_iter()
+                .filter_map(|m| m.get(&dag.dag_id))
+                .flatten()
+                .filter_map(|r| r.data_interval_end)
+                .max();
+            let first_minute = first_minute_of_day(&schedule, today_start, tz, anchor);
+            let key = order_key(dag, &schedule, first_minute);
             let expects = if dag.is_paused || zone_unknown {
                 Schedule::Manual
             } else {
@@ -339,16 +337,13 @@ pub fn build_rows(
             let recent = recent.get(&dag.dag_id).unwrap_or(&none);
             let mut runs = window.get(&dag.dag_id).unwrap_or(&none).clone();
             runs.extend(recent.iter().cloned());
-            let failed = runs.iter().any(|r| {
-                r.state == RunState::Failed
-                    && r.start_date
-                        .is_some_and(|s| s >= frame.start && s <= frame.now)
-            });
+            let failed = !dag.is_paused
+                && runs.iter().any(|r| {
+                    r.state == RunState::Failed
+                        && r.start_date
+                            .is_some_and(|s| s >= frame.start && s <= frame.now)
+                });
             let cells = row_cells(frame, &expects, &runs, median_duration(recent), band);
-            let first = cells
-                .iter()
-                .position(|c| !matches!(c, Cell::Empty | Cell::Now))
-                .map(|i| frame.cell_start(i));
             let row = Row {
                 dag_id: dag.dag_id.clone(),
                 schedule: format!(
@@ -368,18 +363,12 @@ pub fn build_rows(
                 band,
                 cells,
             };
-            (row, first)
+            (row, key)
         })
         .collect();
-    let keys: Vec<_> = rows
-        .iter()
-        .map(|(row, first)| (row.dag_id.clone(), *first))
-        .collect();
-    let mut slots: Vec<Option<Row>> = rows.into_iter().map(|(row, _)| Some(row)).collect();
-    row_order(&keys)
-        .into_iter()
-        .filter_map(|i| slots[i].take())
-        .collect()
+    let mut rows = rows;
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.into_iter().map(|(row, _)| row).collect()
 }
 
 #[cfg(test)]
@@ -623,17 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_ordered_by_first_run_with_empty_rows_last() {
-        let rows = vec![
-            ("late".to_string(), Some(utc(8, 0))),
-            ("none".to_string(), None),
-            ("early".to_string(), Some(utc(2, 5))),
-            ("also_early".to_string(), Some(utc(2, 5))),
-        ];
-        assert_eq!(row_order(&rows), vec![3, 2, 0, 1]);
-    }
-
-    #[test]
     fn narrow_terminals_shrink_the_name_before_the_timeline() {
         assert_eq!(layout(140).0, NAME_WIDTH);
         let (name, cols) = layout(100);
@@ -725,6 +703,33 @@ mod tests {
     }
 
     #[test]
+    fn paused_dag_name_is_never_red_in_today() {
+        let dags = [dag("p", cron_json("0 6 * * *"), true)];
+        let mut window = HashMap::new();
+        window.insert(
+            "p".to_string(),
+            vec![DagRun {
+                dag_id: "p".into(),
+                ..run(
+                    "x",
+                    "failed",
+                    Some("2026-11-28T06:00:00Z"),
+                    Some("2026-11-28T06:10:00Z"),
+                )
+            }],
+        );
+        let rows = build_rows(
+            &frame(utc(9, 10)),
+            &dags,
+            &|_| Zone::Known("UTC".to_string()),
+            &window,
+            &HashMap::new(),
+            Tz::UTC,
+        );
+        assert!(rows[0].paused && !rows[0].failed);
+    }
+
+    #[test]
     fn rows_flag_bands_paused_and_failing_dags_and_order_them() {
         let dags = [
             dag("daily", cron_json("0 13 * * *"), false),
@@ -752,6 +757,7 @@ mod tests {
             &|_| Zone::Known("UTC".to_string()),
             &window,
             &HashMap::new(),
+            Tz::UTC,
         );
         let names: Vec<_> = rows.iter().map(|r| r.dag_id.as_str()).collect();
         // busy fills from the start of the window, broken ran at 06:00, daily is expected
@@ -769,10 +775,24 @@ mod tests {
     fn a_cron_dag_with_an_unknown_zone_has_no_expected_bars_and_a_tilde() {
         let dags = [dag("daily", cron_json("0 13 * * *"), false)];
         let none = HashMap::new();
-        let unknown = build_rows(&frame(utc(9, 10)), &dags, &|_| Zone::Loading, &none, &none);
+        let unknown = build_rows(
+            &frame(utc(9, 10)),
+            &dags,
+            &|_| Zone::Loading,
+            &none,
+            &none,
+            Tz::UTC,
+        );
         assert_eq!(unknown[0].schedule, "13:00~");
         assert!(!unknown[0].cells.contains(&Cell::Expected));
-        let failed = build_rows(&frame(utc(9, 10)), &dags, &|_| Zone::Failed, &none, &none);
+        let failed = build_rows(
+            &frame(utc(9, 10)),
+            &dags,
+            &|_| Zone::Failed,
+            &none,
+            &none,
+            Tz::UTC,
+        );
         assert_eq!(failed[0].schedule, "13:00?");
         assert!(!failed[0].cells.contains(&Cell::Expected));
         let known = build_rows(
@@ -781,6 +801,7 @@ mod tests {
             &|_| Zone::Known("UTC".into()),
             &none,
             &none,
+            Tz::UTC,
         );
         assert_eq!(known[0].schedule, "13:00");
         assert!(known[0].cells.contains(&Cell::Expected));
@@ -790,7 +811,14 @@ mod tests {
             serde_json::json!({"__type": "TimeDelta", "days": 0, "seconds": 3600, "microseconds": 0}),
             false,
         )];
-        let rows = build_rows(&frame(utc(9, 10)), &every, &|_| Zone::Loading, &none, &none);
+        let rows = build_rows(
+            &frame(utc(9, 10)),
+            &every,
+            &|_| Zone::Loading,
+            &none,
+            &none,
+            Tz::UTC,
+        );
         assert_eq!(rows[0].schedule, "1h");
     }
 
@@ -802,5 +830,211 @@ mod tests {
         assert!(is_band_dag(&d, None, 15));
         assert!(is_band_dag(&d, None, 5), "2 minutes is under 5");
         assert!(!is_band_dag(&d, None, 2), "equal to the cell is not a band");
+    }
+
+    fn dags_of(specs: &[(&str, Option<&str>, bool)]) -> Vec<Dag> {
+        specs
+            .iter()
+            .map(|(id, expr, paused)| {
+                dag(id, expr.map_or(serde_json::Value::Null, cron_json), *paused)
+            })
+            .collect()
+    }
+
+    fn order_at(
+        frame: &Frame,
+        dags: &[Dag],
+        tz: Tz,
+        window: &HashMap<String, Vec<DagRun>>,
+    ) -> Vec<String> {
+        build_rows(
+            frame,
+            dags,
+            &|_| Zone::Known("UTC".to_string()),
+            window,
+            &HashMap::new(),
+            tz,
+        )
+        .into_iter()
+        .map(|r| r.dag_id)
+        .collect()
+    }
+
+    fn mixed() -> Vec<Dag> {
+        dags_of(&[
+            ("paused_legacy", Some("0 7 * * *"), true),
+            ("manual_with_params", None, false),
+            ("backup_nightly", Some("15 6 * * *"), false),
+            ("weather_hourly", Some("0 * * * *"), false),
+            ("reports_transform", Some("0 6 * * *"), false),
+            ("prices_every_5m", Some("*/5 * * * *"), false),
+        ])
+    }
+
+    const MIXED_ORDER: [&str; 6] = [
+        "prices_every_5m",
+        "weather_hourly",
+        "reports_transform",
+        "backup_nightly",
+        "manual_with_params",
+        "paused_legacy",
+    ];
+
+    #[test]
+    fn today_order_groups_frequent_then_scheduled_then_rest() {
+        let order = order_at(&frame(utc(9, 10)), &mixed(), Tz::UTC, &HashMap::new());
+        assert_eq!(order, MIXED_ORDER);
+    }
+
+    #[test]
+    fn today_order_does_not_change_when_the_window_moves() {
+        let dags = mixed();
+        let mut moved = frame(utc(9, 10));
+        let before = order_at(&moved, &dags, Tz::UTC, &HashMap::new());
+        moved.start = utc(12, 0);
+        assert_eq!(order_at(&moved, &dags, Tz::UTC, &HashMap::new()), before);
+        assert_eq!(before, MIXED_ORDER);
+    }
+
+    #[test]
+    fn today_order_does_not_change_when_a_run_arrives() {
+        let dags = mixed();
+        let before = order_at(&frame(utc(9, 10)), &dags, Tz::UTC, &HashMap::new());
+        let mut window = HashMap::new();
+        window.insert(
+            "backup_nightly".to_string(),
+            vec![DagRun {
+                dag_id: "backup_nightly".into(),
+                ..run(
+                    "x",
+                    "success",
+                    Some("2026-11-28T06:15:00Z"),
+                    Some("2026-11-28T06:20:00Z"),
+                )
+            }],
+        );
+        assert_eq!(
+            order_at(&frame(utc(9, 10)), &dags, Tz::UTC, &window),
+            before
+        );
+    }
+
+    #[test]
+    fn week_and_today_share_one_order() {
+        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        let dags = mixed();
+        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
+        });
+        let runs = HashMap::new();
+        let zone = |_: &str| Zone::Known("UTC".to_string());
+        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let inp = Inputs {
+            days,
+            tz: Tz::UTC,
+            now: utc(9, 10),
+            late_after_minutes: 10,
+            loaded: Some((
+                Utc.with_ymd_and_hms(2026, 11, 22, 0, 0, 0).unwrap(),
+                utc(9, 10),
+            )),
+            zone: &zone,
+            runs: &runs,
+            counts: &counts,
+        };
+        let week: Vec<_> = build_week_rows(&inp, &dags)
+            .into_iter()
+            .map(|r| r.dag_id)
+            .collect();
+        assert_eq!(
+            week,
+            order_at(&frame(utc(9, 10)), &dags, Tz::UTC, &HashMap::new())
+        );
+    }
+
+    #[test]
+    fn z_changes_order_only_by_time_of_day() {
+        let dags = dags_of(&[
+            ("late", Some("0 23 * * *"), false),
+            ("early", Some("0 3 * * *"), false),
+            ("often", Some("*/5 * * * *"), false),
+            ("manual", None, false),
+        ]);
+        let none = HashMap::new();
+        let toronto: Tz = "America/Toronto".parse().unwrap();
+        let f = frame(utc(9, 10));
+        assert_eq!(
+            order_at(&f, &dags, Tz::UTC, &none),
+            ["often", "early", "late", "manual"]
+        );
+        assert_eq!(
+            order_at(&f, &dags, toronto, &none),
+            ["often", "late", "early", "manual"]
+        );
+    }
+
+    fn order_with_zone(dags: &[Dag], zone: Zone) -> Vec<String> {
+        build_rows(
+            &frame(utc(9, 10)),
+            dags,
+            &|_| zone.clone(),
+            &HashMap::new(),
+            &HashMap::new(),
+            Tz::UTC,
+        )
+        .into_iter()
+        .map(|r| r.dag_id)
+        .collect()
+    }
+
+    #[test]
+    fn unknown_zone_orders_as_utc() {
+        let dags = dags_of(&[
+            ("seven", Some("0 7 * * *"), false),
+            ("six", Some("0 6 * * *"), false),
+            ("five", Some("0 5 * * *"), false),
+        ]);
+        for zone in [Zone::Loading, Zone::Failed] {
+            assert_eq!(order_with_zone(&dags, zone), ["five", "six", "seven"]);
+        }
+    }
+
+    #[test]
+    fn known_utc_zone_does_not_move_the_row() {
+        let dags = mixed();
+        let loading = order_with_zone(&dags, Zone::Loading);
+        assert_eq!(loading, order_with_zone(&dags, Zone::Known("UTC".into())));
+        assert_eq!(loading, MIXED_ORDER);
+    }
+
+    #[test]
+    fn week_orders_an_unknown_zone_as_utc_too() {
+        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        let dags = dags_of(&[
+            ("seven", Some("0 7 * * *"), false),
+            ("six", Some("0 6 * * *"), false),
+            ("five", Some("0 5 * * *"), false),
+        ]);
+        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
+        });
+        let runs = HashMap::new();
+        let zone = |_: &str| Zone::Loading;
+        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let inp = Inputs {
+            days,
+            tz: Tz::UTC,
+            now: utc(9, 10),
+            late_after_minutes: 10,
+            loaded: None,
+            zone: &zone,
+            runs: &runs,
+            counts: &counts,
+        };
+        let week: Vec<_> = build_week_rows(&inp, &dags)
+            .into_iter()
+            .map(|r| r.dag_id)
+            .collect();
+        assert_eq!(week, ["five", "six", "seven"]);
     }
 }

@@ -41,7 +41,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         let style = if i == cur {
             Style::new().add_modifier(Modifier::BOLD)
         } else {
-            theme::DIM
+            theme::SECONDARY
         };
         Span::styled(format!("{:<pitch$}", day_label(*d)), style)
     });
@@ -54,7 +54,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                 .chain(labels)
                 .collect::<Vec<_>>(),
         ),
-        Line::styled(format!("{pad}{}", vec![rule; DAYS].join(" ")), theme::DIM),
+        Line::styled(
+            format!("{pad}{}", vec![rule; DAYS].join(" ")),
+            theme::SECONDARY,
+        ),
     ];
     lines.extend(
         rows.iter()
@@ -83,7 +86,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         f.render_widget(
             Paragraph::new(Line::styled(
                 " ~ time zone loading · ? time zone not known",
-                theme::DIM,
+                theme::SECONDARY,
             )),
             note,
         );
@@ -117,7 +120,7 @@ fn header(model: &Model, width: usize) -> Line<'static> {
         format!(" {name} ▸ Schedule · Week   {zone}")
     };
     let mut spans = vec![Span::styled(text, theme::HEADER)];
-    spans.push(Span::styled(suffix, theme::DIM));
+    spans.push(Span::styled(suffix, theme::SECONDARY));
     Line::from(spans)
 }
 
@@ -135,7 +138,7 @@ fn row_line(
     };
     let name_style = match (row.red, row.paused) {
         (true, _) => Style::new().fg(Color::Red),
-        (_, true) => theme::DIM,
+        (_, true) => theme::SECONDARY,
         _ => Style::new(),
     };
     let name_style = if selected {
@@ -147,7 +150,7 @@ fn row_line(
         Span::raw(" "),
         Span::styled(fit(&row.dag_id, name_width), name_style),
         Span::raw(" "),
-        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::DIM),
+        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::SECONDARY),
         Span::raw(" "),
     ];
     for (i, cell) in row.cells.iter().enumerate() {
@@ -198,7 +201,7 @@ fn cell_style(cell: &Cell) -> Style {
         | Cell::Next(_)
         | Cell::NotLoaded
         | Cell::ZoneLoading
-        | Cell::ZoneUnknown => theme::DIM,
+        | Cell::ZoneUnknown => theme::SECONDARY,
     }
 }
 
@@ -219,7 +222,7 @@ fn legend_line(width: usize) -> Line<'static> {
         ("✗", Color::Red, " failed  "),
         ("○", Color::Yellow, " some runs missing  "),
         ("missed", Color::Red, " no run at all  "),
-        ("░", Color::DarkGray, " later today"),
+        ("░", theme::GRAY, " later today"),
     ];
     let short: [(&str, Color, &str); 6] = [
         ("✓", Color::Green, " on time  "),
@@ -227,7 +230,7 @@ fn legend_line(width: usize) -> Line<'static> {
         ("✗", Color::Red, " failed  "),
         ("○", Color::Yellow, " runs missing  "),
         ("missed", Color::Red, " no run  "),
-        ("░", Color::DarkGray, " later"),
+        ("░", theme::GRAY, " later"),
     ];
     let len = |items: &[(&str, Color, &str); 6]| {
         1 + items
@@ -236,10 +239,10 @@ fn legend_line(width: usize) -> Line<'static> {
             .sum::<usize>()
     };
     let items = if len(&long) <= width { long } else { short };
-    let mut spans = vec![Span::styled(" ", theme::DIM)];
+    let mut spans = vec![Span::styled(" ", theme::SECONDARY)];
     for (key, color, text) in items {
         spans.push(Span::styled(key, Style::new().fg(color)));
-        spans.push(Span::styled(text, theme::DIM));
+        spans.push(Span::styled(text, theme::SECONDARY));
     }
     Line::from(spans)
 }
@@ -504,7 +507,7 @@ mod tests {
         assert_eq!(buf[(2, line_of("internal_timescaledb"))].fg, Color::Red);
         assert_eq!(buf[(2, line_of("coast_price_data"))].fg, Color::Red);
         assert_ne!(buf[(2, line_of("sensors_forecast"))].fg, Color::Red);
-        assert_eq!(buf[(2, line_of("weather_sync"))].fg, Color::DarkGray);
+        assert_eq!(buf[(2, line_of("weather_sync"))].fg, theme::GRAY);
     }
 
     #[test]
@@ -623,5 +626,10 @@ mod tests {
             "{r}"
         );
         assert!(r.contains('·') && !r.contains("missed"), "{r}");
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &model()));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "week");
     }
 }

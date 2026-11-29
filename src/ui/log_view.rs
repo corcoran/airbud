@@ -32,11 +32,18 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
     f.render_widget(Paragraph::new(header(model, key, *try_number)), head);
     f.render_widget(
-        Paragraph::new(Line::styled(status(model, key), theme::DIM)).alignment(Alignment::Right),
+        Paragraph::new(Line::styled(status(model, key), theme::SECONDARY))
+            .alignment(Alignment::Right),
         head,
     );
-    f.render_widget(Paragraph::new(Line::styled(line.clone(), theme::DIM)), rule);
-    f.render_widget(Paragraph::new(Line::styled(line, theme::DIM)), rule_below);
+    f.render_widget(
+        Paragraph::new(Line::styled(line.clone(), theme::SECONDARY)),
+        rule,
+    );
+    f.render_widget(
+        Paragraph::new(Line::styled(line, theme::SECONDARY)),
+        rule_below,
+    );
 
     let log = &model.log;
     let rows = usize::from(body.height);
@@ -48,10 +55,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             log.error
                 .clone()
                 .unwrap_or_else(|| "Loading the log…".into()),
-            theme::DIM,
+            theme::SECONDARY,
         )]
     } else if log.lines.is_empty() {
-        vec![Line::styled("The log is empty.", theme::DIM)]
+        vec![Line::styled("The log is empty.", theme::SECONDARY)]
     } else {
         (top..log.lines.len().min(top + rows))
             .map(|i| row(log, i, width))
@@ -61,13 +68,13 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
     let left = match (&log.error, log.loaded) {
         (Some(error), true) => Line::styled(error.clone(), theme::WARNING),
-        _ => Line::styled(map_hint(model), theme::DIM),
+        _ => Line::styled(map_hint(model), theme::SECONDARY),
     };
     f.render_widget(Paragraph::new(left), hint);
     if log.loaded && !log.lines.is_empty() {
         let at = format!("line {} of {}", log.cursor + 1, log.lines.len());
         f.render_widget(
-            Paragraph::new(Line::styled(at, theme::DIM)).alignment(Alignment::Right),
+            Paragraph::new(Line::styled(at, theme::SECONDARY)).alignment(Alignment::Right),
             hint,
         );
     }
@@ -152,7 +159,7 @@ fn map_hint(model: &Model) -> String {
 
 fn line_style(log: &LogState, index: usize) -> Style {
     if index < HEADER_LINES {
-        theme::DIM
+        theme::SECONDARY
     } else if log.scan.errors.binary_search(&index).is_ok() {
         Style::new().fg(Color::Red)
     } else if log.lines[index].contains(" WARNING ") {
@@ -285,7 +292,7 @@ mod tests {
         assert_eq!(at(2 + 3), Color::Red, "the ERROR line");
         assert_eq!(at(2 + 8), Color::Red, "the exception line");
         assert_ne!(at(2 + 2), Color::Red, "an INFO line");
-        assert_eq!(at(2 + 1), Color::DarkGray, "the remote log line");
+        assert_eq!(at(2 + 1), theme::GRAY, "the remote log line");
     }
 
     #[test]
@@ -373,5 +380,11 @@ mod tests {
         for (w, h) in [(40, 5), (20, 3), (10, 1)] {
             draw(&m, w, h);
         }
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let m = opened(TRACE);
+        let b = render_to_buffer(120, 30, |f| render(f, f.area(), &m));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "log");
     }
 }

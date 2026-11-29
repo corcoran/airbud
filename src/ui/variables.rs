@@ -45,10 +45,13 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         return;
     };
     let [body, note] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
-    f.render_widget(Paragraph::new(Line::styled(LIMITS_NOTE, theme::DIM)), note);
+    f.render_widget(
+        Paragraph::new(Line::styled(LIMITS_NOTE, theme::SECONDARY)),
+        note,
+    );
     if variables.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::styled(" No variables.", theme::DIM)),
+            Paragraph::new(Line::styled(" No variables.", theme::SECONDARY)),
             body,
         );
         return;
@@ -60,7 +63,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         " {:<key_w$}  {:<value_w$}  {}",
         "key", "value", "description"
     );
-    f.render_widget(Paragraph::new(Line::styled(title, theme::DIM)), titles);
+    f.render_widget(
+        Paragraph::new(Line::styled(title, theme::SECONDARY)),
+        titles,
+    );
     let offset = window_offset(state, selected, variables.len(), list.height);
     let lines: Vec<Line> = variables
         .iter()
@@ -76,7 +82,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                     (cell.clone(), hidden_style(&cell)),
                     (
                         v.description.as_deref().map(one_line).unwrap_or_default(),
-                        theme::DIM,
+                        theme::SECONDARY,
                     ),
                 ],
                 [key_w, value_w, desc_w],
@@ -103,7 +109,7 @@ fn render_variable_detail(
     if let Some(description) = variable.description.as_deref().filter(|d| !d.is_empty()) {
         lines.push(Line::styled(
             format!(" {}", one_line(description)),
-            theme::DIM,
+            theme::SECONDARY,
         ));
         lines.push(Line::raw(""));
     }
@@ -129,7 +135,7 @@ pub fn frame(f: &mut Frame, area: Rect) -> (Rect, Rect) {
     f.render_widget(
         Paragraph::new(Line::styled(
             "─".repeat(usize::from(area.width)),
-            theme::DIM,
+            theme::SECONDARY,
         )),
         rule,
     );
@@ -155,7 +161,7 @@ pub fn tabs(model: &Model, on_variables: bool, loading: bool) -> Line<'static> {
         with_count("Variables", state.variable_count()),
         with_count("Connections", state.connection_count()),
     );
-    let (on, off) = (theme::HEADER, theme::DIM);
+    let (on, off) = (theme::HEADER, theme::SECONDARY);
     let (v_style, c_style) = if on_variables { (on, off) } else { (off, on) };
     let mut spans = vec![
         Span::styled(format!(" {} ▸ ", instance_name(model)), theme::HEADER),
@@ -164,7 +170,7 @@ pub fn tabs(model: &Model, on_variables: bool, loading: bool) -> Line<'static> {
         Span::styled(connections, c_style),
     ];
     if loading {
-        spans.push(Span::styled("   loading…", theme::DIM));
+        spans.push(Span::styled("   loading…", theme::SECONDARY));
     }
     Line::from(spans)
 }
@@ -200,7 +206,7 @@ pub fn selected_line(line: Line<'static>) -> Line<'static> {
 /// Dim for a placeholder that stands in for a value, plain for anything else.
 pub fn hidden_style(text: &str) -> Style {
     if text == HIDDEN || text == NONE || text == crate::logic::varconn::PASSWORD {
-        theme::DIM
+        theme::SECONDARY
     } else {
         Style::default()
     }
@@ -472,5 +478,10 @@ mod tests {
         let last = lines.iter().position(|l| l.contains("key_59")).unwrap();
         let note = lines.iter().position(|l| l.contains(NOTE)).unwrap();
         assert!(last < note, "{out}");
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let b = crate::ui::testing::render_to_buffer(120, 30, |f| crate::ui::render(f, &sample()));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "variables");
     }
 }

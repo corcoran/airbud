@@ -68,13 +68,13 @@ fn instance_lines<'a>(model: &Model, instance: &'a InstanceState) -> Vec<Line<'a
     match &instance.status {
         InstanceStatus::NotChecked => {
             spans.extend([
-                Span::styled("·", theme::DIM),
+                Span::styled("·", theme::SECONDARY),
                 Span::raw(" "),
                 name,
                 Span::raw("  "),
                 detail,
                 Span::raw("  "),
-                Span::styled("not checked yet", theme::DIM),
+                Span::styled("not checked yet", theme::SECONDARY),
             ]);
         }
         InstanceStatus::Checking(step) => {
@@ -86,7 +86,7 @@ fn instance_lines<'a>(model: &Model, instance: &'a InstanceState) -> Vec<Line<'a
                 Span::raw("  "),
                 detail,
                 Span::raw("  "),
-                Span::styled(format!("checking {}", step_label(*step)), theme::DIM),
+                Span::styled(format!("checking {}", step_label(*step)), theme::SECONDARY),
             ]);
         }
         InstanceStatus::Ok { dag_count, .. } => {
@@ -285,5 +285,13 @@ mod tests {
         for (w, h) in [(10, 1), (40, 2), (5, 0)] {
             render_to_string(w, h.max(1), |f| render(f, f.area(), &m));
         }
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let mut m = model();
+        m.instances[1].status = InstanceStatus::Failed("localhost:18080 not answering".into());
+        m.instances[2].status = InstanceStatus::Checking(CheckStep::Credentials);
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "startup");
     }
 }

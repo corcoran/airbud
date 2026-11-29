@@ -91,6 +91,34 @@ fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
 
 #[test]
 #[ignore]
+fn today_rows_keep_their_order_when_the_window_moves() {
+    let (mut tui, cache) = spawn("today-order");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("s").unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_for("weather_6h", WAIT).unwrap();
+    let names = |tui: &Tui| -> Vec<String> { (0..16).map(|n| row_name(tui, n)).collect() };
+    // The order settles once every zone is known
+    let mut before = names(&tui);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = names(&tui);
+        let settled = now == before && !tui.screen().contains('~');
+        before = now;
+        if settled {
+            break;
+        }
+    }
+    assert!(before.iter().all(|n| !n.is_empty()), "{}", tui.screen());
+    assert!(!tui.screen().contains('~'), "{}", tui.screen());
+    tui.send("Right Right").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(names(&tui), before, "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
 fn arrow_keys_move_the_window_by_an_hour() {
     let (mut tui, cache) = spawn("today-hours");
     tui.wait_for("failing now", WAIT).unwrap();

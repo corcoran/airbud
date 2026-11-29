@@ -98,6 +98,17 @@ impl Tui {
             .map_err(|screen| anyhow!("timed out waiting for {needle:?}. Screen:\n{screen}"))
     }
 
+    /// Waits until the DAG list has its runs: a `■` is drawn on the `weather_hourly`
+    /// row. Before that the list is in name order, and the runs reorder it.
+    pub fn wait_for_runs(&mut self, timeout: Duration) -> Result<()> {
+        self.wait_until(timeout, |screen| {
+            screen
+                .lines()
+                .any(|l| l.contains("weather_hourly") && l.contains('■'))
+        })
+        .map_err(|screen| anyhow!("timed out waiting for runs. Screen:\n{screen}"))
+    }
+
     pub fn wait_gone(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| !screen.contains(needle))
             .map_err(|screen| anyhow!("timed out waiting for {needle:?} to go. Screen:\n{screen}"))

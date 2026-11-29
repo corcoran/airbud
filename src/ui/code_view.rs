@@ -36,8 +36,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     .areas(area);
     let line = "─".repeat(usize::from(area.width));
     f.render_widget(Paragraph::new(header(model, dag_id)), head);
-    f.render_widget(Paragraph::new(Line::styled(line.clone(), theme::DIM)), rule);
-    f.render_widget(Paragraph::new(Line::styled(line, theme::DIM)), rule_below);
+    f.render_widget(
+        Paragraph::new(Line::styled(line.clone(), theme::SECONDARY)),
+        rule,
+    );
+    f.render_widget(
+        Paragraph::new(Line::styled(line, theme::SECONDARY)),
+        rule_below,
+    );
 
     let code = &model.code;
     let (source, side) = if area.width >= SIDE_MIN_SCREEN {
@@ -50,7 +56,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     code.height.set(usize::from(source.height));
     f.render_widget(Paragraph::new(source_rows(code, *scroll, source)), source);
     if let Some(side) = side {
-        let bars = vec![Line::styled(" │", theme::DIM); usize::from(side.height)];
+        let bars = vec![Line::styled(" │", theme::SECONDARY); usize::from(side.height)];
         f.render_widget(Paragraph::new(bars), side);
         let side = Rect {
             x: side.x + 3,
@@ -72,7 +78,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         (Some(error), _) => Line::styled(error.clone(), theme::WARNING),
         (None, true) if code.local_dag.is_some() => Line::styled(
             format!("local copy: {}", code.local_dag.as_ref().unwrap().display()),
-            theme::DIM,
+            theme::SECONDARY,
         ),
         _ => Line::raw(""),
     };
@@ -81,7 +87,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         let last = (*scroll + source.height as usize).min(code.lines.len());
         let at = format!("lines {}–{} of {}", scroll + 1, last, code.lines.len());
         f.render_widget(
-            Paragraph::new(Line::styled(at, theme::DIM)).alignment(Alignment::Right),
+            Paragraph::new(Line::styled(at, theme::SECONDARY)).alignment(Alignment::Right),
             hint,
         );
     }
@@ -106,7 +112,7 @@ fn header(model: &Model, dag_id: &str) -> Line<'static> {
         let style = match model.code.comparison {
             Comparison::Matches => theme::OK,
             Comparison::Differs => theme::WARNING,
-            Comparison::NoLocal => theme::DIM,
+            Comparison::NoLocal => theme::SECONDARY,
         };
         spans.push(Span::raw("Deployed source · "));
         spans.push(Span::styled(comparison_text(model.code.comparison), style));
@@ -117,7 +123,7 @@ fn header(model: &Model, dag_id: &str) -> Line<'static> {
                 .error
                 .as_ref()
                 .map_or("Loading the source…", |_| "Deployed source"),
-            theme::DIM,
+            theme::SECONDARY,
         ));
     }
     Line::from(spans)
@@ -129,7 +135,7 @@ fn source_rows(code: &CodeState, scroll: usize, area: Rect) -> Vec<Line<'static>
         return Vec::new();
     }
     if code.lines.is_empty() {
-        return vec![Line::styled("The source is empty.", theme::DIM)];
+        return vec![Line::styled("The source is empty.", theme::SECONDARY)];
     }
     let rows = usize::from(area.height);
     let width = usize::from(area.width);
@@ -143,7 +149,7 @@ fn source_rows(code: &CodeState, scroll: usize, area: Rect) -> Vec<Line<'static>
                 text.push('…');
             }
             Line::from(vec![
-                Span::styled(format!("{:>digits$} ", i + 1), theme::DIM),
+                Span::styled(format!("{:>digits$} ", i + 1), theme::SECONDARY),
                 Span::raw(format!(" {}", text.iter().collect::<String>())),
             ])
         })
@@ -163,7 +169,7 @@ fn import_rows(
     };
     let mut lines = vec![Line::styled("Local imports", title_style)];
     if code.loaded && code.imports.is_empty() {
-        lines.push(Line::styled("none found", theme::DIM));
+        lines.push(Line::styled("none found", theme::SECONDARY));
         return lines;
     }
     let room = rows.saturating_sub(1).max(1);
@@ -351,5 +357,12 @@ mod tests {
         let screen = draw(&opened(dir.path(), Some(DEPLOYED), DEPLOYED), 60, 12);
         assert!(!screen.contains("Local imports"), "{screen}");
         assert!(screen.contains("import os"), "{screen}");
+    }
+    #[test]
+    fn no_text_is_dark_gray() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = opened(dir.path(), Some("x = 1\n"), DEPLOYED);
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        crate::ui::testing::assert_no_dark_gray_text(&b, "code");
     }
 }

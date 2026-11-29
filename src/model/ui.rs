@@ -101,10 +101,8 @@ pub struct UiState {
     pub vim_mode: bool,
     /// `S` shows the startup panel even when the DAG list has loaded.
     pub startup_forced: bool,
-    /// The DAG the user moved the list cursor to. A refresh moves the cursor to follow it.
+    /// The key of the row the user moved the list cursor to. A refresh moves the cursor to follow it.
     pub selected_dag: Option<String>,
-    /// The cursor is on the import-error banner above the list.
-    pub banner_focus: bool,
     /// First list line on screen. Drawing keeps the cursor inside the window.
     pub list_offset: Cell<usize>,
     /// First Today row on screen. Drawing keeps the cursor inside the window.
@@ -144,7 +142,6 @@ impl UiState {
             vim_mode,
             startup_forced: false,
             selected_dag: None,
-            banner_focus: false,
             list_offset: Cell::new(0),
             today_offset: Cell::new(0),
             today_selected: None,

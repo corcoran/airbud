@@ -144,6 +144,11 @@ fn dispatch(model: &mut Model, workers: &[Option<WorkerHandle>]) {
                     worker.send(request);
                 }
             }
+            WorkerCommand::Background { instance, request } => {
+                if let Some(Some(worker)) = workers.get(instance) {
+                    worker.send_background(request);
+                }
+            }
             WorkerCommand::SetActive { instance, active } => {
                 if let Some(Some(worker)) = workers.get(instance) {
                     worker.set_active(active);

@@ -14,5 +14,5 @@ async fn lists_demo_dags() {
         },
     );
     let dags = client.list_dags().await.unwrap();
-    assert_eq!(dags.len(), 16);
+    assert_eq!(dags.len(), 17);
 }

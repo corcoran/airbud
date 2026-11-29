@@ -102,7 +102,7 @@ fn text_view(title: &str, lines: &[String]) -> View {
         title: title.into(),
         lines: lines
             .iter()
-            .map(|l| Line::styled(format!(" {l}"), theme::DIM))
+            .map(|l| Line::styled(format!(" {l}"), theme::SECONDARY))
             .collect(),
         selected: None,
     }
@@ -123,7 +123,7 @@ fn mapped(model: &Model, task: &str, selected: usize) -> View {
             " {:<6} {:<17} {:>8}  {:<19}  {:<19}  {}",
             "index", "state", "duration", "started", "ended", "try"
         ),
-        theme::DIM,
+        theme::SECONDARY,
     ));
     for row in mapped_rows(&tis, model.tz, model.now) {
         let state = serde_json::from_value(serde_json::Value::String(row[1].clone()))
@@ -139,7 +139,7 @@ fn mapped(model: &Model, task: &str, selected: usize) -> View {
         ]));
     }
     if tis.is_empty() {
-        lines.push(Line::styled(" No instances yet.", theme::DIM));
+        lines.push(Line::styled(" No instances yet.", theme::SECONDARY));
     }
     View {
         title,
@@ -189,7 +189,7 @@ fn rendered(model: &Model, task: &str, selected: usize, width: usize) -> View {
             } else {
                 " loading…"
             },
-            theme::DIM,
+            theme::SECONDARY,
         ));
     }
     View {
@@ -222,7 +222,7 @@ fn xcom(model: &Model, task: &str, selected: usize) -> View {
             } else {
                 " loading…"
             },
-            theme::DIM,
+            theme::SECONDARY,
         ));
     }
     View {
@@ -246,10 +246,10 @@ fn xcom_value(model: &Model, key: &str, width: usize) -> View {
                     }
                 }
             }
-            None => lines.push(Line::styled(" (no value)", theme::DIM)),
+            None => lines.push(Line::styled(" (no value)", theme::SECONDARY)),
         }
     } else {
-        lines.push(Line::styled(" loading…", theme::DIM));
+        lines.push(Line::styled(" loading…", theme::SECONDARY));
     }
     View {
         title,
@@ -262,9 +262,9 @@ fn events(model: &Model, dag_id: &str, width: usize) -> View {
     let title = format!("Event log · {dag_id}");
     let mut lines: Vec<Line<'static>> = error_line(model).into_iter().collect();
     match model.details(dag_id).and_then(|d| d.events.as_ref()) {
-        None => lines.push(Line::styled(" loading…", theme::DIM)),
+        None => lines.push(Line::styled(" loading…", theme::SECONDARY)),
         Some(events) if events.is_empty() => {
-            lines.push(Line::styled(" No events for this DAG.", theme::DIM));
+            lines.push(Line::styled(" No events for this DAG.", theme::SECONDARY));
         }
         Some(events) => {
             lines.push(Line::styled(
@@ -272,7 +272,7 @@ fn events(model: &Model, dag_id: &str, width: usize) -> View {
                     " {:<19}  {:<16} {:<22} {:>3} {:>3}  {}",
                     "when", "event", "task", "map", "try", "user"
                 ),
-                theme::DIM,
+                theme::SECONDARY,
             ));
             for row in event_rows(events, model.tz) {
                 let [when, task, run, map, tries, event, user, extra] = row;
@@ -282,7 +282,10 @@ fn events(model: &Model, dag_id: &str, width: usize) -> View {
                 for (label, text) in [("run", run), ("details", extra)] {
                     if text != "—" {
                         for piece in wrap(&text, width.saturating_sub(12)) {
-                            lines.push(Line::styled(format!("    {label:<8} {piece}"), theme::DIM));
+                            lines.push(Line::styled(
+                                format!("    {label:<8} {piece}"),
+                                theme::SECONDARY,
+                            ));
                         }
                     }
                 }
