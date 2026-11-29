@@ -27,7 +27,9 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
 
 /// Walks the DAG list down to `dag_id` and opens it.
 fn open(tui: &mut Tui, dag_id: &str) {
-    tui.wait_for("everything else", WAIT).unwrap();
+    // The list shows "everything else" alone until the runs arrive and reorder it, which
+    // would move the cursor off the DAG being walked to.
+    tui.wait_for("failing now", WAIT).unwrap();
     for _ in 0..60 {
         if tui.inverse_at(dag_id) == Some(true) {
             break;

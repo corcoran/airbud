@@ -1,4 +1,25 @@
 {
-  "total_entries": 0,
-  "variables": []
+  "total_entries": 4,
+  "variables": [
+    {
+      "description": "Sites the report DAGs cover",
+      "key": "reports_sites",
+      "value": "[\n  \"north\",\n  \"south\",\n  \"east\",\n  \"west\"\n]"
+    },
+    {
+      "description": "Last day of the reporting season",
+      "key": "season_end",
+      "value": "2026-12-31"
+    },
+    {
+      "description": "Placeholder; not a real key",
+      "key": "demo_api_key",
+      "value": "demo-not-a-real-key"
+    },
+    {
+      "description": "Where failure alerts go",
+      "key": "alert_channel",
+      "value": "#data-alerts"
+    }
+  ]
 }

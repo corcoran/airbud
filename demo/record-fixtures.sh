@@ -85,11 +85,11 @@ get "$API/connections?limit=100" >"$OUT/.conns.tmp"
 save_json connections.json <"$OUT/.conns.tmp"
 conn_id=$(jq -r '.connections[0].connection_id // empty' "$OUT/.conns.tmp")
 rm "$OUT/.conns.tmp"
-if [[ -n "$conn_id" ]]; then
-  get "$API/connections/$(enc "$conn_id")" | save_json connection.json
-else
-  echo "  WARNING: connection.json was NOT written because the demo has no connections yet. Re-run this script after the demo seed (Task 19) adds one." >&2
+if [[ -z "$conn_id" ]]; then
+  echo "ERROR: the demo has no connections. Run demo/seed/seed.sh first." >&2
+  exit 1
 fi
+get "$API/connections/$(enc "$conn_id")" | save_json connection.json
 get "$API/eventLogs?limit=100" | save_json event_logs.json
 get "$API/version" | save_json version.json
 get "$API/health" | save_json health.json

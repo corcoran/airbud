@@ -33,6 +33,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Screen::DagDetails { .. } => details_legend(model.ui.vim_mode, area.width),
             Screen::TaskLog { .. } => log_legend(area.width),
             Screen::Code { .. } => code_legend(area.width),
+            Screen::Today { .. } => today_legend(model.ui.vim_mode, area.width),
+            Screen::Week { .. } => week_legend(model.ui.vim_mode, area.width),
             _ if model.ui.banner_focus => {
                 format!("⏎ show error  {moves}  i instance  z time zone  ? help  q quit")
             }
@@ -74,6 +76,30 @@ fn code_legend(width: u16) -> String {
     ];
     let fits = |s: &&&str| s.chars().count() <= usize::from(width);
     (*options.iter().find(fits).unwrap_or(&options[2])).to_string()
+}
+
+/// The Today keys, cut down step by step to fit `width`.
+fn today_legend(vim: bool, width: u16) -> String {
+    let hour = if vim { "←→/hl hour" } else { "←→ hour" };
+    let options = [
+        format!("{hour}  +/- zoom  t today  Tab week  ⏎ open run  Esc back"),
+        format!("{hour}  +/- zoom  t today  ⏎ open run  Esc back"),
+        "←→  +/-  t  ⏎  Esc back".to_string(),
+    ];
+    let fits = |s: &&String| s.chars().count() <= usize::from(width);
+    options.iter().find(fits).unwrap_or(&options[2]).clone()
+}
+
+/// The Week keys, cut down step by step to fit `width`.
+fn week_legend(vim: bool, width: u16) -> String {
+    let day = if vim { "←→/hl day" } else { "←→ day" };
+    let options = [
+        format!("{day}  ↑↓ row  t today  Tab timeline  ⏎ open  Esc back"),
+        format!("{day}  t today  Tab timeline  ⏎ open  Esc back"),
+        "←→  t  Tab  ⏎  Esc back".to_string(),
+    ];
+    let fits = |s: &&String| s.chars().count() <= usize::from(width);
+    options.iter().find(fits).unwrap_or(&options[2]).clone()
 }
 
 /// The details keys, cut down step by step to fit `width`.

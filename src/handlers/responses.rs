@@ -62,6 +62,7 @@ pub fn apply(model: &mut Model, r: Response) {
         _ => None,
     };
     let refresh_details = selected && matches!(r.body, ResponseBody::DagList { .. });
+    let runs_arrived = selected && matches!(r.body, ResponseBody::Runs { .. });
     let anchors = match &r.body {
         ResponseBody::Runs { dag_id, .. } if selected => run_anchors(model, dag_id),
         _ => None,
@@ -85,8 +86,13 @@ pub fn apply(model: &mut Model, r: Response) {
             model.request_visible_tis();
         }
     }
+    if runs_arrived {
+        crate::handlers::today::resolve_pending_run(model);
+    }
     if refresh_details {
         model.refresh_details();
+        model.refresh_today();
+        model.refresh_week();
     }
     model.sync_list_selection();
 }
@@ -234,6 +240,7 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
             instance.failures_24h = counts;
         }
         ResponseBody::DagDetails { details, tasks } => {
+            instance.today.zone_settled(&details.dag.dag_id);
             let state = instance
                 .details
                 .entry(details.dag.dag_id.clone())
@@ -307,6 +314,23 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
         ResponseBody::DagWarnings { dag_id, warnings } => {
             instance.details.entry(dag_id).or_default().warnings = warnings;
         }
+        ResponseBody::Today {
+            from,
+            at,
+            full,
+            band_dag_ids,
+            runs,
+        } => instance.today.apply(from, at, full, band_dag_ids, runs),
+        ResponseBody::WeekRuns { from, to, runs } => instance.week.apply_runs(from, to, runs),
+        ResponseBody::DayCounts {
+            dag_id,
+            day,
+            zone,
+            counts,
+            finished,
+        } => instance
+            .week
+            .apply_counts(dag_id, zone, day, counts, finished),
         ResponseBody::Log { .. } | ResponseBody::Source { .. } => {}
         ResponseBody::Error { request, error } => {
             // The startup panel already says why a never-loaded instance failed.
@@ -321,6 +345,7 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
                 region: &instance.region,
             };
             if let RequestKey::DagDetails(dag_id) = request {
+                instance.today.zone_settled(&dag_id);
                 instance.details.entry(dag_id).or_default().error =
                     Some(details_banner(&error, &target));
                 return false;

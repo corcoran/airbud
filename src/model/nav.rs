@@ -1,3 +1,5 @@
+use chrono::{DateTime, NaiveDate, Utc};
+
 use crate::airflow::client::TiKey;
 
 /// What the details grid has selected. Run numbers count from the newest run (0).
@@ -46,6 +48,24 @@ pub enum Screen {
         scroll: usize,
         selected_import: Option<usize>,
         focus_imports: bool,
+    },
+    /// Every DAG on one time axis. The runs are `InstanceState::today`.
+    Today {
+        /// Left edge of the timeline.
+        start: DateTime<Utc>,
+        cell_minutes: i64,
+        /// The row under the cursor, counting from the top.
+        scroll_row: usize,
+    },
+    /// Every scheduled DAG against the seven days ending at `end_day`. The
+    /// runs are `InstanceState::week`.
+    Week {
+        /// The last day shown, in the display zone. Never after today.
+        end_day: NaiveDate,
+        /// The day under the cursor, counting from the left.
+        col: usize,
+        /// The row under the cursor, counting from the top.
+        scroll_row: usize,
     },
     Help,
 }

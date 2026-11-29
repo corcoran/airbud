@@ -1,0 +1,272 @@
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+
+use crate::airflow::types::{DagRun, ScheduleInterval};
+use crate::logic::runs::merge_runs;
+use crate::logic::today::{self, Frame, Row, Zone};
+use crate::model::{Model, Screen};
+use crate::services::instance::Request;
+
+/// The runs of the Today window, per DAG.
+#[derive(Debug, Clone, Default)]
+pub struct TodayState {
+    pub runs: HashMap<String, Vec<DagRun>>,
+    /// What the runs cover. `None` until the first answer.
+    pub loaded: Option<TodayLoad>,
+    /// How many times each DAG's details were asked for, to learn its time zone.
+    pub zone_asked: HashMap<String, u8>,
+    /// Zone requests sent and not answered yet.
+    pub zone_pending: HashSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodayLoad {
+    /// Runs that started before this may be missing.
+    pub from: DateTime<Utc>,
+    /// When the worker started the last fetch.
+    pub at: DateTime<Utc>,
+    /// The DAGs whose runs are only the failed and running ones, sorted.
+    pub band_dag_ids: Vec<String>,
+}
+
+/// Zone requests per DAG per session.
+pub const ZONE_ATTEMPTS: u8 = 3;
+
+impl TodayState {
+    /// The answer to a zone request has come, good or bad.
+    pub fn zone_settled(&mut self, dag_id: &str) {
+        self.zone_pending.remove(dag_id);
+    }
+
+    pub fn apply(
+        &mut self,
+        from: DateTime<Utc>,
+        at: DateTime<Utc>,
+        full: bool,
+        band_dag_ids: Vec<String>,
+        runs: Vec<DagRun>,
+    ) {
+        if full {
+            self.runs.clear();
+        } else {
+            for id in &band_dag_ids {
+                self.runs.remove(id);
+            }
+        }
+        let mut by_dag: HashMap<String, Vec<DagRun>> = HashMap::new();
+        for run in runs {
+            by_dag.entry(run.dag_id.clone()).or_default().push(run);
+        }
+        for (dag_id, runs) in by_dag {
+            merge_runs(self.runs.entry(dag_id).or_default(), runs);
+        }
+        let from = match (&self.loaded, full) {
+            (Some(l), false) => l.from.min(from),
+            _ => from,
+        };
+        let mut band_dag_ids = band_dag_ids;
+        band_dag_ids.sort();
+        self.loaded = Some(TodayLoad {
+            from,
+            at,
+            band_dag_ids,
+        });
+    }
+}
+
+impl Model {
+    /// Opens the Today screen on the current day and asks for its runs.
+    pub fn open_today(&mut self) {
+        if matches!(self.nav.base(), Screen::Today { .. }) {
+            return;
+        }
+        self.ui.today_offset.set(0);
+        self.ui.today_selected = None;
+        self.nav.push(Screen::Today {
+            start: today::midnight(self.now, self.tz),
+            cell_minutes: today::default_cell_minutes(self.ui.width),
+            scroll_row: 0,
+        });
+        self.request_today(false);
+    }
+
+    /// Asks for the runs of the open Today screen. A fetch that only adds what
+    /// is new goes out when the data already covers the window; with
+    /// `only_if_uncovered` it is skipped, so moving the window does not send
+    /// a request for every key press.
+    pub fn request_today(&mut self, only_if_uncovered: bool) {
+        self.request_today_with(only_if_uncovered, false);
+    }
+
+    /// The refresh tick's ask. Unlike key presses, it also retries failed zone lookups.
+    pub fn refresh_today(&mut self) {
+        self.request_today_with(false, true);
+    }
+
+    fn request_today_with(&mut self, only_if_uncovered: bool, retry_zones: bool) {
+        let Screen::Today {
+            start,
+            cell_minutes,
+            ..
+        } = self.nav.base().clone()
+        else {
+            return;
+        };
+        let Some(instance) = self.selected_instance() else {
+            return;
+        };
+        if instance.dags.is_empty() {
+            return;
+        }
+        let (band, other): (Vec<_>, Vec<_>) = instance.dags.iter().partition(|d| {
+            today::is_band_dag(d, known_zone(instance, &d.dag_id).as_deref(), cell_minutes)
+        });
+        let mut band: Vec<String> = band.into_iter().map(|d| d.dag_id.clone()).collect();
+        band.sort();
+        let other: Vec<String> = other.into_iter().map(|d| d.dag_id.clone()).collect();
+        let (from, since) = match &instance.today.loaded {
+            Some(l) if l.from <= start && l.band_dag_ids == band => (l.from, Some(l.at)),
+            Some(l) => (l.from.min(start), None),
+            None => (start, None),
+        };
+        if !only_if_uncovered {
+            self.send_zone_lookups(retry_zones);
+        }
+        if only_if_uncovered && since.is_some() {
+            return;
+        }
+        self.outbox.push(crate::model::WorkerCommand::Send {
+            instance: self.selected,
+            request: Request::LoadToday {
+                from,
+                band_dag_ids: band,
+                other_dag_ids: other,
+                since,
+            },
+        });
+    }
+
+    /// Asks for the details of each cron DAG whose time zone is not known, to
+    /// learn it. A DAG's first lookup goes out at once; a failed one is asked
+    /// again only with `retry`, which the refresh tick sets, up to `ZONE_ATTEMPTS`.
+    pub(crate) fn send_zone_lookups(&mut self, retry: bool) {
+        let Some(instance) = self.selected_instance() else {
+            return;
+        };
+        let ask: Vec<String> = instance
+            .dags
+            .iter()
+            .filter(|d| {
+                let today = &instance.today;
+                !d.is_paused
+                    && matches!(d.schedule_interval, Some(ScheduleInterval::Cron(_)))
+                    && !matches!(zone_of(instance, &d.dag_id), Zone::Known(_))
+                    && !today.zone_pending.contains(&d.dag_id)
+                    && match today.zone_asked.get(&d.dag_id).copied().unwrap_or(0) {
+                        0 => true,
+                        tries => retry && tries < ZONE_ATTEMPTS,
+                    }
+            })
+            .map(|d| d.dag_id.clone())
+            .collect();
+        for dag_id in ask {
+            let today = &mut self.instances[self.selected].today;
+            *today.zone_asked.entry(dag_id.clone()).or_default() += 1;
+            today.zone_pending.insert(dag_id.clone());
+            self.outbox.push(crate::model::WorkerCommand::Send {
+                instance: self.selected,
+                request: Request::LoadDagDetails { dag_id },
+            });
+        }
+    }
+
+    /// The frame the Today screen draws at terminal `width`. The renderer and the
+    /// keys both use it, so a row means the same DAG to both.
+    pub fn today_frame(&self, width: u16) -> Option<Frame> {
+        let Screen::Today {
+            start,
+            cell_minutes,
+            ..
+        } = self.nav.base()
+        else {
+            return None;
+        };
+        Some(Frame {
+            start: *start,
+            cell_minutes: *cell_minutes,
+            cols: today::timeline_cols(today::layout(width).1, *cell_minutes),
+            now: self.now,
+        })
+    }
+
+    /// The rows as drawn at the terminal's width.
+    pub fn today_rows_now(&self) -> Vec<Row> {
+        self.today_frame(self.ui.width)
+            .map(|f| self.today_rows(&f))
+            .unwrap_or_default()
+    }
+
+    /// The row under the cursor: the selected DAG's, or the remembered position
+    /// when that DAG is not in the rows.
+    pub fn today_cursor(&self, rows: &[Row]) -> usize {
+        let Screen::Today { scroll_row, .. } = self.nav.base() else {
+            return 0;
+        };
+        self.ui
+            .today_selected
+            .as_ref()
+            .and_then(|id| rows.iter().position(|r| &r.dag_id == id))
+            .unwrap_or((*scroll_row).min(rows.len().saturating_sub(1)))
+    }
+
+    /// Every DAG of the selected instance as a row, in display order.
+    pub fn today_rows(&self, frame: &Frame) -> Vec<Row> {
+        let Some(instance) = self.selected_instance() else {
+            return Vec::new();
+        };
+        today::build_rows(
+            frame,
+            &instance.dags,
+            &|id| zone_of(instance, id),
+            &instance.today.runs,
+            &instance.recent_runs,
+        )
+    }
+
+    /// The runs the Today screen has for one DAG: the window's and the latest ones.
+    pub fn today_runs_of(&self, dag_id: &str) -> Vec<DagRun> {
+        let Some(instance) = self.selected_instance() else {
+            return Vec::new();
+        };
+        let mut runs = instance.today.runs.get(dag_id).cloned().unwrap_or_default();
+        runs.extend(
+            instance
+                .recent_runs
+                .get(dag_id)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        runs
+    }
+}
+
+/// The DAG's own zone, known once its details have loaded. A DAG with no zone
+/// of its own runs in UTC.
+fn known_zone(instance: &crate::model::InstanceState, dag_id: &str) -> Option<String> {
+    let details = instance.details.get(dag_id)?.details.as_ref()?;
+    Some(details.timezone.clone().unwrap_or_else(|| "UTC".into()))
+}
+
+pub(crate) fn zone_of(instance: &crate::model::InstanceState, dag_id: &str) -> Zone {
+    let today = &instance.today;
+    match known_zone(instance, dag_id) {
+        Some(name) => Zone::Known(name),
+        None if !today.zone_pending.contains(dag_id)
+            && today.zone_asked.get(dag_id).copied().unwrap_or(0) >= ZONE_ATTEMPTS =>
+        {
+            Zone::Failed
+        }
+        None => Zone::Loading,
+    }
+}

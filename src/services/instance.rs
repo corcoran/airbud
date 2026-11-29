@@ -24,6 +24,13 @@
 //!   refresh by themselves. Their keys carry the DAG id (and the page, run
 //!   ids or task instance), so loads for different DAGs are not duplicates. A
 //!   failed load sends `Error` keyed by that request.
+//! - `LoadToday` answers with one `Today`: one batch call for the band DAGs
+//!   (failed and running runs since `from`), and for the others one call, or
+//!   two when it has `since` (ended since, plus queued or running).
+//! - `LoadWeekRuns` answers with one `WeekRuns`: one batch call bounded by the
+//!   given DAG ids and the runs' start window, plus one for their queued runs. `LoadDayCounts` answers with one
+//!   `DayCounts`: two `limit=1` run calls whose `total_entries` are the counts.
+//!   Neither refreshes by itself.
 //! - Failures in the last 24 h come from one batch call and are sent as
 //!   per-DAG counts. A refresh's last response is sent after its request key
 //!   is freed, so the app may re-send the request at once.
@@ -33,15 +40,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::airflow::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey};
 use crate::airflow::types::{
     Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance, XComEntry,
 };
+use crate::cache::DayCounts;
 use crate::config::InstanceConfig;
 use crate::logic::startup::CheckReport;
+use crate::logic::week::day_bounds;
 
 pub const MAX_IN_FLIGHT: usize = 4;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
@@ -95,6 +105,33 @@ pub enum Request {
         dag_id: String,
         file_token: String,
     },
+    /// The runs the Today view draws, from `from` on. A band DAG (one that
+    /// runs more often than a cell) gets only its failed and running runs.
+    /// With `since`, the other DAGs get only what ended since then and what is
+    /// still active; band DAGs are always fetched whole.
+    LoadToday {
+        from: DateTime<Utc>,
+        band_dag_ids: Vec<String>,
+        other_dag_ids: Vec<String>,
+        since: Option<DateTime<Utc>>,
+    },
+    /// Every run of the given DAGs that started in `[from, to]`, for the Week
+    /// tab. The DAG ids are always given: never a frequent DAG's.
+    LoadWeekRuns {
+        dag_ids: Vec<String>,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    },
+    /// How many runs of one DAG have an interval ending on `day` in `zone`,
+    /// and how many of those failed. `finished` says the day will not change
+    /// any more; the answer carries it back.
+    LoadDayCounts {
+        dag_id: String,
+        day: NaiveDate,
+        zone: Tz,
+        interval_minutes: i64,
+        finished: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +161,23 @@ pub enum RequestKey {
     Source {
         dag_id: String,
         file_token: String,
+    },
+    /// What tells two Today loads apart: a changed window or band set must
+    /// not be dropped as a duplicate of one still running.
+    Today {
+        from: DateTime<Utc>,
+        band_dag_ids: Vec<String>,
+        full: bool,
+    },
+    WeekRuns {
+        dag_ids: Vec<String>,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    },
+    DayCounts {
+        dag_id: String,
+        day: NaiveDate,
+        zone: Tz,
     },
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
@@ -158,6 +212,30 @@ impl Request {
             Request::LoadSource { dag_id, file_token } => RequestKey::Source {
                 dag_id: dag_id.clone(),
                 file_token: file_token.clone(),
+            },
+            Request::LoadToday {
+                from,
+                band_dag_ids,
+                since,
+                ..
+            } => RequestKey::Today {
+                from: *from,
+                band_dag_ids: band_dag_ids.clone(),
+                full: since.is_none(),
+            },
+            Request::LoadWeekRuns {
+                dag_ids, from, to, ..
+            } => RequestKey::WeekRuns {
+                dag_ids: dag_ids.clone(),
+                from: *from,
+                to: *to,
+            },
+            Request::LoadDayCounts {
+                dag_id, day, zone, ..
+            } => RequestKey::DayCounts {
+                dag_id: dag_id.clone(),
+                day: *day,
+                zone: *zone,
             },
         }
     }
@@ -228,6 +306,28 @@ pub enum ResponseBody {
     Source {
         dag_id: String,
         text: String,
+    },
+    /// `at` is when the worker started the fetch. Without `full`, the runs
+    /// replace the band DAGs' and merge into the others'.
+    Today {
+        from: DateTime<Utc>,
+        at: DateTime<Utc>,
+        full: bool,
+        band_dag_ids: Vec<String>,
+        runs: Vec<DagRun>,
+    },
+    /// The runs asked for by `LoadWeekRuns`, with the window they cover.
+    WeekRuns {
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        runs: Vec<DagRun>,
+    },
+    DayCounts {
+        dag_id: String,
+        day: NaiveDate,
+        zone: Tz,
+        counts: DayCounts,
+        finished: bool,
     },
     Error {
         request: RequestKey,
@@ -493,6 +593,28 @@ async fn run(
                         .await
                         .map(|text| ResponseBody::Source { dag_id, text }),
                 ),
+                Request::LoadToday {
+                    from,
+                    band_dag_ids,
+                    other_dag_ids,
+                    since,
+                } => or_error(
+                    key,
+                    load_today(&ctx, from, band_dag_ids, other_dag_ids, since).await,
+                ),
+                Request::LoadWeekRuns { dag_ids, from, to } => {
+                    or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
+                }
+                Request::LoadDayCounts {
+                    dag_id,
+                    day,
+                    zone,
+                    interval_minutes,
+                    finished,
+                } => or_error(
+                    key,
+                    load_day_counts(&ctx, dag_id, day, zone, interval_minutes, finished).await,
+                ),
             };
             drop(guard);
             let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
@@ -555,6 +677,136 @@ async fn load_grid_tis(
         .await?
     };
     Ok(ResponseBody::GridTis { dag_id, tis })
+}
+
+async fn load_today(
+    ctx: &Ctx,
+    from: DateTime<Utc>,
+    band_dag_ids: Vec<String>,
+    other_dag_ids: Vec<String>,
+    since: Option<DateTime<Utc>>,
+) -> Result<ResponseBody, ClientError> {
+    let at = (ctx.now)();
+    let band = (!band_dag_ids.is_empty()).then(|| BatchRunQuery {
+        dag_ids: band_dag_ids.clone(),
+        states: vec!["failed".into(), "running".into()],
+        start_date_gte: Some(from),
+        ..Default::default()
+    });
+    let (finished, active) = if other_dag_ids.is_empty() {
+        (None, None)
+    } else if let Some(since) = since {
+        (
+            Some(BatchRunQuery {
+                dag_ids: other_dag_ids.clone(),
+                end_date_gte: Some(since - OVERLAP),
+                ..Default::default()
+            }),
+            Some(BatchRunQuery {
+                dag_ids: other_dag_ids,
+                states: vec!["queued".into(), "running".into()],
+                ..Default::default()
+            }),
+        )
+    } else {
+        (
+            Some(BatchRunQuery {
+                dag_ids: other_dag_ids,
+                start_date_gte: Some(from),
+                ..Default::default()
+            }),
+            None,
+        )
+    };
+    let fetch = |q: Option<BatchRunQuery>| async move {
+        match q {
+            Some(q) => ctx.gated(ctx.client.list_dag_runs_batch(&q)).await,
+            None => Ok(Vec::new()),
+        }
+    };
+    let (band, finished, active) = tokio::join!(fetch(band), fetch(finished), fetch(active));
+    let mut runs = band?;
+    runs.extend(finished?);
+    runs.extend(active?);
+    Ok(ResponseBody::Today {
+        from,
+        at,
+        full: since.is_none(),
+        band_dag_ids,
+        runs,
+    })
+}
+
+async fn load_week_runs(
+    ctx: &Ctx,
+    dag_ids: Vec<String>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<ResponseBody, ClientError> {
+    // A run starts at or after the end of its interval, so a start filter finds
+    // the runs of every interval ending in the window, however long the interval
+    let query = BatchRunQuery {
+        dag_ids,
+        start_date_gte: Some(from),
+        start_date_lte: Some(to),
+        ..Default::default()
+    };
+    // A queued run has no start date yet, so the window cannot see it
+    let queued = BatchRunQuery {
+        dag_ids: query.dag_ids.clone(),
+        states: vec!["queued".into()],
+        ..Default::default()
+    };
+    let (window, queued) = tokio::join!(
+        ctx.gated(ctx.client.list_dag_runs_batch(&query)),
+        ctx.gated(ctx.client.list_dag_runs_batch(&queued))
+    );
+    let mut runs = window?;
+    let seen: HashSet<(String, String)> = runs
+        .iter()
+        .map(|r| (r.dag_id.clone(), r.dag_run_id.clone()))
+        .collect();
+    runs.extend(
+        queued?
+            .into_iter()
+            .filter(|r| !seen.contains(&(r.dag_id.clone(), r.dag_run_id.clone()))),
+    );
+    Ok(ResponseBody::WeekRuns { from, to, runs })
+}
+
+async fn load_day_counts(
+    ctx: &Ctx,
+    dag_id: String,
+    day: NaiveDate,
+    zone: Tz,
+    interval_minutes: i64,
+    finished: bool,
+) -> Result<ResponseBody, ClientError> {
+    let (start, end) = day_bounds(day, zone);
+    // A run's logical date is the start of its interval, one interval before the day it ends on
+    let interval = chrono::Duration::minutes(interval_minutes);
+    let query = |states: Vec<String>| RunQuery {
+        limit: 1,
+        execution_date_gte: Some(start - interval),
+        execution_date_lte: Some(end - interval - chrono::Duration::seconds(1)),
+        states,
+        ..Default::default()
+    };
+    let (all_query, failed_query) = (query(vec![]), query(vec!["failed".into()]));
+    let (all, failed) = tokio::join!(
+        ctx.gated(ctx.client.list_dag_runs(&dag_id, &all_query)),
+        ctx.gated(ctx.client.list_dag_runs(&dag_id, &failed_query))
+    );
+    Ok(ResponseBody::DayCounts {
+        dag_id,
+        day,
+        zone,
+        counts: DayCounts {
+            total: all?.total_entries,
+            failed: failed?.total_entries,
+        },
+        finished,
+    })
 }
 
 async fn check(ctx: &Ctx) -> ResponseBody {
@@ -856,6 +1108,306 @@ mod tests {
             failed.end_date_gte,
             Some(later_now - chrono::Duration::hours(24))
         );
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn today(since: Option<DateTime<Utc>>) -> Request {
+        Request::LoadToday {
+            from: now() - chrono::Duration::hours(12),
+            band_dag_ids: ids(&["busy"]),
+            other_dag_ids: ids(&["a", "b"]),
+            since,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn band_dags_fetch_only_failed_and_running() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(today(None));
+        let ResponseBody::Today { full, runs, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Today")
+        };
+        assert!(full && runs.is_empty());
+        let q = f.batch_queries();
+        assert_eq!(q.len(), 2, "one call per group: {q:?}");
+        let from = Some(now() - chrono::Duration::hours(12));
+        let band = q.iter().find(|q| q.dag_ids == ["busy"]).unwrap();
+        assert_eq!(band.states, vec!["failed", "running"]);
+        assert_eq!(band.start_date_gte, from);
+        let other = q.iter().find(|q| q.dag_ids == ["a", "b"]).unwrap();
+        assert!(other.states.is_empty());
+        assert_eq!(other.start_date_gte, from);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn later_today_loads_fetch_only_what_ended_since_plus_active_runs() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let last = now() - chrono::Duration::minutes(5);
+        h.send(today(Some(last)));
+        let ResponseBody::Today { full, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Today")
+        };
+        assert!(!full);
+        let q = f.batch_queries();
+        // Band: failed and running. Others: ended since, and queued or running.
+        assert_eq!(q.len(), 3, "{q:?}");
+        let finished = q
+            .iter()
+            .find(|q| q.dag_ids == ["a", "b"] && q.states.is_empty())
+            .unwrap();
+        assert_eq!(
+            finished.end_date_gte,
+            Some(last - chrono::Duration::seconds(60))
+        );
+        assert_eq!(finished.start_date_gte, None);
+        assert!(
+            q.iter()
+                .any(|q| q.dag_ids == ["a", "b"] && q.states == ["queued", "running"])
+        );
+        assert!(
+            q.iter()
+                .any(|q| q.dag_ids == ["busy"] && q.states == ["failed", "running"])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_tick_with_today_open_makes_eight_calls() {
+        let f = fake(3);
+        let clock = Arc::new(Mutex::new(now()));
+        let (h, mut rx) = start_clock(&f, Duration::from_secs(3600), clock.clone());
+        h.send(Request::RefreshDagList);
+        until_refresh_done(&mut rx).await;
+        h.send(today(None));
+        rx.recv().await.unwrap();
+        let before = f.calls().len();
+        *clock.lock().unwrap() = now() + chrono::Duration::seconds(15);
+        h.send(Request::RefreshDagList);
+        until_refresh_done(&mut rx).await;
+        let list = f.calls().len() - before;
+        h.send(today(Some(now())));
+        rx.recv().await.unwrap();
+        let both = f.calls().len() - before;
+        // dag list, import errors, finished and active runs, 24 h failures; then
+        // the band DAGs, and the others' finished and active runs
+        assert_eq!((list, both - list), (5, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_with_no_dags_makes_no_call() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadToday {
+            from: now(),
+            band_dag_ids: vec![],
+            other_dag_ids: ids(&["a"]),
+            since: None,
+        });
+        rx.recv().await.unwrap();
+        assert_eq!(f.batch_queries().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn today_loads_with_another_window_are_not_duplicates() {
+        let f = fake(0);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(today(None));
+        h.send(today(None));
+        h.send(Request::LoadToday {
+            from: now() - chrono::Duration::hours(13),
+            band_dag_ids: ids(&["busy"]),
+            other_dag_ids: ids(&["a", "b"]),
+            since: None,
+        });
+        for _ in 0..2 {
+            assert!(matches!(
+                rx.recv().await.unwrap().body,
+                ResponseBody::Today { .. }
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(rx.try_recv().is_err(), "the repeat was dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_today_load_sends_an_error_keyed_by_it() {
+        let f = fake(0);
+        f.set_list_dag_runs_batch(Err(ClientError::Network("down".into())));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(today(None));
+        let ResponseBody::Error { request, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert!(matches!(request, RequestKey::Today { full: true, .. }));
+    }
+
+    fn week_runs() -> Request {
+        Request::LoadWeekRuns {
+            dag_ids: ids(&["a", "b"]),
+            from: now() - chrono::Duration::days(6),
+            to: now(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn week_runs_are_a_window_batch_plus_a_queued_batch_merged_by_run_id() {
+        let f = fake(0);
+        f.set_list_dag_runs_batch(Ok(vec![run("a")]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(week_runs());
+        let ResponseBody::WeekRuns { from, to, runs } = rx.recv().await.unwrap().body else {
+            panic!("no WeekRuns")
+        };
+        assert_eq!((from, to), (now() - chrono::Duration::days(6), now()));
+        // Both calls return the same canned run: one run id, kept once
+        assert_eq!(runs.len(), 1);
+        let q = f.batch_queries();
+        assert_eq!(q.len(), 2, "{q:?}");
+        let window = q.iter().find(|q| q.states.is_empty()).unwrap();
+        assert_eq!(window.dag_ids, ["a", "b"]);
+        assert_eq!(
+            window.start_date_gte,
+            Some(now() - chrono::Duration::days(6))
+        );
+        assert_eq!(window.start_date_lte, Some(now()));
+        let queued = q.iter().find(|q| q.states == ["queued"]).unwrap();
+        assert_eq!(queued.dag_ids, ["a", "b"]);
+        assert_eq!(queued.start_date_gte, None);
+        assert_eq!(queued.start_date_lte, None);
+        assert_eq!(queued.execution_date_gte, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn day_counts_ask_for_the_intervals_ending_that_day() {
+        let f = fake(0);
+        f.set_list_dag_runs(Ok(Page {
+            items: vec![],
+            total_entries: 21,
+        }));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        h.send(Request::LoadDayCounts {
+            dag_id: "a".into(),
+            day,
+            zone: chrono_tz::Tz::UTC,
+            interval_minutes: 60,
+            finished: true,
+        });
+        let ResponseBody::DayCounts {
+            dag_id,
+            day: got,
+            zone,
+            counts,
+            finished,
+        } = rx.recv().await.unwrap().body
+        else {
+            panic!("no DayCounts")
+        };
+        assert_eq!(
+            (dag_id.as_str(), got, zone, finished),
+            ("a", day, chrono_tz::Tz::UTC, true)
+        );
+        assert_eq!((counts.total, counts.failed), (21, 21));
+        let q = f.run_queries();
+        assert_eq!(q.len(), 2, "all, and failed");
+        let hour = chrono::Duration::minutes(60);
+        let start = Utc.with_ymd_and_hms(2026, 11, 25, 0, 0, 0).unwrap();
+        let end = start + chrono::Duration::days(1);
+        for (id, query) in &q {
+            assert_eq!(id, "a");
+            assert_eq!(query.limit, 1);
+            assert_eq!(query.execution_date_gte, Some(start - hour));
+            assert_eq!(
+                query.execution_date_lte,
+                Some(end - hour - chrono::Duration::seconds(1))
+            );
+        }
+        let mut states: Vec<_> = q.iter().map(|(_, q)| q.states.clone()).collect();
+        states.sort();
+        assert_eq!(
+            states,
+            vec![Vec::<String>::new(), vec!["failed".to_string()]]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn day_counts_cut_the_day_in_the_given_zone() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let paris: chrono_tz::Tz = "Europe/Paris".parse().unwrap();
+        h.send(Request::LoadDayCounts {
+            dag_id: "a".into(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(),
+            zone: paris,
+            interval_minutes: 0,
+            finished: false,
+        });
+        rx.recv().await.unwrap();
+        let q = f.run_queries();
+        assert_eq!(
+            q[0].1.execution_date_gte,
+            Some(Utc.with_ymd_and_hms(2026, 11, 24, 23, 0, 0).unwrap())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn day_counts_of_other_days_are_not_duplicates() {
+        let f = fake(0);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let load = |d: u32| Request::LoadDayCounts {
+            dag_id: "a".into(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap(),
+            zone: chrono_tz::Tz::UTC,
+            interval_minutes: 60,
+            finished: true,
+        };
+        h.send(load(24));
+        h.send(load(24));
+        h.send(load(25));
+        for _ in 0..2 {
+            assert!(matches!(
+                rx.recv().await.unwrap().body,
+                ResponseBody::DayCounts { .. }
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(rx.try_recv().is_err(), "the repeat was dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_day_count_sends_an_error_keyed_by_it() {
+        let f = fake(0);
+        f.set_list_dag_runs(Err(ClientError::Network("down".into())));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadDayCounts {
+            dag_id: "a".into(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(),
+            zone: chrono_tz::Tz::UTC,
+            interval_minutes: 60,
+            finished: true,
+        });
+        let ResponseBody::Error { request, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert!(matches!(request, RequestKey::DayCounts { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_week_load_sends_an_error_keyed_by_it() {
+        let f = fake(0);
+        f.set_list_dag_runs_batch(Err(ClientError::Network("down".into())));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(week_runs());
+        let ResponseBody::Error { request, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert!(matches!(request, RequestKey::WeekRuns { .. }));
     }
 
     #[tokio::test(start_paused = true)]

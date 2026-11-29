@@ -7,11 +7,11 @@
     "status": "healthy"
   },
   "scheduler": {
-    "latest_scheduler_heartbeat": "2026-11-29T00:25:04.812713+00:00",
+    "latest_scheduler_heartbeat": "2026-11-29T04:24:58.232140+00:00",
     "status": "healthy"
   },
   "triggerer": {
-    "latest_triggerer_heartbeat": "2026-11-29T00:25:05.148876+00:00",
+    "latest_triggerer_heartbeat": "2026-11-29T04:24:59.623777+00:00",
     "status": "healthy"
   }
 }

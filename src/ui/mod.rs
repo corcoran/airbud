@@ -8,6 +8,8 @@ pub mod legend;
 pub mod log_view;
 pub mod overlay;
 pub mod render;
+pub mod schedule_today;
+pub mod schedule_week;
 pub mod startup;
 pub mod testing;
 pub mod theme;

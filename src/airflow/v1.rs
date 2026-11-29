@@ -692,6 +692,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_batch_sends_states_and_dag_ids_with_no_dates() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/~/dagRuns/list"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"dag_runs": [], "total_entries": 0})),
+            )
+            .mount(&server)
+            .await;
+        let q = BatchRunQuery {
+            dag_ids: vec!["a".into(), "b".into()],
+            states: vec!["queued".into()],
+            ..Default::default()
+        };
+        client(&server).list_dag_runs_batch(&q).await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(body["states"], json!(["queued"]));
+        assert_eq!(body["dag_ids"], json!(["a", "b"]));
+        for k in [
+            "start_date_gte",
+            "start_date_lte",
+            "execution_date_gte",
+            "end_date_gte",
+        ] {
+            assert!(body.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[tokio::test]
     async fn run_batch_pages_with_offset_and_limit() {
         let server = MockServer::start().await;
         let runs: Value =
@@ -713,7 +744,7 @@ mod tests {
             .await;
         let q = BatchRunQuery {
             dag_ids: vec!["a".into()],
-            page_limit: Some(10),
+            page_limit: Some(total.div_ceil(2) as u32),
             ..Default::default()
         };
         let got = client(&server).list_dag_runs_batch(&q).await.unwrap();

@@ -1,4 +1,32 @@
 {
-  "connections": [],
-  "total_entries": 0
+  "connections": [
+    {
+      "conn_type": "postgres",
+      "connection_id": "warehouse",
+      "description": null,
+      "host": "warehouse.demo.example",
+      "login": "etl_user",
+      "port": 5432,
+      "schema": "analytics"
+    },
+    {
+      "conn_type": "http",
+      "connection_id": "notify_http",
+      "description": null,
+      "host": "https://hooks.demo.example",
+      "login": null,
+      "port": null,
+      "schema": null
+    },
+    {
+      "conn_type": "aws",
+      "connection_id": "aws_default",
+      "description": null,
+      "host": null,
+      "login": null,
+      "port": null,
+      "schema": null
+    }
+  ],
+  "total_entries": 3
 }

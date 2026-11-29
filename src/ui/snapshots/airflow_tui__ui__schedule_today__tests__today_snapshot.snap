@@ -1,0 +1,44 @@
+---
+source: src/ui/schedule_today.rs
+expression: "draw(&model(), 140, 40)"
+---
+airflow-tui   production                                                                                                UTC · updated 0s ago
+ production ▸ Schedule · Today   Sat 2026-11-28 UTC   00:00 → 24:00   15 min per cell
+
+                                          00:00       03:00       06:00       09:00       12:00       15:00       18:00       21:00
+                                          ┴───┴───┴───┴───┴───┴───┴───┴───┴───┼───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───
+ caiso_price_data_5_mins          2m      ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒█▒▒▒▒▒▒▒▒▒▒▒▒▒█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ieso_price_real_time             5m      ▒▒▒▒▒▒▒▒▒▒▒▒█▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒│░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ solcast_forecast_ingestion       1h      ██  ██  ██  ██  ██  ██  ██  ██  ██  │   ░   ░   ░   ░   ░   ░   ░   ░   ░   ░   ░   ░   ░   ░
+ weather_historical_daily         02:05           ███                         │
+ daily_ddr_raw_ingestion          06:00                           ███         │
+ ignition_timescaledb_daily_back… 06:00                           █████       │
+ daily_ddr_health_digest          08:30                                     █ │
+ caiso_daily_batch_pipeline       13:00                                       │               ░
+ manual_only                      manual                                      │
+ weather_sync_forecast_paused     04:00                                       │
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ █ ran  █ failed  █ running  ░ expected (length from recent runs)  ▒ runs every few minutes  │ now 09:10
+←→ hour  +/- zoom  t today  Tab week  ⏎ open run  Esc back

@@ -223,6 +223,9 @@ where
                 response.body,
                 ResponseBody::DagList { .. } | ResponseBody::RecentRuns(_)
             );
+            if let Some(cache) = cache {
+                crate::handlers::cache::save_day_counts(cache, model, index, &response.body);
+            }
             apply(model, response);
             // Runs that arrive before any live list would re-save the old snapshot
             if fills_cache && model.instances.get(index).is_some_and(|i| !i.stale) {

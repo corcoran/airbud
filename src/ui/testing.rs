@@ -19,6 +19,24 @@ pub fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) 
         .join("\n")
 }
 
+/// Marks every DAG of the first instance as having loaded its details, with `timezone`.
+#[cfg(test)]
+pub fn know_zones(m: &mut crate::model::Model, timezone: &str) {
+    let ids: Vec<String> = m.instances[0]
+        .dags
+        .iter()
+        .map(|d| d.dag_id.clone())
+        .collect();
+    for id in ids {
+        let details = serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            "timezone": timezone,
+        }))
+        .unwrap();
+        m.instances[0].details.entry(id).or_default().details = Some(details);
+    }
+}
+
 /// A task instance of run `r1` of DAG `d`.
 #[cfg(test)]
 pub fn ti(task: &str, map_index: i64, state: &str) -> crate::airflow::types::TaskInstance {

@@ -7,8 +7,8 @@ use ratatui::{
 
 use crate::model::{Model, Screen};
 use crate::ui::{
-    code_view, dag_details, dag_list, dialogs, instance_bar, legend, log_view, overlay, startup,
-    theme, toast,
+    code_view, dag_details, dag_list, dialogs, instance_bar, legend, log_view, overlay,
+    schedule_today, schedule_week, startup, theme, toast,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
@@ -35,6 +35,8 @@ pub fn render(f: &mut Frame, model: &Model) {
             Screen::DagDetails { .. } => dag_details::render(f, body, model),
             Screen::TaskLog { .. } => log_view::render(f, body, model),
             Screen::Code { .. } => code_view::render(f, body, model),
+            Screen::Today { .. } => schedule_today::render(f, body, model),
+            Screen::Week { .. } => schedule_week::render(f, body, model),
             _ => dag_list::render(f, body, model),
         }
     }
@@ -43,7 +45,14 @@ pub fn render(f: &mut Frame, model: &Model) {
         overlay::render(f, body, model);
     }
     if *model.nav.current() == Screen::Help {
-        dialogs::render_help(f, f.area(), model);
+        // Not over the instance bar or the key legend
+        let full = f.area();
+        let inner = ratatui::layout::Rect {
+            y: full.y + 1,
+            height: full.height.saturating_sub(2),
+            ..full
+        };
+        dialogs::render_help(f, inner, model);
     }
     if let Some(dialog) = &model.ui.dialog {
         dialogs::render_dialog(f, f.area(), dialog);
@@ -102,6 +111,23 @@ mod tests {
             assert!(out.contains(key), "help is missing {key:?}:\n{out}");
         }
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn help_does_not_cover_the_footer_at_80_by_24() {
+        let mut m = model(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(80, 24, |f| render(f, &m));
+        let last = out.lines().last().unwrap();
+        assert!(last.starts_with("↑↓ move"), "{out}");
+        assert!(
+            out.lines().next().unwrap().starts_with("airflow-tui"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Esc or q") && out.contains("production"),
+            "{out}"
+        );
     }
 
     #[test]

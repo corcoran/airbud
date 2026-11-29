@@ -1,7 +1,9 @@
 pub mod code;
 pub mod log;
 pub mod nav;
+pub mod today;
 pub mod ui;
+pub mod week;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -26,7 +28,9 @@ use crate::services::instance::{Request, RequestKey};
 pub use code::CodeState;
 pub use log::LogState;
 pub use nav::{GridCursor, Nav, Screen};
+pub use today::{TodayLoad, TodayState};
 pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
+pub use week::{DayEntry, WeekState};
 
 pub struct Model {
     pub instances: Vec<InstanceState>,
@@ -39,6 +43,8 @@ pub struct Model {
     /// The machine's time zone.
     pub local_tz: Tz,
     pub now: DateTime<Utc>,
+    /// A scheduled run that starts later than this after its interval ends is late.
+    pub late_after_minutes: i64,
     /// Work for the instance workers. The main loop sends it after each event.
     pub outbox: Vec<WorkerCommand>,
     /// The log of the open task log screen.
@@ -131,6 +137,10 @@ pub struct InstanceState {
     pub version_warning: Option<String>,
     /// What the details screen loaded, per DAG, so going back and forth does not refetch.
     pub details: HashMap<String, DetailsState>,
+    /// The runs the Today screen draws.
+    pub today: TodayState,
+    /// The runs and day counts the Week tab draws.
+    pub week: WeekState,
 }
 
 /// One task instance of one run. An unmapped task has map index -1, as in Airflow.
@@ -315,6 +325,7 @@ impl Model {
             tz,
             local_tz,
             now: Utc::now(),
+            late_after_minutes: config.late_after_minutes,
             outbox: Vec::new(),
             log: LogState::default(),
             code: CodeState::default(),
@@ -379,6 +390,18 @@ impl Model {
         self.tags.frozen = None;
         self.ui.banner_focus = false;
         self.ui.list_offset.set(0);
+        if let Screen::Today { scroll_row, .. } = self.nav.base_mut() {
+            *scroll_row = 0;
+            self.ui.today_selected = None;
+            self.ui.today_offset.set(0);
+            self.request_today(false);
+        }
+        if let Screen::Week { scroll_row, .. } = self.nav.base_mut() {
+            *scroll_row = 0;
+            self.ui.week_selected = None;
+            self.ui.week_offset.set(0);
+            self.request_week(false);
+        }
     }
 
     /// The DAG list shows once the selected instance has loaded and `S` is not holding the startup panel.
@@ -495,6 +518,7 @@ impl Model {
     /// arrive, their task instances. Earlier data for the DAG shows meanwhile.
     pub fn open_details(&mut self, dag_id: String) {
         self.ui.reset_panel();
+        self.ui.pending_run = None;
         let limit = self.run_limit(&dag_id);
         self.nav.push(Screen::DagDetails {
             dag_id: dag_id.clone(),
@@ -895,6 +919,8 @@ impl InstanceState {
             banner: None,
             version_warning: None,
             details: HashMap::new(),
+            today: TodayState::default(),
+            week: WeekState::default(),
         }
     }
 

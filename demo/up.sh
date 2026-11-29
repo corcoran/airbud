@@ -41,4 +41,10 @@ for id in $(curl -fsu admin:admin "$URL/api/v1/dags?limit=100" | jq -r '.dags[].
     -d '{"is_paused": false}' "$URL/api/v1/dags/$id?update_mask=is_paused" >/dev/null
   echo "  unpaused $id"
 done
+if [[ "$(curl -s -o /dev/null -w '%{http_code}' -u admin:admin "$URL/api/v1/variables/reports_sites")" != 200 ]]; then
+  echo "Seeding 14 days of history (about two minutes)..."
+  ./seed/seed.sh
+else
+  echo "History already seeded. Run demo/seed/seed.sh to seed again."
+fi
 echo "Demo Airflow ready at $URL (admin/admin)."

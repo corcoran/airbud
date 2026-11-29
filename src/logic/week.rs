@@ -1,0 +1,773 @@
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono_tz::Tz;
+
+use crate::airflow::types::{Dag, DagRun, RunState};
+use crate::cache::DayCounts;
+use crate::logic::format::{clock, schedule_short};
+use crate::logic::schedule::{
+    Interval, Schedule, expected_intervals, interval_minutes, is_frequent_for_week, is_late,
+};
+use crate::logic::today::{Zone, day_start, schedule_of};
+
+/// Days in the Week tab.
+pub const DAYS: usize = 7;
+/// A day's counts stop changing this long after it ends.
+const SETTLE: Duration = Duration::hours(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cell {
+    /// The start time of a run on time.
+    OnTime(String),
+    Late(String),
+    Failed(String),
+    Running(String),
+    Missed,
+    /// Not due yet, or due a moment ago; the time is the interval's end.
+    LaterToday(String),
+    /// Nothing expected that day.
+    NotScheduled,
+    /// A frequent DAG's runs of the day.
+    Counts {
+        total: u64,
+        failed: u64,
+        missing: u64,
+        so_far: bool,
+    },
+    /// The date of the next expected run, for a DAG with none in the week.
+    Next(String),
+    /// The answer has not come yet.
+    NotLoaded,
+    /// The DAG's time zone is not known yet.
+    ZoneLoading,
+    /// The DAG's time zone could not be loaded.
+    ZoneUnknown,
+}
+
+pub fn cell_text(cell: &Cell) -> String {
+    match cell {
+        Cell::OnTime(t) => format!("{t} ✓"),
+        Cell::Late(t) => format!("{t} ◷"),
+        Cell::Failed(t) => format!("{t} ✗"),
+        Cell::Running(t) => format!("{t} ●"),
+        Cell::Missed => "missed".into(),
+        Cell::LaterToday(t) => format!("{t} ░"),
+        Cell::NotScheduled => "·".into(),
+        Cell::Counts {
+            total,
+            failed,
+            missing,
+            so_far,
+        } => match (failed, so_far, missing) {
+            (1.., _, _) => format!("{total} ✗{failed}"),
+            (_, true, _) => format!("{total} so far"),
+            (_, _, 1..) => format!("{total} ○{missing}"),
+            _ => format!("{total} ✓"),
+        },
+        Cell::Next(date) => format!("next {date}"),
+        Cell::NotLoaded => "…".into(),
+        Cell::ZoneLoading => "~".into(),
+        Cell::ZoneUnknown => "?".into(),
+    }
+}
+
+/// The seven days ending at `end_day`, oldest first.
+pub fn week_days(end_day: NaiveDate) -> [NaiveDate; DAYS] {
+    std::array::from_fn(|i| end_day - Duration::days((DAYS - 1 - i) as i64))
+}
+
+/// `[start, end)` of `day` in `tz`.
+pub fn day_bounds(day: NaiveDate, tz: Tz) -> (DateTime<Utc>, DateTime<Utc>) {
+    let next = day.succ_opt().unwrap_or(day);
+    (day_start(day, tz), day_start(next, tz))
+}
+
+/// Counts of a day that ended long enough ago do not change and may be kept.
+pub fn is_finished(day_end: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now >= day_end + SETTLE
+}
+
+/// A DAG that runs at least hourly shows counts, not runs.
+pub fn is_frequent(dag: &Dag) -> bool {
+    is_frequent_for_week(&schedule_of(dag, None))
+}
+
+/// Each expected interval ending in the day with the scheduled run that
+/// answers it. A run answers the interval it ends.
+fn answers<'a>(
+    s: &Schedule,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    runs: &'a [DagRun],
+) -> Vec<(Interval, Option<&'a DagRun>)> {
+    let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
+    expected_intervals(s, day_start, day_end, anchor)
+        .into_iter()
+        .map(|interval| {
+            let run = runs
+                .iter()
+                .filter(|r| r.run_type == "scheduled" && r.data_interval_end == Some(interval.end))
+                .min_by_key(|r| r.start_date);
+            (interval, run)
+        })
+        .collect()
+}
+
+fn run_time(run: &DagRun, fallback: DateTime<Utc>, tz: Tz) -> String {
+    clock(run.start_date.unwrap_or(fallback), tz)
+}
+
+/// How bad a cell is, for choosing the one that shows when a day has several.
+fn severity(cell: &Cell) -> u8 {
+    match cell {
+        Cell::Failed(_) => 5,
+        Cell::Missed => 4,
+        Cell::Running(_) => 3,
+        Cell::Late(_) => 2,
+        Cell::OnTime(_) => 1,
+        _ => 0,
+    }
+}
+
+/// One day of a DAG that runs less often than hourly. A day with several
+/// expected intervals shows the worst of them (failed, missed, running, late,
+/// on time) with the start time of its first run. An interval that has ended
+/// less than `late_after_minutes` ago may still be about to start.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_day(
+    s: &Schedule,
+    tz: Tz,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    runs: &[DagRun],
+    now: DateTime<Utc>,
+    late_after_minutes: i64,
+    paused: bool,
+) -> Cell {
+    let pairs = answers(s, day_start, day_end, runs);
+    if pairs.is_empty() {
+        return Cell::NotScheduled;
+    }
+    let grace = Duration::minutes(late_after_minutes);
+    let cells: Vec<Cell> = pairs
+        .iter()
+        .map(|(interval, run)| match run {
+            Some(run) if run.state == RunState::Queued && run.start_date.is_none() => {
+                let time = clock(interval.end, tz);
+                if now > interval.end + grace {
+                    Cell::Late(time)
+                } else {
+                    Cell::LaterToday(time)
+                }
+            }
+            Some(run) => {
+                let time = run_time(run, interval.end, tz);
+                match run.state {
+                    RunState::Failed => Cell::Failed(time),
+                    RunState::Running | RunState::Queued => Cell::Running(time),
+                    _ if is_late(run, late_after_minutes) => Cell::Late(time),
+                    _ => Cell::OnTime(time),
+                }
+            }
+            None if paused => Cell::NotScheduled,
+            None if now < interval.end + grace => Cell::LaterToday(clock(interval.end, tz)),
+            None => Cell::Missed,
+        })
+        .collect();
+    let first_time = pairs
+        .iter()
+        .filter_map(|(i, run)| run.map(|r| run_time(r, i.end, tz)))
+        .next();
+    let worst = cells
+        .into_iter()
+        .reduce(|a, b| if severity(&b) > severity(&a) { b } else { a })
+        .unwrap_or(Cell::NotScheduled);
+    match (worst, first_time) {
+        (Cell::Failed(_), Some(t)) => Cell::Failed(t),
+        (Cell::Running(_), Some(t)) => Cell::Running(t),
+        (Cell::Late(_), Some(t)) => Cell::Late(t),
+        (Cell::OnTime(_), Some(t)) => Cell::OnTime(t),
+        (other, _) => other,
+    }
+}
+
+/// The run Enter opens on a cell of `classify_day`: the first failed run, else the first.
+pub fn run_for_day<'a>(
+    s: &Schedule,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    runs: &'a [DagRun],
+) -> Option<&'a DagRun> {
+    let found: Vec<&DagRun> = answers(s, day_start, day_end, runs)
+        .into_iter()
+        .filter_map(|(_, run)| run)
+        .collect();
+    found
+        .iter()
+        .find(|r| r.state == RunState::Failed)
+        .or(found.first())
+        .copied()
+}
+
+/// How many runs a schedule expects in `[from, to)`.
+fn expected_count(s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>) -> u64 {
+    match s {
+        Schedule::Every(step) => {
+            let step = step.num_seconds().max(1);
+            ((to - from).num_seconds().max(0) / step) as u64
+        }
+        _ => expected_intervals(s, from, to, None).len() as u64,
+    }
+}
+
+/// One day of a DAG that runs at least hourly. Only the intervals that have
+/// ended can be missing, so today counts up to now.
+pub fn counts_cell(
+    s: &Schedule,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    counts: DayCounts,
+    now: DateTime<Utc>,
+    paused: bool,
+) -> Cell {
+    if paused && counts.total == 0 {
+        return Cell::NotScheduled;
+    }
+    let expected = expected_count(s, day_start, day_end.min(now));
+    Cell::Counts {
+        total: counts.total,
+        failed: counts.failed,
+        missing: if paused {
+            0
+        } else {
+            expected.saturating_sub(counts.total)
+        },
+        so_far: day_start <= now && now < day_end,
+    }
+}
+
+/// A DAG with no schedule, or a paused one whose zone is not known, shows the
+/// runs that happened: one run by its start time, several by their counts.
+pub fn runs_cell(
+    tz: Tz,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    runs: &[DagRun],
+) -> Cell {
+    let day = day_runs(day_start, day_end, runs);
+    let failed = day.iter().filter(|r| r.state == RunState::Failed).count() as u64;
+    match day[..] {
+        [] => Cell::NotScheduled,
+        [run] => {
+            let time = clock(run.start_date.unwrap_or(day_start), tz);
+            match run.state {
+                RunState::Failed => Cell::Failed(time),
+                RunState::Running | RunState::Queued => Cell::Running(time),
+                _ => Cell::OnTime(time),
+            }
+        }
+        _ => Cell::Counts {
+            total: day.len() as u64,
+            failed,
+            missing: 0,
+            so_far: false,
+        },
+    }
+}
+
+fn day_runs(day_start: DateTime<Utc>, day_end: DateTime<Utc>, runs: &[DagRun]) -> Vec<&DagRun> {
+    runs.iter()
+        .filter(|r| r.start_date.is_some_and(|t| t >= day_start && t < day_end))
+        .collect()
+}
+
+/// The run Enter opens on a cell of `runs_cell`: the first failed run, else the newest.
+pub fn run_in_day(
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    runs: &[DagRun],
+) -> Option<&DagRun> {
+    let day = day_runs(day_start, day_end, runs);
+    day.iter()
+        .filter(|r| r.state == RunState::Failed)
+        .min_by_key(|r| r.start_date)
+        .or_else(|| day.iter().max_by_key(|r| r.start_date))
+        .copied()
+}
+
+/// What `build_week_rows` reads.
+pub struct Inputs<'a> {
+    pub days: [NaiveDate; DAYS],
+    /// The zone the days are cut in and times are shown in.
+    pub tz: Tz,
+    pub now: DateTime<Utc>,
+    pub late_after_minutes: i64,
+    /// What the fetched runs cover. `None` until the first answer.
+    pub loaded: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    pub zone: &'a dyn Fn(&str) -> Zone,
+    /// The runs of the window per DAG.
+    pub runs: &'a HashMap<String, Vec<DagRun>>,
+    pub counts: &'a dyn Fn(&str, NaiveDate) -> Option<DayCounts>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeekRow {
+    pub dag_id: String,
+    pub schedule: String,
+    pub paused: bool,
+    /// Some day failed or was missed.
+    pub red: bool,
+    pub frequent: bool,
+    pub cells: Vec<Cell>,
+    /// The run Enter opens on each cell. Frequent DAGs have none.
+    pub run_ids: Vec<Option<String>>,
+}
+
+/// Every DAG's row, frequent DAGs first, then by time of day, then the ones
+/// with nothing expected. A cron DAG whose zone is not known gets `~`
+/// (loading) or `?` (failed) after its schedule and in every cell, unless it
+/// runs often (its counts need no zone) or is paused.
+pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
+    let none: Vec<DagRun> = Vec::new();
+    let mut keyed: Vec<((u8, i64, String), WeekRow)> = dags
+        .iter()
+        .map(|dag| {
+            let zone = (inp.zone)(&dag.dag_id);
+            let tz = match &zone {
+                Zone::Known(name) => Some(name.as_str()),
+                _ => None,
+            };
+            let schedule = schedule_of(dag, tz);
+            let frequent = is_frequent_for_week(&schedule);
+            let is_cron = matches!(schedule, Schedule::Cron { .. });
+            let zone_unknown = tz.is_none() && is_cron && !frequent;
+            let runs = inp.runs.get(&dag.dag_id).unwrap_or(&none);
+            let mut cells = Vec::with_capacity(DAYS);
+            let mut run_ids = Vec::with_capacity(DAYS);
+            let mut any_expected = false;
+            let mut first_minute = None;
+            for day in inp.days {
+                let (start, end) = day_bounds(day, inp.tz);
+                let covered = inp.loaded.is_some_and(|(f, t)| f <= start && end <= t);
+                let (cell, run) = if frequent {
+                    let cell = match (inp.counts)(&dag.dag_id, day) {
+                        Some(c) => counts_cell(&schedule, start, end, c, inp.now, dag.is_paused),
+                        None => Cell::NotLoaded,
+                    };
+                    (cell, None)
+                } else if zone_unknown && !dag.is_paused {
+                    let cell = if zone == Zone::Failed {
+                        Cell::ZoneUnknown
+                    } else {
+                        Cell::ZoneLoading
+                    };
+                    (cell, None)
+                } else if !covered {
+                    (Cell::NotLoaded, None)
+                } else if zone_unknown
+                    || !matches!(schedule, Schedule::Cron { .. } | Schedule::Every(_))
+                {
+                    (
+                        runs_cell(inp.tz, start, end, runs),
+                        run_in_day(start, end, runs).map(|r| r.dag_run_id.clone()),
+                    )
+                } else {
+                    let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
+                    if let Some(first) = expected_intervals(&schedule, start, end, anchor).first() {
+                        any_expected = true;
+                        first_minute.get_or_insert_with(|| minute_of_day(first.end, inp.tz));
+                    }
+                    (
+                        classify_day(
+                            &schedule,
+                            inp.tz,
+                            start,
+                            end,
+                            runs,
+                            inp.now,
+                            inp.late_after_minutes,
+                            dag.is_paused,
+                        ),
+                        run_for_day(&schedule, start, end, runs).map(|r| r.dag_run_id.clone()),
+                    )
+                };
+                cells.push(cell);
+                run_ids.push(run);
+            }
+            if !frequent
+                && !any_expected
+                && !zone_unknown
+                && !dag.is_paused
+                && inp.loaded.is_some()
+                && matches!(schedule, Schedule::Cron { .. } | Schedule::Every(_))
+                && inp.days[DAYS - 1] == inp.now.with_timezone(&inp.tz).date_naive()
+                && let Some(label) = next_label(&schedule, runs, inp.now, inp.tz)
+            {
+                cells[DAYS - 1] = Cell::Next(label);
+            }
+            let red = cells.iter().any(|c| {
+                matches!(c, Cell::Failed(_) | Cell::Missed)
+                    || matches!(c, Cell::Counts { failed: 1.., .. })
+            });
+            let group = if frequent {
+                0
+            } else if any_expected && !dag.is_paused {
+                1
+            } else {
+                2
+            };
+            let order = if frequent {
+                interval_minutes(&schedule).unwrap_or(0)
+            } else {
+                first_minute.unwrap_or(0)
+            };
+            let row = WeekRow {
+                dag_id: dag.dag_id.clone(),
+                schedule: format!(
+                    "{}{}",
+                    schedule_short(
+                        dag.schedule_interval.as_ref(),
+                        dag.timetable_description.as_deref(),
+                    ),
+                    match &zone {
+                        _ if !zone_unknown || dag.is_paused => "",
+                        Zone::Failed => "?",
+                        _ => "~",
+                    }
+                ),
+                paused: dag.is_paused,
+                red,
+                frequent,
+                cells,
+                run_ids,
+            };
+            ((group, order, dag.dag_id.clone()), row)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.into_iter().map(|(_, row)| row).collect()
+}
+
+fn minute_of_day(at: DateTime<Utc>, tz: Tz) -> i64 {
+    use chrono::Timelike;
+    let local = at.with_timezone(&tz);
+    i64::from(local.hour() * 60 + local.minute())
+}
+
+/// The date of the next expected run, like `Dec 1`.
+fn next_label(s: &Schedule, runs: &[DagRun], now: DateTime<Utc>, tz: Tz) -> Option<String> {
+    let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
+    let next = expected_intervals(s, now, now + Duration::days(400), anchor)
+        .into_iter()
+        .next()?;
+    Some(next.end.with_timezone(&tz).format("%b %-d").to_string())
+}
+
+pub const SCHEDULE_WIDTH: usize = 7;
+pub const NAME_WIDTH: usize = 32;
+const MIN_NAME_WIDTH: usize = 16;
+/// Day column widths including the gap, widest first. `276 so far` needs 10 and a gap.
+const PITCHES: [usize; 4] = [11, 10, 9, 8];
+
+/// Name column width and day column pitch (the cell and one gap) for a terminal
+/// `width`. The day columns narrow before the name drops below its minimum.
+pub fn layout(width: u16) -> (usize, usize) {
+    let room = usize::from(width).saturating_sub(1 + 1 + SCHEDULE_WIDTH + 1);
+    let name_for = |pitch: usize| room.saturating_sub(pitch * DAYS);
+    let pitch = PITCHES
+        .into_iter()
+        .find(|p| name_for(*p) >= MIN_NAME_WIDTH)
+        .unwrap_or(PITCHES[PITCHES.len() - 1]);
+    (name_for(pitch).clamp(4, NAME_WIDTH), pitch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airflow::types::ScheduleInterval;
+    use chrono::TimeZone;
+
+    fn utc(d: u32, h: u32, m: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
+    }
+
+    fn cron(expr: &str) -> Schedule {
+        parse(Some(&ScheduleInterval::Cron(expr.into())))
+    }
+
+    fn parse(s: Option<&ScheduleInterval>) -> Schedule {
+        crate::logic::schedule::parse_schedule(s, None, None)
+    }
+
+    /// A scheduled run for the interval ending at `end` that started at `start`.
+    fn run(end: DateTime<Utc>, start: DateTime<Utc>, state: &str) -> DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": format!("r-{end}"), "run_type": "scheduled",
+            "state": state, "start_date": start, "data_interval_end": end,
+        }))
+        .unwrap()
+    }
+
+    /// Wednesday the 25th, judged at `now`.
+    fn day25(s: &Schedule, runs: &[DagRun], now: DateTime<Utc>, paused: bool) -> Cell {
+        classify_day(
+            s,
+            Tz::UTC,
+            utc(25, 0, 0),
+            utc(26, 0, 0),
+            runs,
+            now,
+            10,
+            paused,
+        )
+    }
+
+    #[test]
+    fn on_time_late_failed_missed() {
+        let s = cron("0 6 * * *");
+        let now = utc(28, 9, 0);
+        let on = |state, start| day25(&s, &[run(utc(25, 6, 0), start, state)], now, false);
+        assert_eq!(on("success", utc(25, 6, 0)), Cell::OnTime("06:00".into()));
+        assert_eq!(on("success", utc(25, 6, 10)), Cell::OnTime("06:10".into()));
+        assert_eq!(on("success", utc(25, 6, 11)), Cell::Late("06:11".into()));
+        assert_eq!(on("failed", utc(25, 6, 0)), Cell::Failed("06:00".into()));
+        assert_eq!(on("running", utc(25, 6, 1)), Cell::Running("06:01".into()));
+        assert_eq!(day25(&s, &[], now, false), Cell::Missed);
+    }
+
+    #[test]
+    fn times_are_shown_in_the_display_zone() {
+        let s = cron("0 6 * * *");
+        let tz: Tz = "Europe/Paris".parse().unwrap();
+        let r = run(utc(25, 6, 0), utc(25, 6, 0), "success");
+        let cell = classify_day(
+            &s,
+            tz,
+            utc(24, 23, 0),
+            utc(25, 23, 0),
+            &[r],
+            utc(28, 9, 0),
+            10,
+            false,
+        );
+        assert_eq!(cell, Cell::OnTime("07:00".into()));
+    }
+
+    #[test]
+    fn later_today_and_not_scheduled() {
+        let s = cron("0 6 * * *");
+        // 05:00 on the day: the 06:00 run has not come due yet
+        let later = |t: &str| Cell::LaterToday(t.into());
+        assert_eq!(day25(&s, &[], utc(25, 5, 0), false), later("06:00"));
+        // Just after 06:00 the run may still be starting
+        assert_eq!(day25(&s, &[], utc(25, 6, 5), false), later("06:00"));
+        assert_eq!(day25(&s, &[], utc(25, 6, 11), false), Cell::Missed);
+        let weekly = cron("0 6 * * 1");
+        assert_eq!(
+            day25(&weekly, &[], utc(28, 9, 0), false),
+            Cell::NotScheduled
+        );
+        assert_eq!(
+            day25(&Schedule::Manual, &[], utc(28, 9, 0), false),
+            Cell::NotScheduled
+        );
+    }
+
+    #[test]
+    fn paused_dag_is_never_missed() {
+        let s = cron("0 6 * * *");
+        assert_eq!(day25(&s, &[], utc(28, 9, 0), true), Cell::NotScheduled);
+        assert_eq!(day25(&s, &[], utc(25, 5, 0), true), Cell::NotScheduled);
+        let r = run(utc(25, 6, 0), utc(25, 6, 0), "success");
+        assert_eq!(
+            day25(&s, &[r], utc(28, 9, 0), true),
+            Cell::OnTime("06:00".into())
+        );
+    }
+
+    #[test]
+    fn worst_state_wins_for_several_intervals() {
+        let s = cron("0 6,18 * * *");
+        let now = utc(28, 9, 0);
+        let a = |state, start| run(utc(25, 6, 0), start, state);
+        let b = |state, start| run(utc(25, 18, 0), start, state);
+        let day = |runs: &[DagRun]| day25(&s, runs, now, false);
+        // The time is the first run's
+        assert_eq!(
+            day(&[a("success", utc(25, 6, 0)), b("failed", utc(25, 18, 30))]),
+            Cell::Failed("06:00".into())
+        );
+        assert_eq!(
+            day(&[a("failed", utc(25, 6, 0)), b("success", utc(25, 18, 0))]),
+            Cell::Failed("06:00".into())
+        );
+        assert_eq!(
+            day(&[a("success", utc(25, 6, 30)), b("success", utc(25, 18, 0))]),
+            Cell::Late("06:30".into())
+        );
+        // A missed interval beats a late one
+        assert_eq!(day(&[a("success", utc(25, 6, 30))]), Cell::Missed);
+        assert_eq!(
+            day(&[a("success", utc(25, 6, 0)), b("success", utc(25, 18, 0))]),
+            Cell::OnTime("06:00".into())
+        );
+    }
+
+    fn queued(end: DateTime<Utc>) -> DagRun {
+        let mut r = run(end, end, "queued");
+        r.start_date = None;
+        r
+    }
+
+    #[test]
+    fn a_queued_run_with_no_start_is_a_run_and_never_missed() {
+        let s = cron("0 6 * * *");
+        let q = [queued(utc(25, 6, 0))];
+        assert_eq!(
+            day25(&s, &q, utc(25, 6, 20), false),
+            Cell::Late("06:00".into())
+        );
+        assert_eq!(
+            day25(&s, &q, utc(25, 6, 10), false),
+            Cell::LaterToday("06:00".into())
+        );
+        assert_eq!(
+            day25(&s, &q, utc(28, 9, 0), false),
+            Cell::Late("06:00".into())
+        );
+    }
+
+    #[test]
+    fn a_manual_run_does_not_stand_in_for_a_scheduled_one() {
+        let s = cron("0 6 * * *");
+        let mut r = run(utc(25, 6, 0), utc(25, 6, 0), "success");
+        r.run_type = "manual".into();
+        assert_eq!(day25(&s, &[r], utc(28, 9, 0), false), Cell::Missed);
+    }
+
+    fn hourly() -> Schedule {
+        cron("0 * * * *")
+    }
+
+    fn counts(total: u64, failed: u64) -> DayCounts {
+        DayCounts { total, failed }
+    }
+
+    fn counts_on(day: u32, c: DayCounts, now: DateTime<Utc>, paused: bool) -> Cell {
+        counts_cell(
+            &hourly(),
+            utc(day, 0, 0),
+            utc(day + 1, 0, 0),
+            c,
+            now,
+            paused,
+        )
+    }
+
+    #[test]
+    fn frequent_counts_and_missing() {
+        let now = utc(28, 9, 0);
+        let cell = counts_on(25, counts(21, 0), now, false);
+        assert_eq!(
+            cell,
+            Cell::Counts {
+                total: 21,
+                failed: 0,
+                missing: 3,
+                so_far: false
+            }
+        );
+        assert_eq!(cell_text(&cell), "21 ○3");
+        let full = counts_on(25, counts(24, 0), now, false);
+        assert_eq!(cell_text(&full), "24 ✓");
+        // More runs than expected is not "missing"
+        let extra = counts_on(25, counts(26, 0), now, false);
+        assert_eq!(cell_text(&extra), "26 ✓");
+        let failed = counts_on(25, counts(24, 2), now, false);
+        assert_eq!(cell_text(&failed), "24 ✗2");
+        // Failures show before missing runs
+        let both = counts_on(25, counts(21, 2), now, false);
+        assert_eq!(cell_text(&both), "21 ✗2");
+    }
+
+    #[test]
+    fn paused_frequent_dag_misses_nothing_and_shows_nothing_when_empty() {
+        let now = utc(28, 9, 0);
+        assert_eq!(counts_on(25, counts(0, 0), now, true), Cell::NotScheduled);
+        let some = counts_on(25, counts(10, 0), now, true);
+        assert_eq!(cell_text(&some), "10 ✓");
+    }
+
+    #[test]
+    fn frequent_today_is_so_far() {
+        let now = utc(28, 9, 10);
+        let cell = counts_on(28, counts(9, 0), now, false);
+        assert_eq!(cell_text(&cell), "9 so far");
+        assert!(matches!(cell, Cell::Counts { so_far: true, .. }));
+        // A failure today still shows
+        assert_eq!(cell_text(&counts_on(28, counts(9, 1), now, false)), "9 ✗1");
+        // Only intervals that have ended can be missing
+        let Cell::Counts { missing, .. } = counts_on(28, counts(7, 0), now, false) else {
+            panic!()
+        };
+        assert_eq!(missing, 3);
+    }
+
+    #[test]
+    fn a_fixed_step_schedule_expects_one_run_per_step() {
+        let every = Schedule::Every(Duration::minutes(30));
+        let cell = counts_cell(
+            &every,
+            utc(25, 0, 0),
+            utc(26, 0, 0),
+            counts(40, 0),
+            utc(28, 9, 0),
+            false,
+        );
+        assert_eq!(cell_text(&cell), "40 ○8");
+    }
+
+    #[test]
+    fn layout_narrows_the_days_before_the_name() {
+        assert_eq!(layout(140), (32, 11));
+        assert_eq!(layout(120), (32, 11));
+        assert_eq!(layout(100), (20, 10));
+        assert_eq!(layout(80), (14, 8));
+        let (name, pitch) = layout(30);
+        assert_eq!((name, pitch), (4, 8));
+        for w in [80u16, 90, 100, 110, 120] {
+            let (name, pitch) = layout(w);
+            assert!(
+                1 + name + 1 + SCHEDULE_WIDTH + 1 + pitch * DAYS <= usize::from(w) + 1,
+                "{w}"
+            );
+        }
+    }
+
+    #[test]
+    fn cell_texts_match_mockup() {
+        let text = |c: Cell| cell_text(&c);
+        assert_eq!(text(Cell::OnTime("06:00".into())), "06:00 ✓");
+        assert_eq!(text(Cell::Late("04:52".into())), "04:52 ◷");
+        assert_eq!(text(Cell::Failed("06:00".into())), "06:00 ✗");
+        assert_eq!(text(Cell::Running("06:00".into())), "06:00 ●");
+        assert_eq!(text(Cell::Missed), "missed");
+        assert_eq!(text(Cell::LaterToday("10:00".into())), "10:00 ░");
+        assert_eq!(text(Cell::NotScheduled), "·");
+        assert_eq!(text(Cell::Next("Dec 1".into())), "next Dec 1");
+        assert_eq!(text(Cell::NotLoaded), "…");
+        assert_eq!(text(Cell::ZoneLoading), "~");
+        assert_eq!(text(Cell::ZoneUnknown), "?");
+        let counts = |total, failed, missing, so_far| Cell::Counts {
+            total,
+            failed,
+            missing,
+            so_far,
+        };
+        assert_eq!(text(counts(720, 0, 0, false)), "720 ✓");
+        assert_eq!(text(counts(718, 2, 0, false)), "718 ✗2");
+        assert_eq!(text(counts(21, 0, 3, false)), "21 ○3");
+        assert_eq!(text(counts(276, 0, 0, true)), "276 so far");
+    }
+}

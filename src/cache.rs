@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::airflow::types::{Dag, DagRun, ImportError};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Cache {
     conn: Connection,
@@ -56,10 +57,11 @@ impl Cache {
                  CREATE TABLE day_counts (
                      instance TEXT NOT NULL,
                      dag_id TEXT NOT NULL,
+                     zone TEXT NOT NULL,
                      day TEXT NOT NULL,
                      total INTEGER NOT NULL,
                      failed INTEGER NOT NULL,
-                     PRIMARY KEY (instance, dag_id, day)
+                     PRIMARY KEY (instance, dag_id, zone, day)
                  );",
             )?;
             conn.execute("INSERT INTO meta (version) VALUES (?1)", [SCHEMA_VERSION])?;
@@ -107,19 +109,22 @@ impl Cache {
         })
     }
 
+    /// `zone` is the zone the day's edges were cut in; the same date has other counts in another zone.
     pub fn put_day_counts(
         &self,
         instance: &str,
         dag_id: &str,
+        zone: Tz,
         day: NaiveDate,
         c: DayCounts,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO day_counts (instance, dag_id, day, total, failed)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO day_counts (instance, dag_id, zone, day, total, failed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 instance,
                 dag_id,
+                zone.name(),
                 day.to_string(),
                 c.total as i64,
                 c.failed as i64
@@ -128,12 +133,18 @@ impl Cache {
         Ok(())
     }
 
-    pub fn day_counts(&self, instance: &str, dag_id: &str, day: NaiveDate) -> Option<DayCounts> {
+    pub fn day_counts(
+        &self,
+        instance: &str,
+        dag_id: &str,
+        zone: Tz,
+        day: NaiveDate,
+    ) -> Option<DayCounts> {
         self.conn
             .query_row(
                 "SELECT total, failed FROM day_counts
-                 WHERE instance = ?1 AND dag_id = ?2 AND day = ?3",
-                params![instance, dag_id, day.to_string()],
+                 WHERE instance = ?1 AND dag_id = ?2 AND zone = ?3 AND day = ?4",
+                params![instance, dag_id, zone.name(), day.to_string()],
                 |r| {
                     Ok(DayCounts {
                         total: r.get::<_, i64>(0)? as u64,
@@ -142,6 +153,45 @@ impl Cache {
                 },
             )
             .ok()
+    }
+
+    /// Every stored day of the instance from `since` on, as `(dag id, zone, day, counts)`.
+    pub fn recent_day_counts(
+        &self,
+        instance: &str,
+        since: NaiveDate,
+    ) -> Vec<(String, Tz, NaiveDate, DayCounts)> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT dag_id, zone, day, total, failed FROM day_counts
+             WHERE instance = ?1 AND day >= ?2",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![instance, since.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        });
+        let Ok(rows) = rows else {
+            return Vec::new();
+        };
+        rows.flatten()
+            .filter_map(|(dag, zone, day, total, failed)| {
+                Some((
+                    dag,
+                    zone.parse::<Tz>().ok()?,
+                    day.parse::<NaiveDate>().ok()?,
+                    DayCounts {
+                        total: total as u64,
+                        failed: failed as u64,
+                    },
+                ))
+            })
+            .collect()
     }
 }
 
@@ -312,14 +362,83 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
         let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
-        assert_eq!(cache.day_counts("prod", "a", day), None);
+        let utc = Tz::UTC;
+        assert_eq!(cache.day_counts("prod", "a", utc, day), None);
         let c = DayCounts {
             total: 24,
             failed: 3,
         };
-        cache.put_day_counts("prod", "a", day, c).unwrap();
-        assert_eq!(cache.day_counts("prod", "a", day), Some(c));
-        assert_eq!(cache.day_counts("staging", "a", day), None);
+        cache.put_day_counts("prod", "a", utc, day, c).unwrap();
+        assert_eq!(cache.day_counts("prod", "a", utc, day), Some(c));
+        assert_eq!(cache.day_counts("staging", "a", utc, day), None);
+    }
+
+    #[test]
+    fn day_counts_are_kept_per_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let paris: Tz = "Europe/Paris".parse().unwrap();
+        let a = DayCounts {
+            total: 24,
+            failed: 0,
+        };
+        let b = DayCounts {
+            total: 23,
+            failed: 1,
+        };
+        cache.put_day_counts("prod", "a", Tz::UTC, day, a).unwrap();
+        cache.put_day_counts("prod", "a", paris, day, b).unwrap();
+        assert_eq!(cache.day_counts("prod", "a", Tz::UTC, day), Some(a));
+        assert_eq!(cache.day_counts("prod", "a", paris, day), Some(b));
+    }
+
+    #[test]
+    fn recent_day_counts_are_listed_for_one_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let day = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let c = DayCounts {
+            total: 5,
+            failed: 0,
+        };
+        for (instance, d) in [("prod", 10), ("prod", 20), ("other", 21)] {
+            cache
+                .put_day_counts(instance, "a", Tz::UTC, day(d), c)
+                .unwrap();
+        }
+        assert_eq!(
+            cache.recent_day_counts("prod", day(15)),
+            vec![("a".to_string(), Tz::UTC, day(20), c)]
+        );
+    }
+
+    #[test]
+    fn a_cache_from_before_zones_is_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        cache
+            .conn
+            .execute("UPDATE meta SET version = 1", [])
+            .unwrap();
+        cache.conn.execute("DROP TABLE day_counts", []).unwrap();
+        cache
+            .conn
+            .execute(
+                "CREATE TABLE day_counts (instance TEXT NOT NULL, dag_id TEXT NOT NULL, day TEXT NOT NULL,
+                 total INTEGER NOT NULL, failed INTEGER NOT NULL, PRIMARY KEY (instance, dag_id, day))",
+                [],
+            )
+            .unwrap();
+        drop(cache);
+        let cache = Cache::open(dir.path()).unwrap();
+        let c = DayCounts {
+            total: 1,
+            failed: 0,
+        };
+        cache.put_day_counts("prod", "a", Tz::UTC, day, c).unwrap();
+        assert_eq!(cache.day_counts("prod", "a", Tz::UTC, day), Some(c));
     }
 
     #[test]

@@ -1,29 +1,28 @@
 ---
 source: src/ui/render.rs
-assertion_line: 104
 expression: out
 ---
-airflow-tui   de┌ Keys ────────────────────────────────────────────────────────────┐             UTC
- Instances      │↑/↓         move (PgUp/PgDn page, g/G first or last)              │
- · dev         1│Enter       open a DAG, or show an import error                   │
- · staging     s│P           hide or show paused DAGs                              │
- · production  p│1-9, 0      filter to the Nth tag in the tag row, or clear it     │
+airflow-tui   dev   staging  production                                                          UTC
+ Instances      ┌ Keys ────────────────────────────────────────────────────────────┐
+ · dev         1│↑/↓         move (PgUp/PgDn page, g/G first or last)              │
+ · staging     s│Enter       open a DAG, or show an import error                   │
+ · production  p│P           hide or show paused DAGs                              │
+                │1-9, 0      filter to the Nth tag in the tag row, or clear it     │
                 │#           list every tag                                        │
                 │T           edit this DAG's local tags                            │
                 │R X E [ ]   on a DAG: templates, XCom, events, tries (PgUp/PgDn sc│
                 │l log       on a task: open its log (e error, f follow, o pager)  │
                 │c           on a DAG: its deployed source and local imports       │
+                │s           schedule: every DAG on one time axis                  │
                 │i           next instance (Alt-1 to Alt-9 jump)                   │
                 │r           check the selected instance again                     │
                 │S           show or hide the startup check                        │
                 │z           switch between UTC and local time                     │
                 │?           show or hide this help                                │
                 │Esc or q    close help, or quit                                   │
-                │                                                                  │
                 │Instances                                                         │
                 │  dev  not connected                                              │
                 │  staging  not connected                                          │
                 │  production  not connected                                       │
-                │Press Esc to close.                                               │
                 └──────────────────────────────────────────────────────────────────┘
 ↑↓ move  i next instance  r recheck  S startup  z time zone  ? help  q quit

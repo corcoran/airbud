@@ -107,6 +107,16 @@ pub struct UiState {
     pub banner_focus: bool,
     /// First list line on screen. Drawing keeps the cursor inside the window.
     pub list_offset: Cell<usize>,
+    /// First Today row on screen. Drawing keeps the cursor inside the window.
+    pub today_offset: Cell<usize>,
+    /// The DAG the Today cursor is on. A reorder of the rows keeps the cursor on it.
+    pub today_selected: Option<String>,
+    /// First Week row on screen. Drawing keeps the cursor inside the window.
+    pub week_offset: Cell<usize>,
+    /// The DAG the Week cursor is on.
+    pub week_selected: Option<String>,
+    /// A run to put the details cursor on once it has loaded: `(dag id, run id)`.
+    pub pending_run: Option<(String, String)>,
     /// Terminal width in columns. The main loop sets it; the details grid
     /// needs it to know how many runs to ask for.
     pub width: u16,
@@ -136,6 +146,11 @@ impl UiState {
             selected_dag: None,
             banner_focus: false,
             list_offset: Cell::new(0),
+            today_offset: Cell::new(0),
+            today_selected: None,
+            week_offset: Cell::new(0),
+            week_selected: None,
+            pending_run: None,
             width: 120,
             overlay: None,
             overlay_scroll: Cell::new(0),

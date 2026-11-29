@@ -539,7 +539,8 @@ mod tests {
         }
         let r: R = serde_json::from_str(RUNS).unwrap();
         assert!(!r.dag_runs.is_empty());
-        assert_eq!(r.dag_runs[0].state, RunState::Failed);
+        assert!(r.dag_runs.iter().any(|r| r.state == RunState::Success));
+        assert!(r.dag_runs.iter().any(|r| r.state == RunState::Failed));
         assert_eq!(r.dag_runs[0].run_type, "scheduled");
     }
 
@@ -590,18 +591,23 @@ mod tests {
         assert!(!e.event_logs.is_empty());
         let i: I = serde_json::from_str(IMPORT_ERRORS).unwrap();
         assert!(i.import_errors[0].filename.ends_with("broken_dag.py"));
-        assert!(
-            serde_json::from_str::<V>(VARIABLES)
-                .unwrap()
-                .variables
-                .is_empty()
+        let keys: Vec<String> = serde_json::from_str::<V>(VARIABLES)
+            .unwrap()
+            .variables
+            .into_iter()
+            .map(|v| v.key)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "reports_sites",
+                "season_end",
+                "demo_api_key",
+                "alert_channel"
+            ]
         );
-        assert!(
-            serde_json::from_str::<C>(CONNECTIONS)
-                .unwrap()
-                .connections
-                .is_empty()
-        );
+        let conns = serde_json::from_str::<C>(CONNECTIONS).unwrap().connections;
+        assert_eq!(conns.len(), 3);
         let x: X = serde_json::from_str(XCOMS).unwrap();
         assert_eq!(x.xcom_entries[0].key, "return_value");
         let v: Version = serde_json::from_str(VERSION).unwrap();

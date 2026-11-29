@@ -182,6 +182,7 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
             "on a task: open its log (e error, f follow, o pager)",
         ),
         ("c", "on a DAG: its deployed source and local imports"),
+        ("s", "schedule: every DAG on one time axis"),
         ("i", "next instance (Alt-1 to Alt-9 jump)"),
         ("r", "check the selected instance again"),
         ("S", "show or hide the startup check"),
@@ -193,7 +194,6 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
         .iter()
         .map(|(key, what)| Line::from(format!("{key:<12}{what}")))
         .collect();
-    lines.push(Line::default());
     lines.push(Line::styled("Instances", theme::HEADER));
     for instance in &model.instances {
         let version = match &instance.status {
@@ -205,7 +205,6 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
             lines.push(Line::styled(format!("    {warning}"), theme::WARNING));
         }
     }
-    lines.push(Line::styled("Press Esc to close.", theme::DIM));
 
     let width = 68.min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);

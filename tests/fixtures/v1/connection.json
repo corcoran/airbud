@@ -1,0 +1,10 @@
+{
+  "conn_type": "postgres",
+  "connection_id": "warehouse",
+  "description": null,
+  "extra": "{\"sslmode\": \"require\", \"connect_timeout\": 10}",
+  "host": "warehouse.demo.example",
+  "login": "etl_user",
+  "port": 5432,
+  "schema": "analytics"
+}

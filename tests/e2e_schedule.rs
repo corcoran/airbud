@@ -1,0 +1,132 @@
+#![cfg(feature = "e2e")]
+//! Needs the demo Airflow: run `demo/up.sh` first.
+
+use std::path::Path;
+use std::time::Duration;
+
+use airflow_tui::dev::pty::Tui;
+
+const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const WAIT: Duration = Duration::from_secs(30);
+
+fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
+    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        140,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    (tui, cache)
+}
+
+#[test]
+#[ignore]
+fn today_shows_now_line_and_failure() {
+    let (mut tui, cache) = spawn("today");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("s").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.wait_for("15 min per cell", WAIT).unwrap();
+    tui.wait_for("now ", WAIT).unwrap();
+    tui.wait_for("reports_ingest", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("█ ran"), "{screen}");
+    assert!(screen.contains("Tab week"), "{screen}");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+/// The DAG name on the n-th row under the axis (0 is the highlighted one at the start).
+fn row_name(tui: &Tui, n: usize) -> String {
+    tui.screen()
+        .lines()
+        .nth(5 + n)
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or("")
+        .to_string()
+}
+
+#[test]
+#[ignore]
+fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
+    let (mut tui, cache) = spawn("today-enter");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("s").unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    // Let the answers reorder the rows before picking one
+    std::thread::sleep(Duration::from_secs(2));
+    tui.send("Down Down Down").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let name = row_name(&tui, 3);
+    assert!(!name.is_empty(), "{}", tui.screen());
+    assert_eq!(tui.inverse_at(&name), Some(true), "{}", tui.screen());
+    tui.send("Enter").unwrap();
+    let opened = (0..100).any(|_| {
+        let screen = tui.screen();
+        let ok = screen.contains(&format!("demo ▸ {name}")) && !screen.contains("Schedule · Today");
+        if !ok {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        ok
+    });
+    // A DAG with no run in the window says so instead
+    assert!(
+        opened || tui.screen().contains(&format!("{name} has no run to open")),
+        "{}",
+        tui.screen()
+    );
+    if opened {
+        tui.send("Esc").unwrap();
+        tui.wait_for("Schedule · Today", Duration::from_secs(5))
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn arrow_keys_move_the_window_by_an_hour() {
+    let (mut tui, cache) = spawn("today-hours");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("s").unwrap();
+    tui.wait_for("00:00 →", WAIT).unwrap();
+    tui.send("Right").unwrap();
+    tui.wait_for("01:00 →", Duration::from_secs(5)).unwrap();
+    tui.send("t").unwrap();
+    tui.wait_for("00:00 →", Duration::from_secs(5)).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn week_shows_planted_cases() {
+    let (mut tui, cache) = spawn("week");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("s").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    // The seeded gap: three hours of weather_hourly are missing on one day
+    tui.wait_for("21 ○3", WAIT).unwrap();
+    // reports_ingest failed on several days; its zone has to load first
+    tui.wait_for("06:00 ✗", WAIT).unwrap();
+    let screen = tui.screen();
+    for line in ["weather_hourly", "reports_ingest"] {
+        assert!(screen.contains(line), "{screen}");
+    }
+    assert!(screen.contains("✓ ran on time"), "{screen}");
+    assert!(screen.contains("Tab timeline"), "{screen}");
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Today", Duration::from_secs(5))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

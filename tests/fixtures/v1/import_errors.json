@@ -4,7 +4,7 @@
       "filename": "/opt/airflow/dags/broken_dag.py",
       "import_error_id": 1,
       "stack_trace": "Traceback (most recent call last):\n  File \"<frozen importlib._bootstrap>\", line 241, in _call_with_frames_removed\n  File \"/opt/airflow/dags/broken_dag.py\", line 2, in <module>\n    import module_that_does_not_exist  # noqa: F401\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nModuleNotFoundError: No module named 'module_that_does_not_exist'\n",
-      "timestamp": "2026-11-29T00:24:40.281795+00:00"
+      "timestamp": "2026-11-29T04:24:51.342503+00:00"
     }
   ],
   "total_entries": 1

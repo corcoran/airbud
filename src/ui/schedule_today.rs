@@ -1,0 +1,577 @@
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+use crate::logic::format::clock;
+use crate::logic::states::run_symbol;
+use crate::logic::today::{self, Cell, Row, SCHEDULE_WIDTH};
+use crate::model::Model;
+use crate::ui::theme;
+
+/// Rows around the DAG rows: header, blank, hour labels, ticks, blank, legend.
+const CHROME_ROWS: u16 = 6;
+/// Hour labels are at least this many cells apart.
+const LABEL_SPACING: usize = 10;
+
+pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    let Some(frame) = model.today_frame(area.width) else {
+        return;
+    };
+    let (name_width, _) = today::layout(area.width);
+    let rows = model.today_rows(&frame);
+    let height = usize::from(area.height.saturating_sub(CHROME_ROWS));
+    let cursor = model.today_cursor(&rows);
+    let mut offset = model.ui.today_offset.get();
+    if cursor < offset {
+        offset = cursor;
+    } else if height > 0 && cursor >= offset + height {
+        offset = cursor + 1 - height;
+    }
+    offset = offset.min(rows.len().saturating_sub(height));
+    model.ui.today_offset.set(offset);
+
+    let pad = " ".repeat(1 + name_width + 1 + SCHEDULE_WIDTH + 1);
+    let mut lines = vec![
+        header(model, &frame, usize::from(area.width)),
+        Line::raw(""),
+        Line::styled(
+            format!("{pad}{}", hour_labels(&frame, model.tz)),
+            theme::DIM,
+        ),
+        Line::styled(format!("{pad}{}", ticks(&frame)), theme::DIM),
+    ];
+    lines.extend(
+        rows.iter()
+            .enumerate()
+            .skip(offset)
+            .take(height)
+            .map(|(i, row)| row_line(row, name_width, i == cursor)),
+    );
+    let used = lines.len() as u16;
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            height: used.min(area.height),
+            ..area
+        },
+    );
+    let marked = rows
+        .iter()
+        .any(|r| r.schedule.ends_with('~') || r.schedule.ends_with('?'));
+    if marked && area.height > used + 1 {
+        let note = Rect {
+            y: area.y + area.height - 2,
+            height: 1,
+            ..area
+        };
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                " ~ time zone loading · ? time zone not known",
+                theme::DIM,
+            )),
+            note,
+        );
+    }
+    if area.height > used {
+        let legend = Rect {
+            y: area.y + area.height - 1,
+            height: 1,
+            ..area
+        };
+        f.render_widget(Paragraph::new(legend_line(&frame, model.tz)), legend);
+    }
+}
+
+fn header(model: &Model, frame: &today::Frame, width: usize) -> Line<'static> {
+    let instance = model.selected_instance();
+    let name = instance.map_or("", |i| i.name.as_str());
+    let tz = model.tz;
+    let start = frame.start.with_timezone(&tz);
+    let head = |cell: &str| {
+        format!(
+            " {name} ▸ Schedule · Today   {} {}   {} → {}   {} {cell}",
+            start.format("%a %Y-%m-%d"),
+            zone_name(tz),
+            clock(frame.start, tz),
+            end_label(frame, tz),
+            frame.cell_minutes,
+        )
+    };
+    let text = if head("min per cell").chars().count() <= width {
+        head("min per cell")
+    } else {
+        head("min/cell")
+    };
+    let mut spans = vec![Span::styled(text, theme::HEADER)];
+    if instance.is_some_and(|i| i.today.loaded.is_none()) {
+        spans.push(Span::styled("   loading…", theme::DIM));
+    }
+    Line::from(spans)
+}
+
+fn zone_name(tz: Tz) -> String {
+    if tz == Tz::UTC {
+        "UTC".into()
+    } else {
+        tz.name().into()
+    }
+}
+
+/// The right edge of the window. A window that ends at midnight reads `24:00`.
+fn end_label(frame: &today::Frame, tz: Tz) -> String {
+    let end = frame.end();
+    let day = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
+    let text = clock(end, tz);
+    if day(end) == day(frame.start) {
+        text
+    } else if text == "00:00" && day(end) == day(frame.start).succ_opt().unwrap_or(day(end)) {
+        "24:00".into()
+    } else {
+        format!("{text} +1d")
+    }
+}
+
+fn cells_per_hour(frame: &today::Frame) -> usize {
+    (60 / frame.cell_minutes.max(1)).max(1) as usize
+}
+
+/// A label every few hours, set at the cell where the hour starts.
+fn hour_labels(frame: &today::Frame, tz: Tz) -> String {
+    let per_hour = cells_per_hour(frame);
+    let hours_apart = [1, 2, 3, 4, 6, 12, 24]
+        .into_iter()
+        .find(|k| k * per_hour >= LABEL_SPACING)
+        .unwrap_or(24);
+    let mut out: Vec<char> = vec![' '; frame.cols];
+    for i in (0..frame.cols).step_by(hours_apart * per_hour) {
+        for (j, c) in clock(frame.cell_start(i), tz).chars().enumerate() {
+            if let Some(slot) = out.get_mut(i + j) {
+                *slot = c;
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A tick at each hour, and a cross where now is.
+fn ticks(frame: &today::Frame) -> String {
+    let per_hour = cells_per_hour(frame);
+    let now = frame.col_of(frame.now);
+    (0..frame.cols)
+        .map(|i| match i {
+            _ if Some(i) == now => '┼',
+            _ if i % per_hour == 0 => '┴',
+            _ => '─',
+        })
+        .collect()
+}
+
+fn row_line(row: &Row, name_width: usize, selected: bool) -> Line<'static> {
+    let dim = if row.paused {
+        Modifier::DIM
+    } else {
+        Modifier::empty()
+    };
+    let name_style = match (row.failed, row.paused) {
+        (true, _) => Style::new().fg(Color::Red),
+        (_, true) => theme::DIM,
+        _ => Style::new(),
+    };
+    let name_style = if selected {
+        name_style.patch(theme::SELECTED)
+    } else {
+        name_style
+    };
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(fit(&row.dag_id, name_width), name_style),
+        Span::raw(" "),
+        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::DIM),
+        Span::raw(" "),
+    ];
+    let mut cells = row.cells.iter().map(glyph).peekable();
+    while let Some((ch, style)) = cells.next() {
+        let mut text = ch.to_string();
+        while let Some((next, _)) = cells.next_if(|(c, s)| *c == ch && *s == style) {
+            text.push(next);
+        }
+        spans.push(Span::styled(text, style.add_modifier(dim)));
+    }
+    Line::from(spans)
+}
+
+fn glyph(cell: &Cell) -> (char, Style) {
+    let fg = |c| Style::new().fg(c);
+    match cell {
+        Cell::Empty => (' ', Style::new()),
+        Cell::Ran(state) => ('█', fg(theme::color(run_symbol(state).1))),
+        Cell::Running | Cell::BandRunning => ('█', fg(Color::Yellow)),
+        Cell::Expected => ('░', fg(Color::DarkGray)),
+        Cell::Band => ('▒', fg(Color::Green)),
+        Cell::BandFailed => ('█', fg(Color::Red)),
+        Cell::Now => ('│', fg(Color::Magenta)),
+    }
+}
+
+/// `text` cut to `width` columns with `…`, or padded to it.
+fn fit(text: &str, width: usize) -> String {
+    if text.chars().count() > width {
+        let head: String = text.chars().take(width.saturating_sub(1)).collect();
+        format!("{head}…")
+    } else {
+        format!("{text:<width$}")
+    }
+}
+
+fn legend_line(frame: &today::Frame, tz: Tz) -> Line<'static> {
+    let key = |ch: &str, color: Color| Span::styled(ch.to_string(), Style::new().fg(color));
+    let text = |t: String| Span::styled(t, theme::DIM);
+    Line::from(vec![
+        text(" ".into()),
+        key("█", Color::Green),
+        text(" ran  ".into()),
+        key("█", Color::Red),
+        text(" failed  ".into()),
+        key("█", Color::Yellow),
+        text(" running  ".into()),
+        key("░", Color::DarkGray),
+        text(" expected (length from recent runs)  ".into()),
+        key("▒", Color::Green),
+        text(" runs every few minutes  ".into()),
+        key("│", Color::Magenta),
+        text(format!(" now {}", clock(frame.now, tz))),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::handlers::responses::apply;
+    use crate::model::Screen;
+    use crate::services::instance::{Response, ResponseBody};
+    use crate::ui::testing::{render_to_buffer, render_to_string};
+    use chrono::TimeZone;
+
+    fn dag(id: &str, schedule: serde_json::Value, paused: bool) -> crate::airflow::types::Dag {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": paused, "fileloc": "/x.py", "file_token": "t",
+            "schedule_interval": schedule,
+        }))
+        .unwrap()
+    }
+
+    fn cron(expr: &str) -> serde_json::Value {
+        serde_json::json!({"__type": "CronExpression", "value": expr})
+    }
+
+    fn run(
+        dag_id: &str,
+        state: &str,
+        start: &str,
+        end: Option<&str>,
+    ) -> crate::airflow::types::DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": dag_id, "dag_run_id": format!("{dag_id}-{start}"), "run_type": "scheduled",
+            "state": state, "logical_date": start, "start_date": start, "end_date": end,
+            "data_interval_end": start,
+        }))
+        .unwrap()
+    }
+
+    fn model() -> Model {
+        let yaml = "instances:\n  - name: production\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
+        m.ui.width = 140;
+        let dags = vec![
+            dag("caiso_price_data_5_mins", cron("*/2 * * * *"), false),
+            dag("ieso_price_real_time", cron("*/5 * * * *"), false),
+            dag("solcast_forecast_ingestion", cron("0 */1 * * *"), false),
+            dag("weather_historical_daily", cron("5 2 * * *"), false),
+            dag("daily_ddr_raw_ingestion", cron("0 6 * * *"), false),
+            dag(
+                "ignition_timescaledb_daily_backup_and_verify",
+                cron("0 6 * * *"),
+                false,
+            ),
+            dag("daily_ddr_health_digest", cron("30 8 * * *"), false),
+            dag("caiso_daily_batch_pipeline", cron("0 13 * * *"), false),
+            dag("weather_sync_forecast_paused", cron("0 4 * * *"), true),
+            dag("manual_only", serde_json::Value::Null, false),
+        ];
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: ResponseBody::DagList {
+                    dags,
+                    import_errors: vec![],
+                },
+            },
+        );
+        let mut runs = vec![
+            run(
+                "caiso_price_data_5_mins",
+                "failed",
+                "2026-11-28T05:30:00Z",
+                Some("2026-11-28T05:31:00Z"),
+            ),
+            run(
+                "caiso_price_data_5_mins",
+                "running",
+                "2026-11-28T09:09:00Z",
+                None,
+            ),
+            run(
+                "ieso_price_real_time",
+                "failed",
+                "2026-11-28T03:00:00Z",
+                Some("2026-11-28T03:01:00Z"),
+            ),
+            run(
+                "weather_historical_daily",
+                "success",
+                "2026-11-28T02:05:00Z",
+                Some("2026-11-28T02:40:00Z"),
+            ),
+            run(
+                "daily_ddr_raw_ingestion",
+                "failed",
+                "2026-11-28T06:00:00Z",
+                Some("2026-11-28T06:41:00Z"),
+            ),
+            run(
+                "ignition_timescaledb_daily_backup_and_verify",
+                "success",
+                "2026-11-28T06:00:00Z",
+                Some("2026-11-28T07:12:00Z"),
+            ),
+            run(
+                "daily_ddr_health_digest",
+                "success",
+                "2026-11-28T08:30:00Z",
+                Some("2026-11-28T08:35:00Z"),
+            ),
+        ];
+        for h in 0..9 {
+            runs.push(run(
+                "solcast_forecast_ingestion",
+                "success",
+                &format!("2026-11-28T{h:02}:00:00Z"),
+                Some(&format!("2026-11-28T{h:02}:20:00Z")),
+            ));
+        }
+        runs.push(run(
+            "daily_ddr_health_digest",
+            "success",
+            "2026-11-27T08:30:00Z",
+            Some("2026-11-27T08:55:00Z"),
+        ));
+        let at = m.now;
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: ResponseBody::Today {
+                    from: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
+                    at,
+                    full: true,
+                    band_dag_ids: vec![
+                        "caiso_price_data_5_mins".into(),
+                        "ieso_price_real_time".into(),
+                    ],
+                    runs,
+                },
+            },
+        );
+        crate::ui::testing::know_zones(&mut m, "UTC");
+        m.instances[0].last_refreshed = Some(m.now);
+        m.nav.push(Screen::Today {
+            start: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
+            cell_minutes: 15,
+            scroll_row: 0,
+        });
+        m
+    }
+
+    fn draw(m: &Model, w: u16, h: u16) -> String {
+        render_to_string(w, h, |f| crate::ui::render(f, m))
+    }
+
+    #[test]
+    fn today_snapshot() {
+        insta::assert_snapshot!(draw(&model(), 140, 40));
+    }
+
+    #[test]
+    fn the_header_names_the_window_and_the_cell_size() {
+        let out = draw(&model(), 100, 30);
+        let head = out.lines().nth(1).unwrap();
+        assert_eq!(
+            head,
+            " production ▸ Schedule · Today   Sat 2026-11-28 UTC   00:00 → 18:00   15 min per cell"
+        );
+    }
+
+    #[test]
+    fn the_window_ends_at_midnight_when_it_is_a_whole_day() {
+        let out = draw(&model(), 140, 30);
+        assert!(out.contains("00:00 → 24:00   15 min per cell"), "{out}");
+    }
+
+    #[test]
+    fn the_legend_row_and_key_row_match_the_mockup() {
+        let out = draw(&model(), 140, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2],
+            " █ ran  █ failed  █ running  ░ expected (length from recent runs)  ▒ runs every few minutes  │ now 09:10"
+        );
+        assert_eq!(
+            lines[lines.len() - 1],
+            "←→ hour  +/- zoom  t today  Tab week  ⏎ open run  Esc back"
+        );
+    }
+
+    #[test]
+    fn the_axis_has_hour_labels_and_a_now_cross() {
+        let out = draw(&model(), 100, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines[3].contains("00:00") && lines[3].contains("03:00"),
+            "{}",
+            lines[3]
+        );
+        // 09:10 is cell 36 of a timeline that starts after the 18-column name and schedule
+        let col = 1 + 18 + 1 + 7 + 1 + 36;
+        assert_eq!(lines[4].chars().nth(col), Some('┼'), "{}", lines[4]);
+    }
+
+    #[test]
+    fn rows_show_runs_bands_expected_runs_and_the_now_line() {
+        let out = draw(&model(), 100, 30);
+        let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap().to_string();
+        let timeline = |l: &str| l.chars().skip(1 + 18 + 1 + 7 + 1).collect::<String>();
+        let busy = timeline(&row("caiso_price_data"));
+        assert!(busy.starts_with("▒▒▒"), "{busy}");
+        assert_eq!(busy.chars().nth(22), Some('█'), "the 05:30 failure: {busy}");
+        assert_eq!(busy.chars().nth(36), Some('█'), "running now: {busy}");
+        assert!(busy.ends_with("░░░░"), "{busy}");
+        let daily = timeline(&row("weather_historic"));
+        assert_eq!(
+            daily.chars().filter(|c| *c == '█').count(),
+            3,
+            "02:05-02:40: {daily}"
+        );
+        assert_eq!(daily.chars().nth(36), Some('│'), "{daily}");
+        let later = timeline(&row("caiso_daily_batc"));
+        assert_eq!(later.chars().nth(52), Some('░'), "13:00: {later}");
+    }
+
+    #[test]
+    fn rows_are_ordered_by_first_run_and_empty_ones_come_last() {
+        let out = draw(&model(), 140, 30);
+        let names: Vec<&str> = out
+            .lines()
+            .skip(5)
+            .take(10)
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        assert_eq!(names[0], "caiso_price_data_5_mins");
+        assert_eq!(names[1], "ieso_price_real_time");
+        let last2 = &names[names.len() - 2..];
+        assert_eq!(last2, ["manual_only", "weather_sync_forecast_paused"]);
+    }
+
+    #[test]
+    fn long_names_are_cut_with_an_ellipsis() {
+        let out = draw(&model(), 140, 30);
+        assert!(out.contains("ignition_timescaledb_daily_back…"), "{out}");
+    }
+
+    #[test]
+    fn failing_dag_names_are_red_and_paused_ones_dim() {
+        let m = model();
+        let buf = render_to_buffer(140, 30, |f| crate::ui::render(f, &m));
+        let line_of = |name: &str| {
+            (0..30)
+                .find(|y| {
+                    (0..140)
+                        .map(|x| buf[(x, *y)].symbol())
+                        .collect::<String>()
+                        .contains(name)
+                })
+                .unwrap()
+        };
+        assert_eq!(buf[(2, line_of("daily_ddr_raw"))].fg, Color::Red);
+        assert_ne!(buf[(2, line_of("daily_ddr_health"))].fg, Color::Red);
+        assert_eq!(buf[(2, line_of("weather_sync"))].fg, Color::DarkGray);
+    }
+
+    #[test]
+    fn the_cursor_row_is_highlighted_and_scrolls_into_view() {
+        let mut m = model();
+        let buf = render_to_buffer(100, 12, |f| crate::ui::render(f, &m));
+        assert!(buf[(2, 5)].modifier.contains(Modifier::REVERSED));
+        // Four DAG rows fit; the cursor on the 8th pushes the first ones off
+        if let Screen::Today { scroll_row, .. } = m.nav.base_mut() {
+            *scroll_row = 7;
+        }
+        let out = draw(&m, 100, 12);
+        assert!(out.contains("caiso_daily_batc"), "{out}");
+        assert!(!out.contains("caiso_price_data"), "{out}");
+        let buf = render_to_buffer(100, 12, |f| crate::ui::render(f, &m));
+        assert!(buf[(2, 8)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_narrow_terminal_shrinks_the_name_then_the_cells() {
+        let mut m = model();
+        m.nav.pop();
+        m.ui.width = 80;
+        m.open_today();
+        let out = draw(&m, 80, 30);
+        assert!(out.contains("30 min"), "{out}");
+        for line in out.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+        let row = out.lines().find(|l| l.contains("weather_hist")).unwrap();
+        assert!(
+            row.starts_with(" weather_histori… "),
+            "name is 16 wide: {row}"
+        );
+        let tiny = draw(&model(), 40, 12);
+        assert!(tiny.contains("Schedule"), "{tiny}");
+    }
+
+    #[test]
+    fn loading_is_said_until_the_first_answer() {
+        let mut m = model();
+        m.instances[0].today.loaded = None;
+        assert!(draw(&m, 140, 30).contains("loading…"));
+        assert!(!draw(&model(), 140, 30).contains("loading…"));
+    }
+
+    #[test]
+    fn the_legend_follows_vim_mode_and_width() {
+        let mut m = model();
+        m.ui.vim_mode = true;
+        assert!(
+            draw(&m, 140, 30)
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("←→/hl hour")
+        );
+        let narrow = draw(&model(), 40, 12);
+        assert!(narrow.lines().last().unwrap().contains("Esc back"));
+    }
+}

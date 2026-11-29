@@ -6,3 +6,5 @@ pub mod log;
 pub mod responses;
 pub mod tags;
 pub mod terminal;
+pub mod today;
+pub mod week;

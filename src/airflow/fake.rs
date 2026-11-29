@@ -15,6 +15,7 @@ type Canned<T> = Option<Result<T, ClientError>>;
 struct State {
     calls: Vec<String>,
     batch_queries: Vec<BatchRunQuery>,
+    run_queries: Vec<(String, RunQuery)>,
     runs_for_dag: std::collections::HashMap<String, Result<Page<DagRun>, ClientError>>,
     delay: Duration,
     in_flight: usize,
@@ -125,6 +126,11 @@ impl FakeClient {
         self.state.lock().unwrap().max_in_flight
     }
 
+    /// Every `list_dag_runs` query so far with its DAG id, oldest first.
+    pub fn run_queries(&self) -> Vec<(String, RunQuery)> {
+        self.state.lock().unwrap().run_queries.clone()
+    }
+
     /// Every `list_dag_runs_batch` query so far, oldest first.
     pub fn batch_queries(&self) -> Vec<BatchRunQuery> {
         self.state.lock().unwrap().batch_queries.clone()
@@ -199,6 +205,11 @@ impl AirflowClient for FakeClient {
         query: &RunQuery,
     ) -> Result<Page<DagRun>, ClientError> {
         self.delayed().await;
+        self.state
+            .lock()
+            .unwrap()
+            .run_queries
+            .push((dag_id.to_string(), query.clone()));
         let over = self.state.lock().unwrap().runs_for_dag.get(dag_id).cloned();
         let mut call = format!(
             "list_dag_runs dag_id={dag_id} limit={} offset={}",

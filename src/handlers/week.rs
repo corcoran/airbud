@@ -1,0 +1,624 @@
+use chrono::Duration;
+use crossterm::event::KeyCode;
+
+use crate::handlers::today::show_run;
+use crate::logic::format::day_label;
+use crate::logic::week::{DAYS, week_days};
+use crate::model::{Model, Screen, Toast};
+
+const PAGE: usize = 10;
+
+/// Keys of the Week tab. Returns false for a key it leaves to the global handler.
+///
+/// Left and Right move the day cursor and scroll the window by a day at its
+/// edge; the window never goes past today. Up and Down move the row cursor.
+/// Enter opens the run in the cell, or the DAG's details for a row of counts.
+pub fn key(model: &mut Model, code: KeyCode) -> bool {
+    let vim = model.ui.vim_mode;
+    match code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.nav.pop();
+        }
+        KeyCode::Left => move_day(model, -1),
+        KeyCode::Right => move_day(model, 1),
+        KeyCode::Char('h') if vim => move_day(model, -1),
+        KeyCode::Char('l') if vim => move_day(model, 1),
+        KeyCode::Char('t') => go_to_today(model),
+        KeyCode::Tab => {
+            model.nav.pop();
+            model.open_today();
+        }
+        KeyCode::Up => move_row(model, -1),
+        KeyCode::Down => move_row(model, 1),
+        KeyCode::Char('k') if vim => move_row(model, -1),
+        KeyCode::Char('j') if vim => move_row(model, 1),
+        KeyCode::PageUp => move_row(model, -(PAGE as isize)),
+        KeyCode::PageDown => move_row(model, PAGE as isize),
+        KeyCode::Enter => open_cell(model),
+        KeyCode::Char('j' | 'k' | 'h' | 'l') => {}
+        _ => return false,
+    }
+    true
+}
+
+fn move_day(model: &mut Model, by: i64) {
+    let today = model.today_date();
+    let Screen::Week { end_day, col, .. } = model.nav.base_mut() else {
+        return;
+    };
+    let target = *col as i64 + by;
+    if (0..DAYS as i64).contains(&target) {
+        *col = target as usize;
+        return;
+    }
+    if by < 0 {
+        *end_day -= Duration::days(1);
+    } else if *end_day < today {
+        *end_day += Duration::days(1);
+    } else {
+        return;
+    }
+    model.request_week(true);
+}
+
+fn go_to_today(model: &mut Model) {
+    let today = model.today_date();
+    if let Screen::Week { end_day, col, .. } = model.nav.base_mut() {
+        *end_day = today;
+        *col = DAYS - 1;
+    }
+    model.request_week(true);
+}
+
+fn move_row(model: &mut Model, by: isize) {
+    let rows = model.week_rows();
+    let Some(last) = rows.len().checked_sub(1) else {
+        return;
+    };
+    let to = model.week_cursor(&rows).saturating_add_signed(by).min(last);
+    if let Screen::Week { scroll_row, .. } = model.nav.base_mut() {
+        *scroll_row = to;
+    }
+    model.ui.week_selected = Some(rows[to].dag_id.clone());
+}
+
+/// `z` changes the zone the days are cut in: back to today there, and
+/// everything is loaded again for it.
+pub fn zone_changed(model: &mut Model) {
+    if !matches!(model.nav.base(), Screen::Week { .. }) {
+        return;
+    }
+    let today = model.today_date();
+    if let Screen::Week { end_day, col, .. } = model.nav.base_mut() {
+        *end_day = today;
+        *col = DAYS - 1;
+    }
+    if let Some(instance) = model.instances.get_mut(model.selected) {
+        instance.week.reset_runs();
+    }
+    model.request_week(false);
+}
+
+fn open_cell(model: &mut Model) {
+    let rows = model.week_rows();
+    let Screen::Week { end_day, col, .. } = *model.nav.base() else {
+        return;
+    };
+    let Some(row) = rows.get(model.week_cursor(&rows)) else {
+        return;
+    };
+    let dag_id = row.dag_id.clone();
+    if row.frequent {
+        model.open_details(dag_id);
+        return;
+    }
+    match row.run_ids.get(col).cloned().flatten() {
+        Some(run_id) => show_run(model, dag_id, run_id),
+        None => {
+            let day = day_label(week_days(end_day)[col]);
+            model
+                .ui
+                .toasts
+                .push(Toast::info(format!("{dag_id} has no run on {day}.")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cache::DayCounts;
+    use crate::config::Config;
+    use crate::handlers::keyboard::handle_key;
+    use crate::handlers::responses::apply;
+    use crate::model::{Model, Screen, WorkerCommand};
+    use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
+    use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+    use chrono_tz::Tz;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn at(d: u32, h: u32, m: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
+    }
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
+    }
+
+    fn dag(id: &str, cron: Option<&str>) -> crate::airflow::types::Dag {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            "schedule_interval": cron.map(|c| serde_json::json!({"__type": "CronExpression", "value": c})),
+        }))
+        .unwrap()
+    }
+
+    fn run(dag_id: &str, end: &str, state: &str) -> crate::airflow::types::DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": dag_id, "dag_run_id": format!("{dag_id}-{end}"), "run_type": "scheduled",
+            "state": state, "start_date": end, "data_interval_end": end,
+        }))
+        .unwrap()
+    }
+
+    /// `busy` runs every 2 minutes (counts), `daily` at 06:00 and `manual_one` has no schedule.
+    /// Now is Saturday 28 November 09:10 UTC.
+    fn model() -> Model {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, Tz::UTC);
+        m.now = at(28, 9, 10);
+        m.ui.width = 120;
+        feed(
+            &mut m,
+            ResponseBody::DagList {
+                dags: vec![
+                    dag("busy", Some("*/2 * * * *")),
+                    dag("daily", Some("0 6 * * *")),
+                    dag("manual_one", None),
+                ],
+                import_errors: vec![],
+            },
+        );
+        m.instances[0].last_refreshed = Some(m.now);
+        crate::ui::testing::know_zones(&mut m, "UTC");
+        m.outbox.clear();
+        m
+    }
+
+    fn feed(m: &mut Model, body: ResponseBody) {
+        apply(m, Response { instance: 0, body });
+    }
+
+    fn press(m: &mut Model, code: KeyCode) {
+        handle_key(m, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// The Week loads sent since the last call. Zone lookups are left out.
+    fn sent(m: &mut Model) -> Vec<Request> {
+        std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send { request, .. } => Some(request),
+                WorkerCommand::SetActive { .. } => None,
+            })
+            .filter(|r| !matches!(r, Request::LoadDagDetails { .. }))
+            .collect()
+    }
+
+    fn count_days(reqs: &[Request]) -> Vec<(NaiveDate, bool)> {
+        let mut days: Vec<_> = reqs
+            .iter()
+            .filter_map(|r| match r {
+                Request::LoadDayCounts {
+                    day,
+                    finished,
+                    dag_id,
+                    ..
+                } => {
+                    assert_eq!(dag_id, "busy");
+                    Some((*day, *finished))
+                }
+                _ => None,
+            })
+            .collect();
+        days.sort();
+        days
+    }
+
+    fn week_loads(reqs: &[Request]) -> Vec<Request> {
+        reqs.iter()
+            .filter(|r| matches!(r, Request::LoadWeekRuns { .. }))
+            .cloned()
+            .collect()
+    }
+
+    fn open_week(m: &mut Model) {
+        press(m, KeyCode::Char('s'));
+        press(m, KeyCode::Tab);
+        m.outbox.clear();
+    }
+
+    fn tick(m: &mut Model) {
+        let dags = m.instances[0].dags.clone();
+        feed(
+            m,
+            ResponseBody::DagList {
+                dags,
+                import_errors: vec![],
+            },
+        );
+    }
+
+    fn put_counts(m: &mut Model, d: u32, finished: bool) {
+        feed(
+            m,
+            ResponseBody::DayCounts {
+                dag_id: "busy".into(),
+                day: day(d),
+                zone: Tz::UTC,
+                counts: DayCounts {
+                    total: 720,
+                    failed: 0,
+                },
+                finished,
+            },
+        );
+    }
+
+    fn week_answer(m: &mut Model, runs: Vec<crate::airflow::types::DagRun>) {
+        feed(
+            m,
+            ResponseBody::WeekRuns {
+                from: at(22, 0, 0),
+                to: at(29, 0, 0),
+                runs,
+            },
+        );
+    }
+
+    #[test]
+    fn tab_on_today_opens_the_week_and_asks_for_runs_and_counts() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('s'));
+        m.outbox.clear();
+        press(&mut m, KeyCode::Tab);
+        let Screen::Week { end_day, .. } = m.nav.base() else {
+            panic!("{:?}", m.nav.base())
+        };
+        assert_eq!(*end_day, day(28));
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { dag_ids, from, to }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(
+            dag_ids,
+            &["daily", "manual_one"],
+            "never a frequent DAG's runs"
+        );
+        assert_eq!((*from, *to), (at(22, 0, 0), at(29, 0, 0)));
+        let days = count_days(&reqs);
+        assert_eq!(days.len(), 7);
+        assert_eq!(days[6], (day(28), false));
+        assert!(days[..6].iter().all(|(_, finished)| *finished));
+    }
+
+    #[test]
+    fn tab_on_the_week_goes_back_to_today_and_esc_leaves() {
+        let mut m = model();
+        open_week(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.base(), Screen::DagList { .. }));
+    }
+
+    #[test]
+    fn finished_days_come_from_cache() {
+        let mut m = model();
+        for d in 22..=27 {
+            put_counts(&mut m, d, true);
+        }
+        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Tab);
+        let days = count_days(&sent(&mut m));
+        assert_eq!(days, [(day(28), false)], "only today is asked for");
+    }
+
+    #[test]
+    fn a_day_that_ended_less_than_two_hours_ago_is_asked_for_again() {
+        let mut m = model();
+        m.now = at(28, 1, 30);
+        for d in 22..=27 {
+            put_counts(&mut m, d, d < 27);
+        }
+        press(&mut m, KeyCode::Char('s'));
+        press(&mut m, KeyCode::Tab);
+        let days = count_days(&sent(&mut m));
+        assert_eq!(days, [(day(27), false), (day(28), false)]);
+        // Two hours after midnight it is settled and is asked for one last time
+        m.now = at(28, 2, 0);
+        tick(&mut m);
+        assert_eq!(
+            count_days(&sent(&mut m)),
+            [(day(27), true), (day(28), false)]
+        );
+        put_counts(&mut m, 27, true);
+        tick(&mut m);
+        assert_eq!(count_days(&sent(&mut m)), [(day(28), false)]);
+    }
+
+    #[test]
+    fn the_tick_asks_again_for_runs_and_unfinished_days_only_while_the_week_is_open() {
+        let mut m = model();
+        open_week(&mut m);
+        for d in 22..=27 {
+            put_counts(&mut m, d, true);
+        }
+        put_counts(&mut m, 28, false);
+        tick(&mut m);
+        let reqs = sent(&mut m);
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::LoadWeekRuns { .. }))
+        );
+        assert_eq!(count_days(&reqs), [(day(28), false)]);
+        press(&mut m, KeyCode::Esc);
+        m.outbox.clear();
+        tick(&mut m);
+        assert!(!sent(&mut m).iter().any(|r| matches!(
+            r,
+            Request::LoadWeekRuns { .. } | Request::LoadDayCounts { .. }
+        )));
+    }
+
+    #[test]
+    fn a_finished_answer_is_kept_by_zone() {
+        let mut m = model();
+        put_counts(&mut m, 25, true);
+        let entry = &m.instances[0].week.counts[&("busy".to_string(), Tz::UTC, day(25))];
+        assert!(entry.finished);
+        assert_eq!(entry.counts.total, 720);
+    }
+
+    #[test]
+    fn left_at_the_edge_moves_the_window_and_asks_only_for_what_is_missing() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        for d in 22..=28 {
+            put_counts(&mut m, d, d < 28);
+        }
+        press(&mut m, KeyCode::Left);
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 5, .. } if *end_day == day(28))
+        );
+        assert!(
+            sent(&mut m).is_empty(),
+            "the cursor moved inside the window"
+        );
+        for _ in 0..5 {
+            press(&mut m, KeyCode::Left);
+        }
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(28))
+        );
+        press(&mut m, KeyCode::Left);
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(27))
+        );
+        let reqs = sent(&mut m);
+        assert_eq!(count_days(&reqs), [(day(21), true)]);
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!((*from, *to), (at(21, 0, 0), at(28, 0, 0)));
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(21, 0, 0),
+                to: at(28, 0, 0),
+                runs: vec![],
+            },
+        );
+        press(&mut m, KeyCode::Right);
+        assert!(sent(&mut m).is_empty(), "the loaded window covers it");
+        press(&mut m, KeyCode::Char('t'));
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 6, .. } if *end_day == day(28))
+        );
+        let reqs = sent(&mut m);
+        assert!(count_days(&reqs).is_empty(), "every day is known");
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::LoadWeekRuns { .. }))
+        );
+    }
+
+    #[test]
+    fn right_stops_at_today() {
+        let mut m = model();
+        open_week(&mut m);
+        for _ in 0..3 {
+            press(&mut m, KeyCode::Right);
+        }
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 6, .. } if *end_day == day(28))
+        );
+    }
+
+    #[test]
+    fn z_snaps_to_today_in_the_new_zone_and_reloads_with_that_zone() {
+        let mut m = model();
+        m.local_tz = "America/Toronto".parse().unwrap();
+        m.now = at(28, 1, 0);
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        for _ in 0..7 {
+            press(&mut m, KeyCode::Left);
+        }
+        m.outbox.clear();
+        press(&mut m, KeyCode::Char('z'));
+        // 01:00 UTC is still the 27th in Toronto
+        let Screen::Week { end_day, col, .. } = m.nav.base() else {
+            panic!()
+        };
+        assert_eq!((*end_day, *col), (day(27), 6));
+        let reqs = sent(&mut m);
+        let zones: Vec<Tz> = reqs
+            .iter()
+            .filter_map(|r| match r {
+                Request::LoadDayCounts { zone, .. } => Some(*zone),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(zones.len(), 7);
+        assert!(zones.iter().all(|z| *z == m.local_tz));
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(*from, at(21, 5, 0));
+        assert_eq!(*to, at(28, 5, 0));
+        press(&mut m, KeyCode::Char('z'));
+        assert!(matches!(m.nav.base(), Screen::Week { end_day, .. } if *end_day == day(28)));
+    }
+
+    #[test]
+    fn an_answer_for_another_window_is_ignored() {
+        let mut m = model();
+        open_week(&mut m);
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(20, 0, 0),
+                to: at(27, 0, 0),
+                runs: vec![run("daily", "2026-11-26T06:00:00Z", "success")],
+            },
+        );
+        assert!(m.instances[0].week.loaded.is_none());
+        week_answer(
+            &mut m,
+            vec![run("daily", "2026-11-26T06:00:00Z", "success")],
+        );
+        assert_eq!(m.instances[0].week.runs["daily"].len(), 1);
+        assert_eq!(
+            m.instances[0].week.loaded,
+            Some((at(22, 0, 0), at(29, 0, 0)))
+        );
+    }
+
+    fn zone_requests(m: &mut Model) -> Vec<String> {
+        std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send {
+                    request: Request::LoadDagDetails { dag_id },
+                    ..
+                } => Some(dag_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn zone_lookups_go_out_on_open_and_are_retried_only_by_the_tick() {
+        let mut m = model();
+        m.instances[0].details.clear();
+        press(&mut m, KeyCode::Char('s'));
+        zone_requests(&mut m);
+        press(&mut m, KeyCode::Tab);
+        // Today already asked: the week does not ask a second time
+        assert!(zone_requests(&mut m).is_empty());
+        feed(
+            &mut m,
+            ResponseBody::Error {
+                request: RequestKey::DagDetails("daily".into()),
+                error: crate::airflow::client::ClientError::Network("x".into()),
+            },
+        );
+        press(&mut m, KeyCode::Left);
+        assert!(zone_requests(&mut m).is_empty(), "keys do not retry");
+        tick(&mut m);
+        assert!(zone_requests(&mut m).contains(&"daily".to_string()));
+    }
+
+    #[test]
+    fn enter_on_a_run_cell_opens_that_run_and_on_a_frequent_row_the_details() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(
+            &mut m,
+            vec![
+                run("daily", "2026-11-27T06:00:00Z", "failed"),
+                run("daily", "2026-11-28T06:00:00Z", "success"),
+            ],
+        );
+        // Rows: busy (frequent), daily, manual_one. Down to daily, one day back
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Left);
+        press(&mut m, KeyCode::Enter);
+        assert!(
+            matches!(m.nav.base(), Screen::DagDetails { dag_id, .. } if dag_id == "daily"),
+            "{:?}",
+            m.nav.base()
+        );
+        assert_eq!(
+            m.ui.pending_run,
+            Some(("daily".into(), "daily-2026-11-27T06:00:00Z".into()))
+        );
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        // The frequent row opens its details
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Enter);
+        assert!(matches!(m.nav.base(), Screen::DagDetails { dag_id, .. } if dag_id == "busy"));
+        assert_eq!(m.ui.pending_run, None);
+    }
+
+    #[test]
+    fn enter_on_a_day_with_no_run_says_so() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Enter);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        let toast = &m.ui.toasts.last().unwrap().message;
+        assert_eq!(toast, "daily has no run on Sat 28.");
+    }
+
+    #[test]
+    fn switching_instance_reloads_the_week() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, Tz::UTC);
+        m.now = at(28, 9, 10);
+        m.instances[1].dags = vec![dag("other", Some("0 13 * * *"))];
+        m.nav.push(Screen::Week {
+            end_day: day(28),
+            col: 2,
+            scroll_row: 3,
+        });
+        m.select_instance(1);
+        assert!(matches!(
+            m.nav.base(),
+            Screen::Week {
+                scroll_row: 0,
+                col: 2,
+                ..
+            }
+        ));
+        let to: Vec<_> = m
+            .outbox
+            .iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send {
+                    instance,
+                    request: Request::LoadWeekRuns { .. },
+                } => Some(*instance),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(to, [1]);
+    }
+}

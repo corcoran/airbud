@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::airflow::types::ImportError;
-use crate::handlers::{code, details, log};
+use crate::handlers::{code, details, log, today, week};
 use crate::logic::dag_list::import_summary;
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, Model, Screen, Toast};
@@ -54,6 +54,12 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if matches!(model.nav.base(), Screen::Code { .. }) && code::key(model, key.code) {
         return KeyOutcome::Continue;
     }
+    if matches!(model.nav.base(), Screen::Today { .. }) && today::key(model, key.code) {
+        return KeyOutcome::Continue;
+    }
+    if matches!(model.nav.base(), Screen::Week { .. }) && week::key(model, key.code) {
+        return KeyOutcome::Continue;
+    }
     let list_active = !model.shows_startup() && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = matches!(model.nav.base(), Screen::DagDetails { .. });
     let vim = model.ui.vim_mode;
@@ -73,6 +79,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         {
             details::key(model, key.code)
         }
+        KeyCode::Char('s') if list_active || in_details => model.open_today(),
         KeyCode::Char('c') if in_details => code::open(model),
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('l') if in_details && !vim => log::open(model),
@@ -459,6 +466,8 @@ fn toggle_time_zone(model: &mut Model) {
         "Showing UTC."
     };
     model.ui.toasts.push(Toast::info(message));
+    today::zone_changed(model);
+    week::zone_changed(model);
 }
 
 #[cfg(test)]

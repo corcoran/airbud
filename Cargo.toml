@@ -31,6 +31,7 @@ glob = "0.3.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 shell-words = "1.1.1"
 signal-hook = "0.4.6"
+croner = "5.0.1"
 
 [features]
 e2e = ["dep:portable-pty", "dep:vt100"]
