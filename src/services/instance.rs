@@ -1398,6 +1398,7 @@ mod tests {
             production: false,
             read_only: true,
             source: None,
+            login: None,
         }
     }
 

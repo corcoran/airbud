@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,13 @@ pub struct Config {
     pub late_after_minutes: i64,
     pub hide_tags: Vec<String>,
     pub hide_tags_matching: Option<String>,
+    pub logins: BTreeMap<String, LoginConfig>,
+}
+
+/// A command `A` runs to log in. The app never sees what it produces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginConfig {
+    pub command: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +35,8 @@ pub struct InstanceConfig {
     pub production: bool,
     pub read_only: bool,
     pub source: Option<SourceConfig>,
+    /// A name from `Config::logins`.
+    pub login: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -89,6 +98,12 @@ struct RawConfig {
     late_after_minutes: Option<i64>,
     hide_tags: Option<Vec<String>>,
     hide_tags_matching: Option<String>,
+    logins: Option<BTreeMap<String, RawLogin>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawLogin {
+    command: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -105,6 +120,7 @@ struct RawInstance {
     production: Option<bool>,
     read_only: Option<bool>,
     source: Option<RawSource>,
+    login: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -194,6 +210,24 @@ impl Config {
             bail!("No instances are configured. Add at least one under 'instances:'.");
         }
 
+        let mut logins = BTreeMap::new();
+        for (name, raw_login) in raw.logins.unwrap_or_default() {
+            let Some(command) = raw_login.command.filter(|c| !c.trim().is_empty()) else {
+                bail!("Login '{name}' has an empty command.");
+            };
+            logins.insert(name, LoginConfig { command });
+        }
+        for instance in &instances {
+            if let Some(login) = &instance.login
+                && !logins.contains_key(login)
+            {
+                bail!(
+                    "Instance '{}' uses login '{login}', which isn't in logins.",
+                    instance.name
+                );
+            }
+        }
+
         if let Some(default) = &raw.default_instance
             && !seen.contains(default)
         {
@@ -232,6 +266,7 @@ impl Config {
             late_after_minutes: raw.late_after_minutes.unwrap_or(10),
             hide_tags: raw.hide_tags.unwrap_or_default(),
             hide_tags_matching: raw.hide_tags_matching,
+            logins,
         })
     }
 }
@@ -307,6 +342,7 @@ fn validate_instance(
         production: raw.production.unwrap_or(false),
         read_only: raw.read_only.unwrap_or(false),
         source,
+        login: raw.login,
     })
 }
 
@@ -323,12 +359,17 @@ mod tests {
     }
 
     const SPEC_EXAMPLE: &str = r#"
+logins:                          # optional; `A` runs one, only when you press it
+  work:
+    command: "aws-login-op -K"   # run with `sh -c`
+
 instances:                       # a list, so the order of the instance bar is yours
   - name: production
     kind: mwaa
     environment: production-example-airflow
     region: us-east-1
     aws_profile: default         # optional; otherwise the standard AWS credential chain
+    login: work                  # optional; `A` runs this login from `logins`
     production: true             # red instance tab; from v2, red dialogs and every change needs `y`
     source:
       dags: ~/code/airflow-dags/dags   # local folder matching Airflow's dags folder
@@ -363,6 +404,63 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
 
     const ONE_AIRFLOW: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n";
 
+    fn with_login(logins: &str, login: &str) -> String {
+        format!(
+            "{logins}instances:\n  - name: production\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n{login}"
+        )
+    }
+
+    #[test]
+    fn logins_are_read() {
+        let yaml = with_login(
+            "logins:\n  work:\n    command: \"aws-login-op -K\"\n",
+            "    login: work\n",
+        );
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        assert_eq!(config.logins["work"].command, "aws-login-op -K");
+        assert_eq!(config.instances[0].login.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn logins_are_optional() {
+        let config = Config::from_yaml(ONE_AIRFLOW, &no_env).unwrap();
+        assert!(config.logins.is_empty());
+        assert_eq!(config.instances[0].login, None);
+    }
+
+    #[test]
+    fn unused_login_is_fine() {
+        let yaml = with_login("logins:\n  spare:\n    command: \"true\"\n", "");
+        assert!(Config::from_yaml(&yaml, &no_env).is_ok());
+    }
+
+    #[test]
+    fn unknown_login_is_an_error() {
+        let yaml = with_login(
+            "logins:\n  work:\n    command: \"true\"\n",
+            "    login: wrok\n",
+        );
+        let text = err_text(&yaml, &no_env);
+        assert!(
+            text.contains("Instance 'production' uses login 'wrok', which isn't in logins."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn empty_login_command_is_an_error() {
+        for logins in [
+            "logins:\n  work:\n    command: \"  \"\n",
+            "logins:\n  work: {}\n",
+        ] {
+            let text = err_text(&with_login(logins, ""), &no_env);
+            assert!(
+                text.contains("Login 'work' has an empty command."),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn unknown_timezone_is_a_config_error() {
         let yaml = format!("timezone: Mars/Olympus\n{ONE_AIRFLOW}");
@@ -392,7 +490,10 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
             }
         );
         assert!(production.production);
+        assert_eq!(production.login.as_deref(), Some("work"));
+        assert_eq!(config.logins["work"].command, "aws-login-op -K");
         assert!(!config.instances[1].production);
+        assert_eq!(config.instances[1].login, None);
 
         assert_eq!(
             config.instances[2].kind,
