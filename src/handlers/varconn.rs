@@ -35,10 +35,10 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         _ => {}
     }
     let vim = model.ui.vim_mode;
-    let page = match model.varconn.height.get() {
+    let page = model.ui.page(match model.varconn.height.get() {
         0 => PAGE,
         rows => rows.saturating_sub(1).max(1),
-    } as isize;
+    }) as isize;
     let movement = match code {
         KeyCode::Up => Some(Step::By(-1)),
         KeyCode::Down => Some(Step::By(1)),

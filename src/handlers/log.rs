@@ -68,10 +68,10 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         return false;
     };
     let vim = model.ui.vim_mode;
-    let page = match model.log.height.get() {
+    let page = model.ui.page(match model.log.height.get() {
         0 => PAGE,
         rows => rows.saturating_sub(1).max(1),
-    };
+    });
     match code {
         KeyCode::Char('?' | 'z' | 'i' | 'r' | 'S') => return false,
         KeyCode::Esc | KeyCode::Char('q') => close(model),

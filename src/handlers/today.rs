@@ -35,8 +35,8 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Down => move_row(model, 1),
         KeyCode::Char('k') if vim => move_row(model, -1),
         KeyCode::Char('j') if vim => move_row(model, 1),
-        KeyCode::PageUp => move_row(model, -(PAGE as isize)),
-        KeyCode::PageDown => move_row(model, PAGE as isize),
+        KeyCode::PageUp => move_row(model, -(model.ui.page(PAGE) as isize)),
+        KeyCode::PageDown => move_row(model, model.ui.page(PAGE) as isize),
         KeyCode::Enter => open_run(model),
         KeyCode::Char('j' | 'k' | 'h' | 'l') => {}
         _ => return false,

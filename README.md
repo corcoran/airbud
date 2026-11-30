@@ -244,6 +244,8 @@ The row under the title is `Today · Week`. `Tab` and `Shift-Tab` switch between
 
 Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value.
 
+`Ctrl-d` and `Ctrl-u` move half as far as `PgDn` and `PgUp`, wherever those work.
+
 With `vim_mode`, `h j k l` also move.
 
 ## Limits

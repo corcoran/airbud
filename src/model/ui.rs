@@ -139,6 +139,9 @@ pub struct UiState {
     pub revealed: HashSet<String>,
     /// A first `g` waits here for the second `g` of `gg`.
     pub pending_g: bool,
+    /// True while Ctrl-d or Ctrl-u is handled. They arrive as `PgDn` and
+    /// `PgUp`, which then move half as far.
+    pub half_page: bool,
 }
 
 impl UiState {
@@ -166,6 +169,16 @@ impl UiState {
             pending_try: None,
             revealed: HashSet::new(),
             pending_g: false,
+            half_page: false,
+        }
+    }
+
+    /// How far `PgUp` and `PgDn` move: `full`, or half of it for Ctrl-u and Ctrl-d.
+    pub fn page(&self, full: usize) -> usize {
+        if self.half_page {
+            full.div_ceil(2)
+        } else {
+            full
         }
     }
 

@@ -72,10 +72,10 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         return false;
     }
     let vim = model.ui.vim_mode;
-    let page = match model.code.height.get() {
+    let page = model.ui.page(match model.code.height.get() {
         0 => PAGE,
         rows => rows.saturating_sub(1).max(1),
-    };
+    });
     let movement = match code {
         KeyCode::Up => Some(Step::By(-1)),
         KeyCode::Down => Some(Step::By(1)),
@@ -478,6 +478,26 @@ mod tests {
         apply(&mut m, Response { instance: 0, body });
         assert!(!m.code.loaded);
         assert!(m.code.error.as_deref().unwrap().contains("source"));
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_u_move_half_a_page_and_drop_a_waiting_g() {
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (0..30).map(|i| format!("x{i}\n")).collect();
+        let mut m = opened(dir.path(), &text, &text);
+        m.code.height.set(10);
+        let ctrl = |m: &mut Model, c: char| {
+            handle_key(m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        };
+        ctrl(&mut m, 'd');
+        assert_eq!(code_screen(&m).0, 5);
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(code_screen(&m).0, 14, "PgDn still moves a whole page");
+        ch(&mut m, 'g');
+        ctrl(&mut m, 'u');
+        assert_eq!(code_screen(&m).0, 9);
+        ch(&mut m, 'g');
+        assert_eq!(code_screen(&m).0, 9, "Ctrl-u dropped the first g");
     }
 
     #[test]

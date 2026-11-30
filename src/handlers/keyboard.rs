@@ -18,13 +18,23 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.kind != KeyEventKind::Press {
         return KeyOutcome::Continue;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(_)) {
-        return if key.code == KeyCode::Char('c') {
-            KeyOutcome::Quit
-        } else {
-            KeyOutcome::Continue
-        };
-    }
+    let half = |code| (KeyEvent::new(code, KeyModifiers::NONE), true);
+    let (key, half_page) = match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => match c {
+            'c' => return KeyOutcome::Quit,
+            'd' => half(KeyCode::PageDown),
+            'u' => half(KeyCode::PageUp),
+            _ => return KeyOutcome::Continue,
+        },
+        _ => (key, false),
+    };
+    model.ui.half_page = half_page;
+    let outcome = handle_plain_key(model, key);
+    model.ui.half_page = false;
+    outcome
+}
+
+fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let Some(key) = second_g(model, key) else {
         return KeyOutcome::Continue;
     };
@@ -38,6 +48,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     }
     if *model.nav.current() == Screen::Help {
         let vim = model.ui.vim_mode;
+        let page = model.ui.page(PAGE as usize);
         let scroll = &model.ui.help_scroll;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | '?') => {
@@ -47,8 +58,8 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             KeyCode::Down => scroll.set(scroll.get() + 1),
             KeyCode::Char('k') if vim => scroll.set(scroll.get().saturating_sub(1)),
             KeyCode::Char('j') if vim => scroll.set(scroll.get() + 1),
-            KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(PAGE as usize)),
-            KeyCode::PageDown => scroll.set(scroll.get() + PAGE as usize),
+            KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(page)),
+            KeyCode::PageDown => scroll.set(scroll.get() + page),
             _ => {}
         }
         return KeyOutcome::Continue;
@@ -107,6 +118,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
     let vim = model.ui.vim_mode;
+    let page = model.ui.page(PAGE as usize) as isize;
     let previous = model.selected.saturating_sub(1);
     let next = (model.selected + 1).min(count.saturating_sub(1));
     match key.code {
@@ -139,8 +151,8 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Down if list_active => move_cursor(model, Move::By(1)),
         KeyCode::Char('k') if list_active && vim => move_cursor(model, Move::By(-1)),
         KeyCode::Char('j') if list_active && vim => move_cursor(model, Move::By(1)),
-        KeyCode::PageUp if list_active => move_cursor(model, Move::By(-PAGE)),
-        KeyCode::PageDown if list_active => move_cursor(model, Move::By(PAGE)),
+        KeyCode::PageUp if list_active => move_cursor(model, Move::By(-page)),
+        KeyCode::PageDown if list_active => move_cursor(model, Move::By(page)),
         KeyCode::Home if list_active => move_cursor(model, Move::Top),
         KeyCode::End | KeyCode::Char('G') if list_active => move_cursor(model, Move::Bottom),
         KeyCode::Enter if list_active => open_selected(model),
@@ -334,6 +346,7 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
 }
 
 fn scroll_text_dialog(model: &mut Model, code: KeyCode) {
+    let page = model.ui.page(PAGE as usize);
     let Some(Dialog::Text { lines, scroll, .. }) = &mut model.ui.dialog else {
         return;
     };
@@ -342,8 +355,8 @@ fn scroll_text_dialog(model: &mut Model, code: KeyCode) {
         KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => model.ui.dialog = None,
         KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(last),
-        KeyCode::PageUp => *scroll = scroll.saturating_sub(PAGE as usize),
-        KeyCode::PageDown => *scroll = (*scroll + PAGE as usize).min(last),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(page),
+        KeyCode::PageDown => *scroll = (*scroll + page).min(last),
         _ => {}
     }
 }
@@ -405,6 +418,7 @@ fn open_tag_list(model: &mut Model) {
 }
 
 fn tag_list_key(model: &mut Model, code: KeyCode) {
+    let page = model.ui.page(PAGE as usize);
     let Some(Dialog::TagList { items, selected }) = &mut model.ui.dialog else {
         return;
     };
@@ -413,8 +427,8 @@ fn tag_list_key(model: &mut Model, code: KeyCode) {
         KeyCode::Esc | KeyCode::Char('q' | '#') => model.ui.dialog = None,
         KeyCode::Up => *selected = selected.saturating_sub(1),
         KeyCode::Down => *selected = (*selected + 1).min(last),
-        KeyCode::PageUp => *selected = selected.saturating_sub(PAGE as usize),
-        KeyCode::PageDown => *selected = (*selected + PAGE as usize).min(last),
+        KeyCode::PageUp => *selected = selected.saturating_sub(page),
+        KeyCode::PageDown => *selected = (*selected + page).min(last),
         KeyCode::Home => *selected = 0,
         KeyCode::End => *selected = last,
         KeyCode::Enter => {
@@ -835,6 +849,41 @@ mod tests {
         assert_eq!(cursor(&m).0, 2, "the g before Up is gone");
         press(&mut m, KeyCode::Char('g'));
         assert_eq!(cursor(&m).0, 0);
+    }
+
+    fn ctrl(m: &mut Model, c: char) {
+        handle_key(m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_u_scroll_a_text_dialog_half_a_page() {
+        let mut m = loaded(false);
+        m.ui.dialog = Some(Dialog::Text {
+            title: "t".into(),
+            lines: (0..40).map(|i| i.to_string()).collect(),
+            scroll: 0,
+        });
+        let scroll = |m: &Model| match &m.ui.dialog {
+            Some(Dialog::Text { scroll, .. }) => *scroll,
+            other => panic!("{other:?}"),
+        };
+        ctrl(&mut m, 'd');
+        assert_eq!(scroll(&m), 5);
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(scroll(&m), 15, "PgDn still moves a whole page");
+        ctrl(&mut m, 'u');
+        assert_eq!(scroll(&m), 10);
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_u_scroll_the_help_half_a_page() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Char('?'));
+        ctrl(&mut m, 'd');
+        assert_eq!(m.ui.help_scroll.get(), 5);
+        press(&mut m, KeyCode::PageDown);
+        ctrl(&mut m, 'u');
+        assert_eq!(m.ui.help_scroll.get(), 10);
     }
 
     #[test]

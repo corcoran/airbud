@@ -245,3 +245,61 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
     assert!(seen, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
+
+/// Rows of log text on screen: between the title and the rule under the text.
+fn log_body_rows(screen: &str) -> usize {
+    let lines: Vec<&str> = screen.lines().collect();
+    let title = lines
+        .iter()
+        .position(|l| l.starts_with("┌ DAGs ▸ reports_ingest ▸"))
+        .unwrap();
+    let rule = (title + 1..lines.len())
+        .find(|&i| lines[i].starts_with("│ ─"))
+        .unwrap();
+    rule - title - 1
+}
+
+#[test]
+#[ignore]
+fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
+    let cache =
+        std::env::temp_dir().join(format!("airflow-tui-e2e-log-half-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        100,
+        40,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+
+    // The page keys move one row less than the rows on screen
+    let half = (log_body_rows(&tui.screen()) - 1).div_ceil(2);
+    assert!(half > 2, "{}", tui.screen());
+    tui.send("C-d").unwrap();
+    tui.wait_for(&format!("line {} of", 1 + half), WAIT)
+        .unwrap();
+    tui.send("C-u").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

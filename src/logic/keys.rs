@@ -129,7 +129,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::DagList => vec![
             hint("⏎", "open", "open the DAG, or show an import error"),
             WEB,
-            hint(up_down, "move", "move (PgUp/PgDn page, gg/G first or last)"),
+            hint(
+                up_down,
+                "move",
+                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+            ),
             hint(
                 "Tab",
                 "next tag",
@@ -163,14 +167,14 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "scroll",
-                "scroll (PgUp/PgDn page, gg/G top or end)",
+                "scroll (PgUp/PgDn page, Ctrl-u/d half, gg/G top/end)",
             ),
         ],
         ScreenKind::Code => vec![
             hint(
                 up_down,
                 "scroll",
-                "scroll (PgUp/PgDn page, gg/G top or end)",
+                "scroll (PgUp/PgDn page, Ctrl-u/d half, gg/G top/end)",
             ),
             hint("Tab", "imports", "move between the source and its imports"),
             hint("⏎", "open import", "open the selected import"),
@@ -202,7 +206,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::Variables => vec![
             hint("⏎", "view", "open the variable"),
             WEB,
-            hint(up_down, "move", "move (PgUp/PgDn page, gg/G first or last)"),
+            hint(
+                up_down,
+                "move",
+                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+            ),
             hint("r", "reveal", "reveal the selected value"),
             hint("y", "copy", "copy the value"),
             hint("Esc", "back", "go back to the DAGs tab"),
@@ -215,7 +223,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::Connections => vec![
             hint("⏎", "view", "open the connection"),
             WEB,
-            hint(up_down, "move", "move (PgUp/PgDn page, gg/G first or last)"),
+            hint(
+                up_down,
+                "move",
+                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+            ),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
         ScreenKind::ConnectionDetail => vec![
@@ -469,6 +481,24 @@ mod tests {
         ] {
             let keys = screen_keys(kind, false);
             assert!(keys.iter().any(|k| k.help.contains("gg/G")), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_page_keys_name_ctrl_u_and_ctrl_d() {
+        for kind in [
+            ScreenKind::DagList,
+            ScreenKind::Log,
+            ScreenKind::Code,
+            ScreenKind::Variables,
+            ScreenKind::Connections,
+        ] {
+            let keys = screen_keys(kind, false);
+            assert!(
+                keys.iter()
+                    .any(|k| k.help.contains("PgUp/PgDn page, Ctrl-u/d half")),
+                "{kind:?}"
+            );
         }
     }
 

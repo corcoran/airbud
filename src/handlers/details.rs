@@ -9,12 +9,16 @@ use crate::model::{Model, Overlay, Toast};
 const PANEL_PAGE: usize = 5;
 const OVERLAY_PAGE: usize = 10;
 
+fn panel_page(model: &Model) -> isize {
+    model.ui.page(PANEL_PAGE) as isize
+}
+
 /// A key on the details screen that belongs to the panel, its tries or an overlay.
 pub fn key(model: &mut Model, code: KeyCode) {
     match code {
         KeyCode::Enter => enter(model),
-        KeyCode::PageUp => scroll(&model.ui.panel_scroll, -(PANEL_PAGE as isize)),
-        KeyCode::PageDown => scroll(&model.ui.panel_scroll, PANEL_PAGE as isize),
+        KeyCode::PageUp => scroll(&model.ui.panel_scroll, -panel_page(model)),
+        KeyCode::PageDown => scroll(&model.ui.panel_scroll, panel_page(model)),
         KeyCode::Char('R') => open_for_ti(model, Overlay::Rendered { selected: 0 }),
         KeyCode::Char('X') => open_for_ti(model, Overlay::Xcom { selected: 0 }),
         KeyCode::Char('E') => open(model, Overlay::Events),
@@ -133,8 +137,8 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
     let by = match code {
         KeyCode::Up | KeyCode::Char('k') => -1,
         KeyCode::Down | KeyCode::Char('j') => 1,
-        KeyCode::PageUp => -(OVERLAY_PAGE as isize),
-        KeyCode::PageDown => OVERLAY_PAGE as isize,
+        KeyCode::PageUp => -(model.ui.page(OVERLAY_PAGE) as isize),
+        KeyCode::PageDown => model.ui.page(OVERLAY_PAGE) as isize,
         KeyCode::Home => isize::MIN / 2,
         KeyCode::End => isize::MAX / 2,
         _ => 0,
