@@ -22,32 +22,9 @@ pub fn load(path: &Path) -> anyhow::Result<LocalTags> {
 }
 
 /// Writes the whole file, making its folder first. Hand-written comments are lost.
-/// The new text goes to a temp file next to it and is renamed over it, so a
-/// crash leaves the old file or the new one, never half of one. A symlink is
-/// followed, so the file it points to is the one replaced, and the file's
-/// permissions are kept.
+/// See `files::replace` for how the write stays safe.
 pub fn save(path: &Path, tags: &LocalTags) -> anyhow::Result<()> {
-    use std::io::Write;
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path = resolved.as_path();
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    std::fs::create_dir_all(dir).with_context(|| format!("Couldn't create {}", dir.display()))?;
-    let temp = dir.join(format!(".tags.yaml.{}.tmp", std::process::id()));
-    let written = std::fs::File::create(&temp).and_then(|mut file| {
-        file.write_all(render_local_tags(tags).as_bytes())?;
-        if let Ok(old) = std::fs::metadata(path) {
-            file.set_permissions(old.permissions())?;
-        }
-        file.sync_all()
-    });
-    let result = written.and_then(|()| std::fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.with_context(|| format!("Couldn't write {}", path.display()))
+    crate::files::replace(path, &render_local_tags(tags))
 }
 
 #[cfg(test)]

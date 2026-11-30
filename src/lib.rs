@@ -7,6 +7,7 @@ pub mod airflow;
 pub mod app;
 pub mod cache;
 pub mod config;
+pub mod files;
 pub mod handlers;
 pub mod logic;
 pub mod model;
