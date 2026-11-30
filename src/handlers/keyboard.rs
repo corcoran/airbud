@@ -92,6 +92,9 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Esc if model.ui.startup_forced => model.ui.startup_forced = false,
         KeyCode::Esc | KeyCode::Char('q') if in_details => {
             model.nav.pop();
+            // A schedule view back on screen loads what it lacks, such as after `z`
+            model.request_today(true);
+            model.request_week(true);
         }
         KeyCode::Char(c @ '1'..='4') if top => {
             model.open_tab(Tab::ALL[c as usize - '1' as usize]);

@@ -23,7 +23,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('t') => go_to_today(model),
         KeyCode::Tab | KeyCode::BackTab => {
             model.nav.toggle_schedule_view();
-            model.request_today(false);
+            model.load_schedule_view();
         }
         KeyCode::Up => move_row(model, -1),
         KeyCode::Down => move_row(model, 1),
@@ -80,11 +80,9 @@ fn move_row(model: &mut Model, by: isize) {
 }
 
 /// `z` changes the zone the days are cut in. `Model::place_schedule` has put
-/// the week back on today there, and everything is loaded again for it.
+/// the week back on today there, and everything is loaded again for it: now
+/// when the Week is on screen, else when it is next shown.
 pub fn zone_changed(model: &mut Model) {
-    if !matches!(model.nav.base(), Screen::Week { .. }) {
-        return;
-    }
     if let Some(instance) = model.instances.get_mut(model.selected) {
         instance.week.reset_runs();
     }
@@ -363,6 +361,23 @@ mod tests {
     }
 
     #[test]
+    fn tab_back_to_a_fresh_week_asks_for_nothing_again() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        for d in 22..=28 {
+            put_counts(&mut m, d, d < 28);
+        }
+        press(&mut m, KeyCode::Tab);
+        m.outbox.clear();
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        let reqs = sent(&mut m);
+        assert!(week_loads(&reqs).is_empty(), "{reqs:?}");
+        assert!(count_days(&reqs).is_empty(), "{reqs:?}");
+    }
+
+    #[test]
     fn tab_on_the_week_goes_back_to_today_and_esc_leaves() {
         let mut m = model();
         open_week(&mut m);
@@ -556,6 +571,33 @@ mod tests {
         assert_eq!(*to, at(28, 5, 0));
         press(&mut m, KeyCode::Char('z'));
         assert!(matches!(m.nav.base(), Screen::Week { end_day, .. } if *end_day == day(28)));
+    }
+
+    #[test]
+    fn z_on_a_screen_opened_from_the_week_reloads_the_week_on_the_way_back() {
+        let mut m = model();
+        m.local_tz = "America/Toronto".parse().unwrap();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        m.nav.push(Screen::DagDetails {
+            dag_id: "daily".into(),
+            cursor: crate::model::GridCursor::None,
+            scroll: 0,
+        });
+        press(&mut m, KeyCode::Char('z'));
+        assert!(
+            m.instances[0].week.loaded.is_none(),
+            "kept the old zone's runs"
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.base(), Screen::Week { .. }));
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { from, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        // Midnight on the 22nd in Toronto
+        assert_eq!(*from, at(22, 5, 0));
     }
 
     #[test]

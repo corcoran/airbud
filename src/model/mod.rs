@@ -474,6 +474,16 @@ impl Model {
 
     /// Shows `tab` and asks for what it shows. The Schedule tab starts on
     /// the current day the first time it opens.
+    /// Asks for what the schedule view on screen shows, unless what it has is still fresh.
+    pub fn load_schedule_view(&mut self) {
+        if self.schedule_is_fresh() {
+            self.send_zone_lookups(false);
+        } else {
+            self.request_today(false);
+            self.request_week(false);
+        }
+    }
+
     pub fn open_tab(&mut self, tab: Tab) {
         if tab == self.nav.tab() {
             return;
@@ -487,12 +497,7 @@ impl Model {
                 if !self.nav.schedule_placed() {
                     self.place_schedule();
                 }
-                if self.schedule_is_fresh() {
-                    self.send_zone_lookups(false);
-                } else {
-                    self.request_today(false);
-                    self.request_week(false);
-                }
+                self.load_schedule_view();
             }
             Tab::Variables | Tab::Connections => self.request_varconn(true),
         }

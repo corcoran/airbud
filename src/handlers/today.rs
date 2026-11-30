@@ -29,7 +29,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         }
         KeyCode::Tab | KeyCode::BackTab => {
             model.nav.toggle_schedule_view();
-            model.request_week(false);
+            model.load_schedule_view();
         }
         KeyCode::Up => move_row(model, -1),
         KeyCode::Down => move_row(model, 1),
@@ -74,11 +74,9 @@ fn move_row(model: &mut Model, by: isize) {
 }
 
 /// `z` changes the zone the day starts in. `Model::place_schedule` has put
-/// the window back on midnight there, and the runs are loaded again for it.
+/// the window back on midnight there, and the runs are loaded again for it:
+/// now when Today is on screen, else when it is next shown.
 pub fn zone_changed(model: &mut Model) {
-    if !matches!(model.nav.base(), Screen::Today { .. }) {
-        return;
-    }
     if let Some(instance) = model.instances.get_mut(model.selected) {
         instance.today.loaded = None;
     }
@@ -308,6 +306,50 @@ mod tests {
                 .iter()
                 .any(|r| matches!(r, Request::LoadToday { .. }))
         );
+    }
+
+    #[test]
+    fn tab_back_to_a_fresh_today_asks_for_nothing_again() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        today_answer(&mut m, true, vec![]);
+        press(&mut m, KeyCode::Tab);
+        m.outbox.clear();
+        press(&mut m, KeyCode::Tab);
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+        let reqs = sent(&mut m);
+        assert!(
+            !reqs.iter().any(|r| matches!(r, Request::LoadToday { .. })),
+            "{reqs:?}"
+        );
+    }
+
+    #[test]
+    fn z_on_a_screen_opened_from_today_reloads_today_on_the_way_back() {
+        let mut m = model();
+        m.local_tz = "America/Toronto".parse().unwrap();
+        press(&mut m, KeyCode::Char('2'));
+        today_answer(&mut m, true, vec![]);
+        m.nav.push(Screen::DagDetails {
+            dag_id: "busy".into(),
+            cursor: crate::model::GridCursor::None,
+            scroll: 0,
+        });
+        press(&mut m, KeyCode::Char('z'));
+        assert!(
+            m.instances[0].today.loaded.is_none(),
+            "kept the old zone's runs"
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.base(), Screen::Today { .. }));
+        let reqs = sent(&mut m);
+        let from = reqs.iter().find_map(|r| match r {
+            Request::LoadToday { from, .. } => Some(*from),
+            _ => None,
+        });
+        // Midnight in Toronto
+        assert_eq!(from, Some(at(5, 0)), "{reqs:?}");
     }
 
     #[test]
