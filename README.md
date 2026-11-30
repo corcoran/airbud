@@ -107,6 +107,22 @@ The session lasts 12 hours and is renewed on its own. If your AWS login has expi
 
 `airflow-tui --probe NAME` checks one instance and prints what it found.
 
+#### Finding your MWAA environments
+
+`airflow-tui discover` looks through your AWS profiles for MWAA environments, shows a numbered list, and adds the ones you pick to `config.yaml`. Your comments and layout stay as they are. A new config file lists every setting, commented out with its default, and turns on your machine's time zone. Afterwards it shows what it wrote and where the file is, so you can edit it by hand.
+
+- `--profile NAME` scans only that profile. Repeat it for more. By default every profile is scanned.
+- `--region NAME` also scans that region in every profile. Repeat it for more.
+- `--print` shows the entries without asking or writing anything.
+
+Without a config file, and when stdin is a terminal, `airflow-tui` asks "No config yet. Look for your MWAA environments now?" and runs the same search. An environment already in your config is not offered again.
+
+An entry gets no `aws_profile` when the `default` profile found it and `AWS_PROFILE` is unset or `default`. Otherwise it gets `aws_profile: default` if `default` found it, else the first profile in file order that did.
+
+Each profile uses only its own credentials from the AWS files. Exported keys such as `AWS_ACCESS_KEY_ID` are used only when the files name no profile. `AWS_REGION` and `AWS_DEFAULT_REGION` override each profile's own region, as in the AWS CLI.
+
+It needs the IAM permissions `airflow:ListEnvironments` and `airflow:GetEnvironment`.
+
 ### Plain Airflow
 
 Basic auth. Write the password with `password:` or read it from an environment variable with `password_env:`.
