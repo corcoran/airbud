@@ -258,7 +258,7 @@ With `vim_mode`, `h j k l` also move, and the log key in the DAG view is `L`.
 - **Your Airflow role** is only known when Airflow refuses something. The app then tells you.
 - **MWAA sessions** last 12 hours. The app renews them. Expired AWS credentials need you to log in again.
 - **Logs** are whatever Airflow serves. On MWAA they come through CloudWatch, so very long logs can be slow.
-- **Missed runs** are not flagged for DAGs that are paused now, because Airflow does not keep pause history.
+- **Missed runs** are not flagged for DAGs that are paused now, because Airflow does not keep pause history. Days before a DAG's first run don't count as missed.
 - **`W` on MWAA** opens a login link that lands on the home page and expires in about a minute. The app then opens the exact page in a second tab. A second press within 11 hours opens the page directly.
 
 ## Roadmap

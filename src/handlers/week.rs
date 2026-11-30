@@ -268,6 +268,74 @@ mod tests {
         );
     }
 
+    /// The DAG ids of the first-run asks since the last call.
+    fn first_run_asks(m: &mut Model) -> Vec<String> {
+        std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Background {
+                    request: Request::LoadFirstRun { dag_id },
+                    ..
+                } => Some(dag_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dag_with_nothing_on_the_first_day_asks_for_its_first_run_once() {
+        use crate::logic::week::Cell;
+        let mut m = model();
+        open_week(&mut m);
+        let since_26 = || {
+            (26..=28)
+                .map(|d| run("daily", &format!("2026-11-{d}T06:00:00Z"), "success"))
+                .collect::<Vec<_>>()
+        };
+        week_answer(&mut m, since_26());
+        assert_eq!(first_run_asks(&mut m), ["daily"]);
+        week_answer(&mut m, since_26());
+        assert!(
+            first_run_asks(&mut m).is_empty(),
+            "asked again while waiting"
+        );
+        feed(
+            &mut m,
+            ResponseBody::FirstRun {
+                dag_id: "daily".into(),
+                since: Some(at(26, 6, 0)),
+            },
+        );
+        let rows = m.week_rows();
+        let daily = rows.iter().find(|r| r.dag_id == "daily").unwrap();
+        assert_eq!(daily.cells[..4], vec![Cell::NotScheduled; 4], "{daily:?}");
+        assert!(!daily.red, "{daily:?}");
+        week_answer(&mut m, since_26());
+        assert!(first_run_asks(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_dag_that_had_never_run_is_asked_again_once_it_runs() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        assert_eq!(first_run_asks(&mut m), ["daily"]);
+        feed(
+            &mut m,
+            ResponseBody::FirstRun {
+                dag_id: "daily".into(),
+                since: None,
+            },
+        );
+        week_answer(&mut m, vec![]);
+        assert!(first_run_asks(&mut m).is_empty());
+        week_answer(
+            &mut m,
+            vec![run("daily", "2026-11-28T06:00:00Z", "success")],
+        );
+        assert_eq!(first_run_asks(&mut m), ["daily"]);
+    }
+
     #[test]
     fn tab_on_today_opens_the_week_and_asks_for_runs_and_counts() {
         let mut m = model();

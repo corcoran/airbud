@@ -941,6 +941,7 @@ mod tests {
             zone: &zone,
             runs: &runs,
             counts: &counts,
+            first_run: &|_| None,
         };
         let week: Vec<_> = build_week_rows(&inp, &dags)
             .into_iter()
@@ -980,6 +981,7 @@ mod tests {
                 zone: &zone,
                 runs: &runs,
                 counts: &counts,
+                first_run: &|_| None,
             };
             build_week_rows(&inp, &dags)
                 .into_iter()
@@ -1074,6 +1076,7 @@ mod tests {
             zone: &zone,
             runs: &runs,
             counts: &counts,
+            first_run: &|_| None,
         };
         let week: Vec<_> = build_week_rows(&inp, &dags)
             .into_iter()

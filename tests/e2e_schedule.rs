@@ -212,6 +212,33 @@ fn week_shows_planted_cases() {
 
 #[test]
 #[ignore]
+fn week_expects_nothing_before_a_dags_first_run() {
+    let (mut tui, cache) = spawn("week-first-run");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    // retry_demo is newer than the seeded history, so until a week after its
+    // first run its row has days from before it existed
+    let row = |tui: &Tui| -> String {
+        let screen = tui.screen();
+        let line = screen.lines().find(|l| l.contains("retry_demo"));
+        line.unwrap_or("").to_string()
+    };
+    let deadline = std::time::Instant::now() + WAIT;
+    while {
+        let r = row(&tui);
+        r.is_empty() || r.contains('…') || r.contains("0 ○")
+    } {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
 fn today_at_80_by_24_keeps_off_the_right_border() {
     let cache =
         std::env::temp_dir().join(format!("airflow-tui-e2e-today-80-{}", std::process::id()));

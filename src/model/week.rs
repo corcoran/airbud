@@ -28,6 +28,18 @@ pub struct WeekState {
     pub wanted: Option<Window>,
     /// A DAG's counts for a day, in the zone the day was cut in.
     pub counts: HashMap<(String, Tz, NaiveDate), DayEntry>,
+    /// What is known of each DAG's first run. A DAG is asked about once,
+    /// and again only after it had never run and now has.
+    pub first_runs: HashMap<String, FirstRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstRun {
+    /// Asked, with no answer yet. A failed ask stays here.
+    Asked,
+    Never,
+    /// The end of the first run's interval.
+    Since(DateTime<Utc>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +175,37 @@ impl Model {
         }
     }
 
+    /// Asks in the background for the first run of each DAG whose first day
+    /// on the open Week tab shows that nothing ran.
+    pub fn request_first_runs(&mut self) {
+        if !matches!(self.nav.base(), Screen::Week { .. }) {
+            return;
+        }
+        let rows = self.week_rows();
+        let Some(instance) = self.instances.get_mut(self.selected) else {
+            return;
+        };
+        let mut asks = Vec::new();
+        for row in rows.iter().filter(|r| week::wants_first_run(r)) {
+            let ask = match instance.week.first_runs.get(&row.dag_id) {
+                None => true,
+                Some(FirstRun::Never) => week::ran(row),
+                Some(FirstRun::Asked | FirstRun::Since(_)) => false,
+            };
+            if ask {
+                let dag_id = row.dag_id.clone();
+                instance
+                    .week
+                    .first_runs
+                    .insert(dag_id.clone(), FirstRun::Asked);
+                asks.push(dag_id);
+            }
+        }
+        for dag_id in asks {
+            self.send_background(Request::LoadFirstRun { dag_id });
+        }
+    }
+
     /// The rows as drawn: every DAG of the selected instance, in display order.
     pub fn week_rows(&self) -> Vec<WeekRow> {
         let Screen::Week { end_day, .. } = self.nav.base() else {
@@ -188,6 +231,10 @@ impl Model {
                 .map(|e| e.counts)
         };
         let zone = |id: &str| -> Zone { zone_of(instance, id) };
+        let first_run = |id: &str| match instance.week.first_runs.get(id) {
+            Some(FirstRun::Since(t)) => Some(*t),
+            _ => None,
+        };
         week::build_week_rows(
             &Inputs {
                 days: week_days(*end_day),
@@ -198,6 +245,7 @@ impl Model {
                 zone: &zone,
                 runs: &runs,
                 counts: &counts,
+                first_run: &first_run,
             },
             &instance.dags,
         )

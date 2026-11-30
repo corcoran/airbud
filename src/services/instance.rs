@@ -30,7 +30,7 @@
 //! - `LoadDagDetails`, `LoadRuns`, `LoadGridTis` and the task instance loads
 //!   (`LoadTi`, `LoadMapped`, `LoadTries`, `LoadXcom`, `LoadXcomValue`,
 //!   `LoadEventLog`, `LoadDagWarnings`, `LoadLog`, `LoadSource`, `LoadFailedTask`,
-//!   `LoadFailureError`) answer one request each and never
+//!   `LoadFailureError`, `LoadFirstRun`) answer one request each and never
 //!   refresh by themselves. Their keys carry the DAG id (and the page, run
 //!   ids or task instance), so loads for different DAGs are not duplicates. A
 //!   failed load sends `Error` keyed by that request.
@@ -152,6 +152,10 @@ pub enum Request {
         dag_id: String,
         run_id: String,
     },
+    /// The DAG's oldest run by logical date, to tell days before it from missed days.
+    LoadFirstRun {
+        dag_id: String,
+    },
     /// The first task that failed in one run, from one bounded batch.
     LoadFailedTask {
         dag_id: String,
@@ -229,6 +233,7 @@ pub enum RequestKey {
         dag_id: String,
         run_id: String,
     },
+    FirstRun(String),
     FailedTask {
         dag_id: String,
         run_id: String,
@@ -307,6 +312,7 @@ impl Request {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
             },
+            Request::LoadFirstRun { dag_id } => RequestKey::FirstRun(dag_id.clone()),
         }
     }
 }
@@ -410,6 +416,11 @@ pub enum ResponseBody {
     Run {
         dag_id: String,
         run_id: String,
+    },
+    /// The end of the interval of the DAG's first run. `None` when it has never run.
+    FirstRun {
+        dag_id: String,
+        since: Option<DateTime<Utc>>,
     },
     /// The first failed task of the run and the try to read the log of, if any task failed.
     FailedTask {
@@ -920,6 +931,24 @@ fn spawn_request(
                     .await
                     .map(|_| ResponseBody::Run { dag_id, run_id }),
             ),
+            Request::LoadFirstRun { dag_id } => {
+                let query = RunQuery {
+                    limit: 1,
+                    order_by: Some("execution_date".into()),
+                    ..RunQuery::default()
+                };
+                let page = ctx.gated(ctx.client.list_dag_runs(&dag_id, &query)).await;
+                or_error(
+                    key,
+                    page.map(|page| ResponseBody::FirstRun {
+                        since: page
+                            .items
+                            .first()
+                            .and_then(|r| r.data_interval_end.or(r.logical_date)),
+                        dag_id,
+                    }),
+                )
+            }
             Request::LoadFailedTask { dag_id, run_id } => {
                 or_error(key, load_failed_task(&ctx, dag_id, run_id).await)
             }
@@ -1898,6 +1927,52 @@ mod tests {
             }
         );
         assert_eq!(error, ClientError::NotFound);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_first_run_asks_for_the_oldest_run_and_answers_its_interval_end() {
+        let f = fake(0);
+        let first = |end: Option<&str>| -> Page<DagRun> {
+            Page {
+                items: end
+                    .map(|end| {
+                        serde_json::from_value(serde_json::json!({
+                            "dag_id": "d", "dag_run_id": "r", "run_type": "scheduled",
+                            "state": "success", "logical_date": "2026-11-25T06:00:00Z",
+                            "data_interval_end": end,
+                        }))
+                        .unwrap()
+                    })
+                    .into_iter()
+                    .collect(),
+                total_entries: 9,
+            }
+        };
+        f.set_list_dag_runs_for("d", Ok(first(Some("2026-11-26T06:00:00Z"))));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let ask = || Request::LoadFirstRun { dag_id: "d".into() };
+        h.send(ask());
+        let ResponseBody::FirstRun { dag_id, since } = rx.recv().await.unwrap().body else {
+            panic!("no FirstRun")
+        };
+        assert_eq!(dag_id, "d");
+        assert_eq!(since, Some("2026-11-26T06:00:00Z".parse().unwrap()));
+        let (id, query) = f.run_queries().pop().unwrap();
+        assert_eq!(id, "d");
+        assert_eq!(query.limit, 1);
+        assert_eq!(query.order_by.as_deref(), Some("execution_date"));
+        f.set_list_dag_runs_for("d", Ok(first(None)));
+        h.send(ask());
+        let ResponseBody::FirstRun { since, .. } = rx.recv().await.unwrap().body else {
+            panic!("no FirstRun")
+        };
+        assert_eq!(since, None, "a DAG that never ran");
+        f.set_list_dag_runs_for("d", Err(ClientError::NotFound));
+        h.send(ask());
+        let ResponseBody::Error { request, .. } = rx.recv().await.unwrap().body else {
+            panic!("no Error")
+        };
+        assert_eq!(request, RequestKey::FirstRun("d".into()));
     }
 
     #[tokio::test(start_paused = true)]

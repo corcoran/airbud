@@ -5,6 +5,7 @@ use crate::cache::Snapshot;
 use crate::logic::banner::{Target, details_banner, panel_banner, partial_banner, refresh_banner};
 use crate::logic::grid::{task_order, window_start};
 use crate::logic::runs::{merge_recent, merge_runs};
+use crate::model::week::FirstRun;
 use crate::model::{Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId};
 use crate::services::instance::{RequestKey, Response, ResponseBody};
 
@@ -188,6 +189,11 @@ pub fn apply(model: &mut Model, r: Response) {
     };
     let tries_arrived = selected && matches!(r.body, ResponseBody::Tries { .. });
     let grid_arrived = selected && matches!(r.body, ResponseBody::GridTis { .. });
+    let week_arrived = selected
+        && matches!(
+            r.body,
+            ResponseBody::WeekRuns { .. } | ResponseBody::DayCounts { .. }
+        );
     let older_page = update_instance(model, r, background);
     if let Some((id, state)) = ti_seen {
         crate::handlers::log::note_ti(model, &id, &state);
@@ -218,6 +224,9 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if runs_arrived {
         crate::handlers::today::resolve_pending_run(model);
+    }
+    if week_arrived {
+        model.request_first_runs();
     }
     if list_arrived {
         crate::handlers::switch::resume(model);
@@ -475,6 +484,10 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         } => instance
             .week
             .apply_counts(dag_id, zone, day, counts, finished),
+        ResponseBody::FirstRun { dag_id, since } => {
+            let known = since.map_or(FirstRun::Never, FirstRun::Since);
+            instance.week.first_runs.insert(dag_id, known);
+        }
         ResponseBody::Log { .. }
         | ResponseBody::FailedTask { .. }
         | ResponseBody::FailureError { .. }

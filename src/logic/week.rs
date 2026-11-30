@@ -134,7 +134,9 @@ fn severity(cell: &Cell) -> u8 {
 /// One day of a DAG that runs less often than hourly. A day with several
 /// expected intervals shows the worst of them (failed, missed, running, late,
 /// on time) with the start time of its first run. An interval that has ended
-/// less than `late_after_minutes` ago may still be about to start.
+/// less than `late_after_minutes` ago may still be about to start. Intervals
+/// that end before `day_start` are not expected, which matters on the day of a
+/// DAG's first run.
 #[allow(clippy::too_many_arguments)]
 pub fn classify_day(
     s: &Schedule,
@@ -223,7 +225,8 @@ fn expected_count(s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>) -> u64 {
 }
 
 /// One day of a DAG that runs at least hourly. Only the intervals that have
-/// ended can be missing, so today counts up to now.
+/// ended can be missing, so today counts up to now. `day_start` is later than
+/// midnight on the day of a DAG's first run: nothing is expected before it.
 pub fn counts_cell(
     s: &Schedule,
     day_start: DateTime<Utc>,
@@ -297,6 +300,37 @@ pub fn run_in_day(
         .copied()
 }
 
+/// The first day of `row` shows that nothing ran though something was
+/// expected. That is a missed day, or the DAG did not exist yet.
+pub fn wants_first_run(row: &WeekRow) -> bool {
+    !row.paused
+        && matches!(
+            row.cells.first(),
+            Some(
+                Cell::Missed
+                    | Cell::Counts {
+                        total: 0,
+                        missing: 1..,
+                        ..
+                    }
+            )
+        )
+}
+
+/// Some day of `row` shows a run.
+pub fn ran(row: &WeekRow) -> bool {
+    row.cells.iter().any(|c| {
+        matches!(
+            c,
+            Cell::OnTime(_)
+                | Cell::Late(_)
+                | Cell::Failed(_)
+                | Cell::Running(_)
+                | Cell::Counts { total: 1.., .. }
+        )
+    })
+}
+
 /// What `build_week_rows` reads.
 pub struct Inputs<'a> {
     pub days: [NaiveDate; DAYS],
@@ -310,6 +344,9 @@ pub struct Inputs<'a> {
     /// The runs of the window per DAG.
     pub runs: &'a HashMap<String, Vec<DagRun>>,
     pub counts: &'a dyn Fn(&str, NaiveDate) -> Option<DayCounts>,
+    /// The end of the interval of a DAG's first run, when known. Nothing is
+    /// expected before it.
+    pub first_run: &'a dyn Fn(&str) -> Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -344,15 +381,21 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
             let is_cron = matches!(schedule, Schedule::Cron { .. });
             let zone_unknown = tz.is_none() && is_cron && !frequent;
             let runs = inp.runs.get(&dag.dag_id).unwrap_or(&none);
+            let first_run = (inp.first_run)(&dag.dag_id);
             let mut cells = Vec::with_capacity(DAYS);
             let mut run_ids = Vec::with_capacity(DAYS);
             let mut any_expected = false;
             for day in inp.days {
                 let (start, end) = day_bounds(day, inp.tz);
                 let covered = inp.loaded.is_some_and(|(f, t)| f <= start && end <= t);
-                let (cell, run) = if frequent {
+                let expect_from = first_run.map_or(start, |t| start.max(t));
+                let (cell, run) = if first_run.is_some_and(|t| end <= t) {
+                    (Cell::NotScheduled, None)
+                } else if frequent {
                     let cell = match (inp.counts)(&dag.dag_id, day) {
-                        Some(c) => counts_cell(&schedule, start, end, c, inp.now, dag.is_paused),
+                        Some(c) => {
+                            counts_cell(&schedule, expect_from, end, c, inp.now, dag.is_paused)
+                        }
                         None => Cell::NotLoaded,
                     };
                     (cell, None)
@@ -381,7 +424,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                         classify_day(
                             &schedule,
                             inp.tz,
-                            start,
+                            expect_from,
                             end,
                             runs,
                             inp.now,
@@ -598,6 +641,7 @@ mod tests {
             zone: &zone,
             runs: &runs,
             counts: &counts,
+            first_run: &|_| None,
         };
         assert!(build_week_rows(&inp, &[dag(false)])[0].red);
         let rows = build_week_rows(&inp, &[dag(true)]);
@@ -787,5 +831,124 @@ mod tests {
         assert_eq!(text(counts(718, 2, 0, false)), "718 ✗2");
         assert_eq!(text(counts(21, 0, 3, false)), "21 ○3");
         assert_eq!(text(counts(276, 0, 0, true)), "276 so far");
+    }
+
+    fn scheduled(id: &str, expr: &str) -> Dag {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            "schedule_interval": {"__type": "CronExpression", "value": expr},
+        }))
+        .unwrap()
+    }
+
+    /// The week of the 22nd to the 28th at 09:00 on the 28th. `daily` (06:00)
+    /// first ran on the 26th, `often` (every 20 minutes) at 10:00 that day.
+    fn new_dags_week(first_run: &dyn Fn(&str) -> Option<DateTime<Utc>>) -> Vec<WeekRow> {
+        let days: [NaiveDate; DAYS] =
+            std::array::from_fn(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap());
+        let runs = HashMap::from([(
+            "daily".to_string(),
+            (26..=28)
+                .map(|d| run(utc(d, 6, 0), utc(d, 6, 0), "success"))
+                .collect(),
+        )]);
+        let counts = |id: &str, day: NaiveDate| -> Option<DayCounts> {
+            use chrono::Datelike;
+            let total = match day.day() {
+                22..=25 => 0,
+                26 => 42,
+                27 => 72,
+                _ => 27,
+            };
+            (id == "often").then_some(DayCounts { total, failed: 0 })
+        };
+        let zone = |_: &str| Zone::Known("UTC".to_string());
+        let inp = Inputs {
+            days,
+            tz: Tz::UTC,
+            now: utc(28, 9, 0),
+            late_after_minutes: 10,
+            loaded: Some((utc(22, 0, 0), utc(28, 9, 0))),
+            zone: &zone,
+            runs: &runs,
+            counts: &counts,
+            first_run,
+        };
+        build_week_rows(
+            &inp,
+            &[
+                scheduled("daily", "0 6 * * *"),
+                scheduled("often", "*/20 * * * *"),
+            ],
+        )
+    }
+
+    #[test]
+    fn days_before_the_first_run_expect_nothing() {
+        let first_run = |id: &str| match id {
+            "daily" => Some(utc(26, 6, 0)),
+            "often" => Some(utc(26, 10, 0)),
+            _ => None,
+        };
+        let rows = new_dags_week(&first_run);
+        for row in &rows {
+            assert_eq!(row.cells[..4], vec![Cell::NotScheduled; 4], "{row:?}");
+            assert!(!row.red, "{row:?}");
+        }
+        // The first day expects only what came after the first run
+        assert_eq!(rows[0].dag_id, "often");
+        assert_eq!(
+            rows[0].cells[4],
+            Cell::Counts {
+                total: 42,
+                failed: 0,
+                missing: 0,
+                so_far: false
+            }
+        );
+        assert_eq!(rows[1].cells[4], Cell::OnTime("06:00".into()));
+    }
+
+    #[test]
+    fn without_a_first_run_the_days_before_count_as_missing() {
+        let rows = new_dags_week(&|_| None);
+        assert_eq!(
+            rows[0].cells[0],
+            Cell::Counts {
+                total: 0,
+                failed: 0,
+                missing: 72,
+                so_far: false
+            }
+        );
+        assert_eq!(rows[1].cells[0], Cell::Missed);
+        assert!(rows[1].red);
+        assert!(rows.iter().all(wants_first_run));
+    }
+
+    #[test]
+    fn only_a_first_day_with_nothing_run_wants_the_first_run() {
+        let row = |first: Cell, paused: bool| WeekRow {
+            dag_id: "d".into(),
+            schedule: String::new(),
+            paused,
+            red: false,
+            frequent: false,
+            cells: vec![first],
+            run_ids: vec![None],
+        };
+        let counts = |total, missing| Cell::Counts {
+            total,
+            failed: 0,
+            missing,
+            so_far: false,
+        };
+        assert!(wants_first_run(&row(Cell::Missed, false)));
+        assert!(wants_first_run(&row(counts(0, 72), false)));
+        assert!(!wants_first_run(&row(counts(70, 2), false)));
+        assert!(!wants_first_run(&row(Cell::OnTime("06:00".into()), false)));
+        assert!(!wants_first_run(&row(Cell::NotScheduled, false)));
+        assert!(!wants_first_run(&row(Cell::NotLoaded, false)));
+        assert!(!wants_first_run(&row(Cell::Missed, true)));
     }
 }
