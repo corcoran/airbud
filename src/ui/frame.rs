@@ -23,7 +23,7 @@ pub fn zone_label(model: &Model) -> String {
     if model.tz == Tz::UTC {
         "UTC".to_string()
     } else if model.tz == model.local_tz {
-        "local".to_string()
+        model.now.with_timezone(&model.tz).format("%Z").to_string()
     } else {
         model.tz.name().to_string()
     }

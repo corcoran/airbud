@@ -188,9 +188,10 @@ mod tests {
     }
 
     #[test]
-    fn header_shows_utc_local_or_the_zone_name() {
+    fn header_shows_utc_the_local_zones_short_name_or_the_zone_name() {
+        use chrono::{TimeZone, Utc};
         let mut m = model(false);
-        m.local_tz = chrono_tz::Tz::Europe__Berlin;
+        m.local_tz = chrono_tz::Tz::America__New_York;
         let first = |m: &Model| {
             render_to_string(100, 20, |f| render(f, m))
                 .lines()
@@ -201,8 +202,11 @@ mod tests {
                 .to_string()
         };
         assert!(first(&m).ends_with("UTC"));
-        m.tz = chrono_tz::Tz::Europe__Berlin;
-        assert!(first(&m).ends_with("local"));
+        m.tz = chrono_tz::Tz::America__New_York;
+        m.now = Utc.with_ymd_and_hms(2026, 11, 30, 18, 0, 0).unwrap();
+        assert!(first(&m).ends_with("   EST"), "{}", first(&m));
+        m.now = Utc.with_ymd_and_hms(2026, 7, 1, 18, 0, 0).unwrap();
+        assert!(first(&m).ends_with("   EDT"), "{}", first(&m));
         m.tz = chrono_tz::Tz::Asia__Tokyo;
         assert!(first(&m).ends_with("Asia/Tokyo"));
     }
