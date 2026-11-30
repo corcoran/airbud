@@ -83,7 +83,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('j') if vim => Some(Step::By(1)),
         KeyCode::PageUp => Some(Step::By(-(page as isize))),
         KeyCode::PageDown => Some(Step::By(page as isize)),
-        KeyCode::Home | KeyCode::Char('g') => Some(Step::Top),
+        KeyCode::Home => Some(Step::Top),
         KeyCode::End | KeyCode::Char('G') => Some(Step::Bottom),
         _ => None,
     };
@@ -495,6 +495,8 @@ mod tests {
         assert_eq!(code_screen(&m).0, 20);
         press(&mut m, KeyCode::Down);
         assert_eq!(code_screen(&m).0, 20);
+        ch(&mut m, 'g');
+        assert_eq!(code_screen(&m).0, 20, "one g waits for the second");
         ch(&mut m, 'g');
         assert_eq!(code_screen(&m).0, 0);
         press(&mut m, KeyCode::Up);

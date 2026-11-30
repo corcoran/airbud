@@ -202,3 +202,48 @@ fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
         .unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
+
+/// Waits until the row containing `needle` is the highlighted one.
+fn wait_selected(tui: &mut Tui, needle: &str) {
+    for _ in 0..100 {
+        if tui.inverse_at(needle) == Some(true) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{needle} never got the cursor:\n{}", tui.screen());
+}
+
+/// The variables in the order the tab shows them.
+fn variables_on_screen(tui: &mut Tui) -> Vec<&'static str> {
+    tui.send("3").unwrap();
+    tui.wait_for("demo_api_key", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let screen = tui.screen();
+    let mut keys = [
+        "alert_channel",
+        "demo_api_key",
+        "reports_sites",
+        "season_end",
+    ];
+    keys.sort_by_key(|k| screen.lines().position(|l| l.contains(k)));
+    keys.to_vec()
+}
+
+#[test]
+#[ignore]
+fn gg_goes_to_the_first_variable_and_one_g_waits() {
+    let (mut tui, cache) = spawn("variables-gg");
+    tui.wait_for("failing now", WAIT).unwrap();
+    let keys = variables_on_screen(&mut tui);
+    let (first, last) = (keys[0], keys[keys.len() - 1]);
+    wait_selected(&mut tui, first);
+    tui.send("G").unwrap();
+    wait_selected(&mut tui, last);
+    tui.send("g").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(tui.inverse_at(last), Some(true), "{}", tui.screen());
+    tui.send("g").unwrap();
+    wait_selected(&mut tui, first);
+    let _ = std::fs::remove_dir_all(cache);
+}

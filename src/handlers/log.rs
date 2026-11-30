@@ -81,7 +81,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('j') if vim => move_cursor(model, 1),
         KeyCode::PageUp => move_cursor(model, -(page as isize)),
         KeyCode::PageDown => move_cursor(model, page as isize),
-        KeyCode::Home | KeyCode::Char('g') => model.log.cursor = 0,
+        KeyCode::Home => model.log.cursor = 0,
         KeyCode::End | KeyCode::Char('G') => model.log.cursor = model.log.last(),
         KeyCode::Char('e') => jump_to_error(model, Jump::First),
         KeyCode::Char('n') => jump_to_error(model, Jump::Next),
@@ -604,6 +604,9 @@ mod tests {
         assert_eq!(m.log.cursor, m.log.last());
         press(&mut m, KeyCode::PageUp);
         assert!(m.log.cursor < m.log.last());
+        ch(&mut m, 'G');
+        ch(&mut m, 'g');
+        assert_eq!(m.log.cursor, m.log.last(), "one g waits for the second");
         ch(&mut m, 'g');
         assert_eq!(m.log.cursor, 0);
         press(&mut m, KeyCode::Up);

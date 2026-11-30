@@ -46,7 +46,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('j') if vim => Some(Step::By(1)),
         KeyCode::PageUp => Some(Step::By(-page)),
         KeyCode::PageDown => Some(Step::By(page)),
-        KeyCode::Home | KeyCode::Char('g') => Some(Step::Top),
+        KeyCode::Home => Some(Step::Top),
         KeyCode::End | KeyCode::Char('G') => Some(Step::Bottom),
         _ => None,
     };

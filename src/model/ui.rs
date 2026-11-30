@@ -137,6 +137,8 @@ pub struct UiState {
     pub pending_try: Option<i32>,
     /// Secret values the user chose to see, as `kind/key`. Cleared when the overlay closes.
     pub revealed: HashSet<String>,
+    /// A first `g` waits here for the second `g` of `gg`.
+    pub pending_g: bool,
 }
 
 impl UiState {
@@ -163,6 +165,7 @@ impl UiState {
             try_pick: None,
             pending_try: None,
             revealed: HashSet::new(),
+            pending_g: false,
         }
     }
 

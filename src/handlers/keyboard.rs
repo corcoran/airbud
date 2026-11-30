@@ -25,6 +25,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             KeyOutcome::Continue
         };
     }
+    let Some(key) = second_g(model, key) else {
+        return KeyOutcome::Continue;
+    };
     if model.ui.overlay.is_some() {
         details::overlay_key(model, key.code);
         return KeyOutcome::Continue;
@@ -53,6 +56,24 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let outcome = handle_screen_key(model, key);
     model.sync_list_selection();
     outcome
+}
+
+/// `gg` arrives as `Home`. A first `g` waits for the next key, and any other
+/// key drops it. The tag editor's name field takes `g` as text.
+fn second_g(model: &mut Model, key: KeyEvent) -> Option<KeyEvent> {
+    let waiting = std::mem::take(&mut model.ui.pending_g);
+    let typing = matches!(
+        model.ui.dialog,
+        Some(Dialog::TagEdit { input: Some(_), .. })
+    );
+    if key.code != KeyCode::Char('g') || key.modifiers.contains(KeyModifiers::ALT) || typing {
+        return Some(key);
+    }
+    if waiting {
+        return Some(KeyEvent::new(KeyCode::Home, key.modifiers));
+    }
+    model.ui.pending_g = true;
+    None
 }
 
 fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
@@ -120,7 +141,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('j') if list_active && vim => move_cursor(model, Move::By(1)),
         KeyCode::PageUp if list_active => move_cursor(model, Move::By(-PAGE)),
         KeyCode::PageDown if list_active => move_cursor(model, Move::By(PAGE)),
-        KeyCode::Home | KeyCode::Char('g') if list_active => move_cursor(model, Move::Top),
+        KeyCode::Home if list_active => move_cursor(model, Move::Top),
         KeyCode::End | KeyCode::Char('G') if list_active => move_cursor(model, Move::Bottom),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -804,6 +825,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_after_one_g_does_its_own_job_and_drops_the_g() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Char('G'));
+        press(&mut m, KeyCode::Char('g'));
+        press(&mut m, KeyCode::Up);
+        assert_eq!(cursor(&m).0, 2);
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(cursor(&m).0, 2, "the g before Up is gone");
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(cursor(&m).0, 0);
+    }
+
+    #[test]
     fn key_releases_are_ignored() {
         let mut m = model(false);
         let mut event = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE);
@@ -957,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn page_keys_and_g_jump() {
+    fn page_keys_and_gg_jump() {
         let mut m = loaded(false);
         press(&mut m, KeyCode::PageDown);
         assert_eq!(cursor(&m), (3, Some("p".to_string())));
@@ -965,6 +999,8 @@ mod tests {
         assert_eq!(cursor(&m), (0, Some("a1".to_string())));
         press(&mut m, KeyCode::Char('G'));
         assert_eq!(cursor(&m), (3, Some("p".to_string())));
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(cursor(&m).0, 3, "one g waits for the second");
         press(&mut m, KeyCode::Char('g'));
         assert_eq!(cursor(&m), (0, Some("a1".to_string())));
         press(&mut m, KeyCode::End);
@@ -1742,6 +1778,21 @@ mod tests {
         assert_eq!(saved, m.tags.local);
         assert!(m.tag_index().has("a1", "MINE"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_tag_name_field_types_g() {
+        let mut m = tagged();
+        press(&mut m, KeyCode::Char('T'));
+        press(&mut m, KeyCode::Char('a'));
+        type_text(&mut m, "egg");
+        let Some(Dialog::TagEdit {
+            input: Some(text), ..
+        }) = &m.ui.dialog
+        else {
+            panic!("{:?}", m.ui.dialog);
+        };
+        assert_eq!(text, "egg");
     }
 
     #[test]

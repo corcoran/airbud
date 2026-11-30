@@ -174,7 +174,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 |---|---|
 | `Enter` | Open the DAG, or show an import error |
 | `W` | Open this page in the Airflow web UI |
-| `↑` `↓` | Move (`PgUp` `PgDn` page, `g` `G` first or last) |
+| `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `Tab` / `Shift-Tab` | Filter to the next or previous tag. "all" is the first stop |
 | `#` | List every tag, and pick one with `Enter` |
 | `T` | Edit this DAG's local tags |
@@ -206,13 +206,13 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `Enter` | Open the underlined file at that line |
 | `c` | Copy the selected line or block |
 | `o` | Open the whole log in your pager (search there) |
-| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `g` `G` top or end) |
+| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `gg` `G` top or end) |
 
 **Code**
 
 | Key | Does |
 |---|---|
-| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `g` `G` top or end) |
+| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `gg` `G` top or end) |
 | `Tab` | Move between the source and the list of local imports |
 | `Enter` | Open the selected import |
 | `o` | Open the local file in your editor |
@@ -237,7 +237,7 @@ The row under the title is `Today · Week`. `Tab` and `Shift-Tab` switch between
 |---|---|
 | `Enter` | View in full (JSON is formatted) |
 | `W` | Open this page in the Airflow web UI |
-| `↑` `↓` | Move (`PgUp` `PgDn` page, `g` `G` first or last) |
+| `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `r` | Variables: reveal the selected value |
 | `y` | Variables: copy the value |
 | `Esc` | Back to the DAGs tab |
