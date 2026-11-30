@@ -1,13 +1,16 @@
 //! The code screen: the deployed source with line numbers, and the local modules it imports.
 
+use std::ops::Range;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
 
+use crate::logic::highlight::{Kind, LineRanges};
 use crate::logic::imports::Comparison;
 use crate::model::{CodeState, Model, Screen};
 use crate::ui::theme;
@@ -126,12 +129,47 @@ fn source_rows(code: &CodeState, scroll: usize, area: Rect) -> Vec<Line<'static>
                 text.truncate(room.saturating_sub(1));
                 text.push('…');
             }
-            Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!("{:>digits$} ", i + 1), theme::SECONDARY),
-                Span::raw(format!(" {}", text.iter().collect::<String>())),
-            ])
+                Span::raw(" "),
+            ];
+            spans.extend(code_spans(&text, code.highlights.get(i)));
+            Line::from(spans)
         })
         .collect()
+}
+
+/// `text` cut into spans, colored by the highlighted ranges.
+fn code_spans(text: &[char], ranges: Option<&LineRanges>) -> Vec<Span<'static>> {
+    let slice = |range: Range<usize>| text[range].iter().collect::<String>();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for (range, kind) in ranges.into_iter().flatten() {
+        let end = range.end.min(text.len());
+        if range.start >= end || range.start < at {
+            continue;
+        }
+        if range.start > at {
+            spans.push(Span::raw(slice(at..range.start)));
+        }
+        spans.push(Span::styled(slice(range.start..end), kind_style(*kind)));
+        at = end;
+    }
+    if at < text.len() {
+        spans.push(Span::raw(slice(at..text.len())));
+    }
+    spans
+}
+
+fn kind_style(kind: Kind) -> Style {
+    match kind {
+        Kind::Keyword => Style::new().fg(Color::Magenta),
+        Kind::String => Style::new().fg(Color::Green),
+        Kind::Comment => theme::SECONDARY,
+        Kind::Number => Style::new().fg(Color::Yellow),
+        Kind::Function | Kind::Builtin => Style::new().fg(Color::Blue),
+        Kind::Class | Kind::Decorator => Style::new().fg(Color::Cyan),
+    }
 }
 
 fn import_rows(
@@ -190,7 +228,6 @@ mod tests {
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{details_model, render_to_buffer, render_to_string};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::style::Color;
 
     const DEPLOYED: &str = "import os\n\ndef f():\n    from lib.x import X\n    return X\n";
 
@@ -366,6 +403,47 @@ mod tests {
         assert!(!screen.contains("Local imports"), "{screen}");
         assert!(screen.contains("import os"), "{screen}");
     }
+    /// The style of the first cell of `word` in the source rows of the screen.
+    fn style_of(m: &Model, word: &str) -> ratatui::style::Style {
+        let buf = render_to_buffer(100, 20, |f| crate::ui::render(f, m));
+        let rows: Vec<String> = (0..20)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect();
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.contains(word))
+            .unwrap_or_else(|| panic!("{word} not drawn"));
+        let x = row[..row.find(word).unwrap()].chars().count();
+        buf[(x as u16, y as u16)].style()
+    }
+
+    #[test]
+    fn python_is_colored_and_other_files_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "def f():\n    # note\n    return \"a\" + 12\n";
+        let m = opened(dir.path(), Some(src), src);
+        assert_eq!(style_of(&m, "def").fg, Some(Color::Magenta));
+        assert_eq!(style_of(&m, "f()").fg, Some(Color::Blue));
+        assert_eq!(style_of(&m, "# note").fg, theme::SECONDARY.fg);
+        assert_eq!(style_of(&m, "\"a\"").fg, Some(Color::Green));
+        assert_eq!(style_of(&m, "12").fg, Some(Color::Yellow));
+        let mut plain = opened(dir.path(), Some(src), src);
+        plain.code.highlights.clear();
+        assert_eq!(style_of(&plain, "def").fg, Some(Color::Reset));
+    }
+
+    #[test]
+    fn rendering_twice_does_not_recompute_the_highlights() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = opened(dir.path(), Some("x = 1\n"), "x = 1\n");
+        // Highlights are data from the handler, so a stale value is drawn as is.
+        m.code.highlights = vec![vec![(0..1, Kind::Class)]];
+        assert_eq!(style_of(&m, "x").fg, Some(Color::Cyan));
+        assert_eq!(style_of(&m, "x").fg, Some(Color::Cyan));
+        assert_eq!(m.code.highlights, vec![vec![(0..1, Kind::Class)]]);
+    }
+
     #[test]
     fn no_text_is_dark_gray() {
         let dir = tempfile::tempdir().unwrap();

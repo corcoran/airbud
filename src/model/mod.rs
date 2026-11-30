@@ -1,6 +1,7 @@
 pub mod code;
 pub mod log;
 pub mod nav;
+pub mod prefetch;
 pub mod today;
 pub mod ui;
 pub mod varconn;
@@ -70,6 +71,12 @@ pub struct Model {
     pub resume: Option<Resume>,
     /// Where the pager's temporary file goes.
     pub cache_dir: PathBuf,
+    /// Loaded data older than this many seconds is asked for again when its screen opens.
+    pub refresh_seconds: i64,
+    /// The selected instance's one-time background loads have gone out.
+    pub prefetched: bool,
+    /// How long the cursor has stayed on one DAG.
+    pub rest: Option<prefetch::Rest>,
 }
 
 pub struct TagState {
@@ -219,6 +226,8 @@ pub struct SelectedTi {
 /// One DAG's details screen data.
 #[derive(Debug, Clone, Default)]
 pub struct DetailsState {
+    /// When the newest runs last arrived.
+    pub loaded_at: Option<DateTime<Utc>>,
     pub details: Option<DagDetails>,
     pub tasks: Vec<Task>,
     /// Task ids from upstream to downstream. The grid's rows.
@@ -392,6 +401,9 @@ impl Model {
             cache_dir: dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("airflow-tui"),
+            refresh_seconds: i64::try_from(config.refresh_seconds).unwrap_or(i64::MAX),
+            prefetched: false,
+            rest: None,
         }
     }
 
@@ -443,7 +455,12 @@ impl Model {
         self.tags.filter = None;
         self.tags.frozen = None;
         self.ui.list_offset.set(0);
+        self.varconn = VarConnState::default();
+        self.nav.reset_varconn_cursors();
+        self.prefetched = false;
+        self.rest = None;
         self.reload_base_screen();
+        self.prefetch_if_live();
     }
 
     /// Shows `tab` and asks for what it shows. The Schedule tab starts on
@@ -452,7 +469,8 @@ impl Model {
         if tab == self.nav.tab() {
             return;
         }
-        self.varconn = VarConnState::default();
+        self.varconn.detail = None;
+        self.varconn.revealed = false;
         self.nav.set_tab(tab);
         match tab {
             Tab::Dags => {}
@@ -460,10 +478,14 @@ impl Model {
                 if !self.nav.schedule_placed() {
                     self.place_schedule();
                 }
-                self.request_today(false);
-                self.request_week(false);
+                if self.schedule_is_fresh() {
+                    self.send_zone_lookups(false);
+                } else {
+                    self.request_today(false);
+                    self.request_week(false);
+                }
             }
-            Tab::Variables | Tab::Connections => self.reload_varconn(),
+            Tab::Variables | Tab::Connections => self.request_varconn(true),
         }
     }
 
@@ -485,7 +507,7 @@ impl Model {
             self.nav.base_mut()
         {
             *selected = 0;
-            self.reload_varconn();
+            self.request_varconn(false);
         }
     }
 
@@ -612,26 +634,21 @@ impl Model {
 
     /// Opens the details screen and asks for the DAG, its runs and, once they
     /// arrive, their task instances. Earlier data for the DAG shows meanwhile.
+    /// Runs loaded within `refresh_seconds` are shown without asking again.
     pub fn open_details(&mut self, dag_id: String) {
         self.ui.reset_panel();
         self.ui.pending_run = None;
-        let limit = self.run_limit(&dag_id);
+        let fresh = self.details_are_fresh(&dag_id);
         self.nav.push(Screen::DagDetails {
             dag_id: dag_id.clone(),
             cursor: GridCursor::None,
             scroll: 0,
         });
-        self.send_selected(Request::LoadDagDetails {
-            dag_id: dag_id.clone(),
-        });
-        self.send_selected(Request::LoadDagWarnings {
-            dag_id: dag_id.clone(),
-        });
-        self.send_selected(Request::LoadRuns {
-            dag_id,
-            before: None,
-            limit,
-        });
+        if fresh {
+            self.request_visible_tis();
+        } else {
+            self.request_dag_loads(dag_id);
+        }
     }
 
     /// Asks again for the newest runs of the open details screen. Their
@@ -646,18 +663,26 @@ impl Model {
 
     /// Asks the selected instance for the DAG, its warnings and its newest runs.
     pub fn request_dag_loads(&mut self, dag_id: String) {
+        for request in self.dag_load_requests(dag_id) {
+            self.send_selected(request);
+        }
+    }
+
+    pub(crate) fn dag_load_requests(&self, dag_id: String) -> [Request; 3] {
         let limit = self.run_limit(&dag_id);
-        self.send_selected(Request::LoadDagDetails {
-            dag_id: dag_id.clone(),
-        });
-        self.send_selected(Request::LoadDagWarnings {
-            dag_id: dag_id.clone(),
-        });
-        self.send_selected(Request::LoadRuns {
-            dag_id,
-            before: None,
-            limit,
-        });
+        [
+            Request::LoadDagDetails {
+                dag_id: dag_id.clone(),
+            },
+            Request::LoadDagWarnings {
+                dag_id: dag_id.clone(),
+            },
+            Request::LoadRuns {
+                dag_id,
+                before: None,
+                limit,
+            },
+        ]
     }
 
     /// The task instance under the grid cursor, with the instance picked from a mapped list.

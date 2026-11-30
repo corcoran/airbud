@@ -22,6 +22,8 @@ pub struct WeekState {
     pub runs: HashMap<String, Vec<DagRun>>,
     /// The window `runs` covers. `None` until the first answer.
     pub loaded: Option<Window>,
+    /// When `runs` last arrived.
+    pub loaded_at: Option<DateTime<Utc>>,
     /// The window of the newest runs request. Only its answer is taken.
     pub wanted: Option<Window>,
     /// A DAG's counts for a day, in the zone the day was cut in.
@@ -37,7 +39,13 @@ pub struct DayEntry {
 
 impl WeekState {
     /// Takes the runs of the window last asked for and drops any other answer.
-    pub fn apply_runs(&mut self, from: DateTime<Utc>, to: DateTime<Utc>, runs: Vec<DagRun>) {
+    pub fn apply_runs(
+        &mut self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        at: DateTime<Utc>,
+        runs: Vec<DagRun>,
+    ) {
         if self.wanted != Some((from, to)) {
             return;
         }
@@ -46,6 +54,7 @@ impl WeekState {
             self.runs.entry(run.dag_id.clone()).or_default().push(run);
         }
         self.loaded = Some((from, to));
+        self.loaded_at = Some(at);
     }
 
     pub fn apply_counts(

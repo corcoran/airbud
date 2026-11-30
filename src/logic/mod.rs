@@ -6,6 +6,7 @@ pub mod failing;
 pub mod failure;
 pub mod format;
 pub mod grid;
+pub mod highlight;
 pub mod imports;
 pub mod keys;
 pub mod nav;

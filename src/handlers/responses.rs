@@ -203,6 +203,7 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if list_arrived {
         crate::handlers::switch::resume(model);
+        model.prefetch();
     }
     if runs_changed {
         crate::handlers::failure::request_lines(model);
@@ -372,6 +373,9 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
             let state = instance.details.entry(dag_id).or_default();
             let older = state.take_older_reply(&runs);
             merge_runs(&mut state.runs, runs);
+            if !older {
+                state.loaded_at = Some(now);
+            }
             return older;
         }
         ResponseBody::GridTis { dag_id, tis } => {
@@ -441,7 +445,9 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
             band_dag_ids,
             runs,
         } => instance.today.apply(from, at, full, band_dag_ids, runs),
-        ResponseBody::WeekRuns { from, to, runs } => instance.week.apply_runs(from, to, runs),
+        ResponseBody::WeekRuns { from, to, runs } => {
+            instance.week.apply_runs(from, to, now, runs);
+        }
         ResponseBody::DayCounts {
             dag_id,
             day,
@@ -588,7 +594,14 @@ mod tests {
     fn failed_runs_ask_for_their_error_and_failed_loads_raise_no_banner() {
         let mut m = model();
         send(&mut m, 0, dag_list(&["x"]));
-        assert!(m.outbox.is_empty());
+        assert!(!m.outbox.iter().any(|c| matches!(
+            c,
+            crate::model::WorkerCommand::Background {
+                request: Request::LoadFailedTask { .. },
+                ..
+            }
+        )),);
+        m.outbox.clear();
         send(
             &mut m,
             0,

@@ -1,5 +1,7 @@
 use std::cell::Cell;
 
+use chrono::{DateTime, Utc};
+
 use crate::airflow::types::{Connection, Variable};
 use crate::logic::varconn::{connection_rows, variable_lines};
 use crate::model::{Model, Screen, WorkerCommand};
@@ -61,12 +63,16 @@ impl Detail {
     }
 }
 
-/// What the variables and connections screens hold. It lives only while one
-/// of them is open: values are never written anywhere.
+/// What the variables and connections screens hold. It stays while the
+/// instance is selected and is dropped on a switch. It lives in memory only:
+/// values are never written anywhere.
 #[derive(Debug, Clone)]
 pub struct VarConnState {
     pub variables: Loaded<Vec<Variable>>,
     pub connections: Loaded<Vec<Connection>>,
+    /// When each list last arrived.
+    pub variables_at: Option<DateTime<Utc>>,
+    pub connections_at: Option<DateTime<Utc>>,
     /// The selected variable's value is shown. Moving the selection clears it.
     pub revealed: bool,
     pub detail: Option<Detail>,
@@ -81,6 +87,8 @@ impl Default for VarConnState {
         VarConnState {
             variables: Loaded::Loading,
             connections: Loaded::Loading,
+            variables_at: None,
+            connections_at: None,
             revealed: false,
             detail: None,
             offset: Cell::new(0),
@@ -106,15 +114,32 @@ impl VarConnState {
 }
 
 impl Model {
-    /// Forgets what the variables and connections screens loaded and asks the
-    /// selected instance again for the screen that is open.
-    pub fn reload_varconn(&mut self) {
-        self.varconn = VarConnState::default();
-        let request = match self.nav.base() {
-            Screen::Variables { .. } => Request::LoadVariables,
-            Screen::Connections { .. } => Request::LoadConnections,
+    /// Asks the selected instance for the list of the open Variables or
+    /// Connections tab. A list already held stays on screen while it loads.
+    /// With `only_if_old`, a list that arrived within `refresh_seconds` is left alone.
+    pub fn request_varconn(&mut self, only_if_old: bool) {
+        let (request, ready, at) = match self.nav.base() {
+            Screen::Variables { .. } => (
+                Request::LoadVariables,
+                matches!(self.varconn.variables, Loaded::Ready(_)),
+                self.varconn.variables_at,
+            ),
+            Screen::Connections { .. } => (
+                Request::LoadConnections,
+                matches!(self.varconn.connections, Loaded::Ready(_)),
+                self.varconn.connections_at,
+            ),
             _ => return,
         };
+        if ready && only_if_old && self.is_fresh(at) {
+            return;
+        }
+        if !ready {
+            match request {
+                Request::LoadVariables => self.varconn.variables = Loaded::Loading,
+                _ => self.varconn.connections = Loaded::Loading,
+            }
+        }
         self.outbox.push(WorkerCommand::Send {
             instance: self.selected,
             request,

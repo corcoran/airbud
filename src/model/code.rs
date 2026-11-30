@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
+use crate::logic::highlight::LineRanges;
 use crate::logic::imports::Comparison;
 use crate::logic::paths::SourceMap;
 
@@ -9,6 +10,8 @@ use crate::logic::paths::SourceMap;
 pub struct CodeState {
     /// The deployed source, cleaned for drawing.
     pub lines: Vec<String>,
+    /// Highlighted char ranges per line of `lines`. Empty for files that are not Python.
+    pub highlights: Vec<LineRanges>,
     pub loaded: bool,
     /// Why the load failed.
     pub error: Option<String>,
@@ -31,6 +34,7 @@ impl Default for CodeState {
     fn default() -> Self {
         CodeState {
             lines: Vec::new(),
+            highlights: Vec::new(),
             loaded: false,
             error: None,
             comparison: Comparison::NoLocal,

@@ -124,11 +124,26 @@ impl Model {
         else {
             return;
         };
-        let Some(instance) = self.selected_instance() else {
+        let Some(request) = self.today_load(start, cell_minutes) else {
             return;
         };
-        if instance.dags.is_empty() {
+        if !only_if_uncovered {
+            self.send_zone_lookups(retry_zones);
+        }
+        if only_if_uncovered && matches!(request, Request::LoadToday { since: Some(_), .. }) {
             return;
+        }
+        self.outbox.push(crate::model::WorkerCommand::Send {
+            instance: self.selected,
+            request,
+        });
+    }
+
+    /// The load of Today's window. `None` while the instance has no DAGs.
+    pub(crate) fn today_load(&self, start: DateTime<Utc>, cell_minutes: i64) -> Option<Request> {
+        let instance = self.selected_instance()?;
+        if instance.dags.is_empty() {
+            return None;
         }
         let (band, other): (Vec<_>, Vec<_>) = instance.dags.iter().partition(|d| {
             today::is_band_dag(d, known_zone(instance, &d.dag_id).as_deref(), cell_minutes)
@@ -141,21 +156,12 @@ impl Model {
             Some(l) => (l.from.min(start), None),
             None => (start, None),
         };
-        if !only_if_uncovered {
-            self.send_zone_lookups(retry_zones);
-        }
-        if only_if_uncovered && since.is_some() {
-            return;
-        }
-        self.outbox.push(crate::model::WorkerCommand::Send {
-            instance: self.selected,
-            request: Request::LoadToday {
-                from,
-                band_dag_ids: band,
-                other_dag_ids: other,
-                since,
-            },
-        });
+        Some(Request::LoadToday {
+            from,
+            band_dag_ids: band,
+            other_dag_ids: other,
+            since,
+        })
     }
 
     /// Asks for the details of each cron DAG whose time zone is not known, to

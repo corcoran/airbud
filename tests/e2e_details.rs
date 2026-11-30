@@ -269,6 +269,21 @@ fn code_view_has_source_and_imports_boxes() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+#[test]
+#[ignore]
+fn code_view_highlights_python() {
+    let (mut tui, cache) = spawn_wide("details-code-highlight", 120);
+    open(&mut tui, "reports_ingest");
+    tui.send("c").unwrap();
+    tui.wait_for("matches your local copy", WAIT).unwrap();
+    let magenta = Some(vt100::Color::Idx(5));
+    let blue = Some(vt100::Color::Idx(4));
+    let screen = tui.screen();
+    assert_eq!(tui.fg_at("def extract"), magenta, "{screen}");
+    assert_eq!(tui.fg_at("extract():"), blue, "{screen}");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
 /// The app on a scratch config with two instances, `demo` and `demo2`, both on the demo Airflow.
 fn spawn_two(name: &str) -> (Tui, std::path::PathBuf) {
     let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));

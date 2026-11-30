@@ -145,6 +145,7 @@ impl crate::model::Model {
     /// log knows when the task has finished. Also opens a page link whose time has come.
     pub fn tick(&mut self) {
         self.tick_web();
+        self.tick_rest();
         let crate::model::Screen::TaskLog { key, .. } = self.nav.base().clone() else {
             return;
         };

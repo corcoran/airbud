@@ -1,0 +1,552 @@
+//! Loads nobody asked for on screen yet: the instance's Today, variables and
+//! connections once its DAG list is in, and the DAG under a resting cursor.
+//! They all go out with `send_background`, behind anything on screen.
+
+use chrono::{DateTime, Duration, Utc};
+
+use crate::logic::today;
+use crate::logic::week::{day_bounds, week_days};
+use crate::model::{Model, Screen};
+use crate::services::instance::Request;
+
+/// The cursor must stay on a DAG this long before its DAG view loads.
+const REST: Duration = Duration::milliseconds(300);
+
+/// The DAG under the cursor and since when. Its loads go out once, after `REST`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rest {
+    pub dag_id: String,
+    pub since: DateTime<Utc>,
+    pub sent: bool,
+}
+
+impl Model {
+    /// True when `at` is within `refresh_seconds` of now.
+    pub fn is_fresh(&self, at: Option<DateTime<Utc>>) -> bool {
+        at.is_some_and(|at| self.now - at < Duration::seconds(self.refresh_seconds))
+    }
+
+    /// The DAG's details and newest runs arrived within `refresh_seconds`.
+    pub fn details_are_fresh(&self, dag_id: &str) -> bool {
+        self.details(dag_id)
+            .is_some_and(|d| d.details.is_some() && self.is_fresh(d.loaded_at))
+    }
+
+    /// The root of the Schedule tab has data that is still fresh.
+    pub fn schedule_is_fresh(&self) -> bool {
+        let Some(instance) = self.selected_instance() else {
+            return false;
+        };
+        match self.nav.base() {
+            Screen::Today { start, .. } => instance
+                .today
+                .loaded
+                .as_ref()
+                .is_some_and(|l| l.from <= *start && self.is_fresh(Some(l.at))),
+            Screen::Week { end_day, .. } => {
+                let days = week_days(*end_day);
+                let from = day_bounds(days[0], self.tz).0;
+                let to = day_bounds(*end_day, self.tz).1;
+                instance
+                    .week
+                    .loaded
+                    .is_some_and(|(f, t)| f <= from && to <= t)
+                    && self.is_fresh(instance.week.loaded_at)
+            }
+            _ => false,
+        }
+    }
+
+    /// Sends the one-time loads once for the selected instance: Today,
+    /// variables and connections. Nothing goes out before the DAG list is in,
+    /// and the tab on screen has asked for its own.
+    pub fn prefetch(&mut self) {
+        if self.prefetched {
+            return;
+        }
+        self.prefetched = true;
+        let on_today = matches!(self.nav.base(), Screen::Today { .. });
+        if !on_today {
+            let (start, cell_minutes) = self.nav.today_window().unwrap_or_else(|| {
+                (
+                    today::midnight(self.now, self.tz),
+                    today::default_cell_minutes(self.ui.width),
+                )
+            });
+            if let Some(request) = self.today_load(start, cell_minutes) {
+                self.send_background(request);
+            }
+        }
+        if !matches!(self.nav.base(), Screen::Variables { .. }) {
+            self.send_background(Request::LoadVariables);
+        }
+        if !matches!(self.nav.base(), Screen::Connections { .. }) {
+            self.send_background(Request::LoadConnections);
+        }
+    }
+
+    /// `prefetch` for an instance that is already loaded and live. One that
+    /// is not waits for its first DAG list.
+    pub fn prefetch_if_live(&mut self) {
+        let live = self
+            .selected_instance()
+            .is_some_and(|i| i.last_refreshed.is_some() && !i.cached && !i.stale);
+        if live {
+            self.prefetch();
+        }
+    }
+
+    /// The DAG under the cursor on a DAG list, Today or Week row.
+    fn cursor_dag(&self) -> Option<String> {
+        if self.shows_startup() {
+            return None;
+        }
+        match self.nav.base() {
+            Screen::DagList { .. } => self.selected_dag_id(),
+            Screen::Today { .. } => {
+                let rows = self.today_rows_now();
+                rows.get(self.today_cursor(&rows)).map(|r| r.dag_id.clone())
+            }
+            Screen::Week { .. } => {
+                let rows = self.week_rows();
+                rows.get(self.week_cursor(&rows)).map(|r| r.dag_id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Follows the cursor. After it has stayed on one DAG for `REST`, that
+    /// DAG's view loads go out in the background, unless they are fresh.
+    pub fn tick_rest(&mut self) {
+        let live = self
+            .selected_instance()
+            .is_some_and(|i| i.last_refreshed.is_some() && !i.cached);
+        let Some(dag_id) = self.cursor_dag().filter(|_| live) else {
+            self.rest = None;
+            return;
+        };
+        let now = self.now;
+        let rest = match self.rest.take() {
+            Some(rest) if rest.dag_id == dag_id => rest,
+            _ => Rest {
+                dag_id: dag_id.clone(),
+                since: now,
+                sent: false,
+            },
+        };
+        let due = !rest.sent && now - rest.since >= REST;
+        self.rest = Some(Rest {
+            sent: rest.sent || due,
+            ..rest
+        });
+        if due && !self.details_are_fresh(&dag_id) {
+            for request in self.dag_load_requests(dag_id) {
+                self.send_background(request);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airflow::types::{Dag, Variable};
+    use crate::config::Config;
+    use crate::handlers::responses::apply;
+    use crate::model::{Loaded, Tab, WorkerCommand};
+    use crate::services::instance::{Response, ResponseBody};
+    use chrono::TimeZone;
+
+    fn dag(id: &str) -> Dag {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            "schedule_interval": {"__type": "CronExpression", "value": "0 6 * * *"},
+        }))
+        .unwrap()
+    }
+
+    fn at(s: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 29, 9, 0, 0).unwrap() + Duration::seconds(s)
+    }
+
+    fn model() -> Model {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.now = at(0);
+        m.ui.width = 100;
+        m
+    }
+
+    fn feed(m: &mut Model, instance: usize, body: ResponseBody) {
+        apply(m, Response { instance, body });
+    }
+
+    fn dag_list(m: &mut Model, instance: usize) {
+        feed(
+            m,
+            instance,
+            ResponseBody::DagList {
+                dags: vec![dag("alpha"), dag("beta")],
+                import_errors: vec![],
+            },
+        );
+    }
+
+    /// Every command sent since the last call, as `(lane, request)`.
+    fn lanes(m: &mut Model) -> Vec<(&'static str, Request)> {
+        std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send { request, .. } => Some(("send", request)),
+                WorkerCommand::Background { request, .. } => Some(("background", request)),
+                WorkerCommand::SetActive { .. } => None,
+            })
+            .collect()
+    }
+
+    fn background(m: &mut Model) -> Vec<Request> {
+        lanes(m)
+            .into_iter()
+            .filter(|(lane, _)| *lane == "background")
+            .map(|(_, r)| r)
+            .collect()
+    }
+
+    fn is_dag_load(r: &Request, dag_id: &str) -> bool {
+        match r {
+            Request::LoadDagDetails { dag_id: d }
+            | Request::LoadDagWarnings { dag_id: d }
+            | Request::LoadRuns { dag_id: d, .. } => d == dag_id,
+            _ => false,
+        }
+    }
+
+    fn variable(value: &str) -> Variable {
+        Variable {
+            key: "api_key".into(),
+            value: Some(value.into()),
+            description: None,
+        }
+    }
+
+    #[test]
+    fn first_dag_list_prefetches_today_and_varconn_once() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        let sent = background(&mut m);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(matches!(sent[0], Request::LoadToday { .. }));
+        assert!(matches!(sent[1], Request::LoadVariables));
+        assert!(matches!(sent[2], Request::LoadConnections));
+        dag_list(&mut m, 0);
+        assert!(background(&mut m).is_empty(), "only once");
+    }
+
+    #[test]
+    fn another_instances_dag_list_prefetches_nothing() {
+        let mut m = model();
+        dag_list(&mut m, 1);
+        assert!(lanes(&mut m).is_empty());
+    }
+
+    #[test]
+    fn prefetch_uses_the_background_lane() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        let all = lanes(&mut m);
+        let prefetched: Vec<_> = all
+            .iter()
+            .filter(|(_, r)| {
+                matches!(
+                    r,
+                    Request::LoadToday { .. } | Request::LoadVariables | Request::LoadConnections
+                )
+            })
+            .collect();
+        assert_eq!(prefetched.len(), 3);
+        assert!(
+            prefetched.iter().all(|(lane, _)| *lane == "background"),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn a_switch_prefetches_again_for_a_live_instance() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        dag_list(&mut m, 1);
+        m.instances[1].last_refreshed = Some(m.now);
+        lanes(&mut m);
+        crate::handlers::switch::switch_instance(&mut m, 1);
+        let sent = background(&mut m);
+        assert!(sent.iter().any(|r| matches!(r, Request::LoadVariables)));
+        assert!(sent.iter().any(|r| matches!(r, Request::LoadConnections)));
+        assert!(sent.iter().any(|r| matches!(r, Request::LoadToday { .. })));
+    }
+
+    #[test]
+    fn a_switch_to_an_instance_without_a_list_waits_for_it() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        lanes(&mut m);
+        crate::handlers::switch::switch_instance(&mut m, 1);
+        assert!(background(&mut m).is_empty());
+        dag_list(&mut m, 1);
+        assert_eq!(background(&mut m).len(), 3);
+    }
+
+    fn rested(m: &mut Model) {
+        dag_list(m, 0);
+        m.instances[0].last_refreshed = Some(m.now);
+        lanes(m);
+    }
+
+    #[test]
+    fn cursor_rest_prefetches_one_dag() {
+        let mut m = model();
+        rested(&mut m);
+        m.tick();
+        m.now = at(0) + Duration::milliseconds(200);
+        m.tick();
+        assert!(lanes(&mut m).is_empty(), "not rested yet");
+        m.now = at(0) + Duration::milliseconds(350);
+        m.tick();
+        let all = lanes(&mut m);
+        assert!(all.iter().all(|(lane, _)| *lane == "background"), "{all:?}");
+        let requests: Vec<_> = all.into_iter().map(|(_, r)| r).collect();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert!(requests.iter().all(|r| is_dag_load(r, "alpha")));
+        m.now = at(5);
+        m.tick();
+        assert!(lanes(&mut m).is_empty(), "once per rest");
+    }
+
+    #[test]
+    fn moving_on_cancels_an_unsent_prefetch() {
+        let mut m = model();
+        rested(&mut m);
+        m.tick();
+        m.now = at(0) + Duration::milliseconds(200);
+        m.tick();
+        crate::handlers::keyboard::handle_key(
+            &mut m,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        lanes(&mut m);
+        m.tick();
+        m.now = at(0) + Duration::milliseconds(450);
+        m.tick();
+        assert!(lanes(&mut m).is_empty(), "alpha was left before its rest");
+        m.now = at(0) + Duration::milliseconds(550);
+        m.tick();
+        let requests = background(&mut m);
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|r| is_dag_load(r, "beta")));
+    }
+
+    #[test]
+    fn a_dag_loaded_a_moment_ago_is_not_prefetched() {
+        let mut m = model();
+        rested(&mut m);
+        feed(
+            &mut m,
+            0,
+            ResponseBody::Runs {
+                dag_id: "alpha".into(),
+                runs: vec![],
+            },
+        );
+        m.instances[0].details.get_mut("alpha").unwrap().details = Some(
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "alpha", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            }))
+            .unwrap(),
+        );
+        m.tick();
+        m.now = at(1);
+        m.tick();
+        assert!(lanes(&mut m).is_empty());
+    }
+
+    #[test]
+    fn broken_file_rows_are_not_prefetched() {
+        let mut m = model();
+        feed(
+            &mut m,
+            0,
+            ResponseBody::DagList {
+                dags: vec![],
+                import_errors: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "filename": "/dags/broken.py", "stack_trace": "boom",
+                    }))
+                    .unwrap(),
+                ],
+            },
+        );
+        m.instances[0].last_refreshed = Some(m.now);
+        lanes(&mut m);
+        assert!(matches!(
+            m.selected_row(),
+            Some(crate::logic::dag_list::ListRow::BrokenFile { .. })
+        ));
+        m.tick();
+        m.now = at(2);
+        m.tick();
+        assert!(lanes(&mut m).is_empty());
+    }
+
+    #[test]
+    fn opening_a_tab_refreshes_only_when_old() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        m.instances[0].last_refreshed = Some(m.now);
+        feed(&mut m, 0, ResponseBody::Variables(vec![variable("v")]));
+        lanes(&mut m);
+
+        m.now = at(5);
+        m.open_tab(Tab::Variables);
+        assert!(lanes(&mut m).is_empty(), "5 s old: shown at once");
+        assert!(matches!(m.varconn.variables, Loaded::Ready(_)));
+        m.open_tab(Tab::Dags);
+
+        m.now = at(20);
+        m.open_tab(Tab::Variables);
+        let sent = lanes(&mut m);
+        assert!(
+            matches!(sent.as_slice(), [("send", Request::LoadVariables)]),
+            "{sent:?}"
+        );
+        assert!(
+            matches!(m.varconn.variables, Loaded::Ready(_)),
+            "the old list stays up while it loads"
+        );
+    }
+
+    #[test]
+    fn opening_the_schedule_refreshes_only_when_old() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        m.instances[0].last_refreshed = Some(m.now);
+        let load = background(&mut m)
+            .into_iter()
+            .find(|r| matches!(r, Request::LoadToday { .. }))
+            .unwrap();
+        let Request::LoadToday {
+            from, band_dag_ids, ..
+        } = load
+        else {
+            unreachable!()
+        };
+        feed(
+            &mut m,
+            0,
+            ResponseBody::Today {
+                from,
+                at: at(0),
+                full: true,
+                band_dag_ids,
+                runs: vec![],
+            },
+        );
+        m.now = at(5);
+        m.open_tab(Tab::Schedule);
+        assert!(
+            !lanes(&mut m)
+                .iter()
+                .any(|(_, r)| matches!(r, Request::LoadToday { .. }))
+        );
+        m.open_tab(Tab::Dags);
+        m.now = at(20);
+        m.open_tab(Tab::Schedule);
+        assert!(
+            lanes(&mut m)
+                .iter()
+                .any(|(lane, r)| *lane == "send" && matches!(r, Request::LoadToday { .. }))
+        );
+    }
+
+    #[test]
+    fn opening_a_dag_view_refreshes_only_when_old() {
+        let mut m = model();
+        rested(&mut m);
+        let details = serde_json::from_value(serde_json::json!({
+            "dag_id": "alpha", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+        }))
+        .unwrap();
+        feed(
+            &mut m,
+            0,
+            ResponseBody::DagDetails {
+                details: Box::new(details),
+                tasks: vec![],
+            },
+        );
+        feed(
+            &mut m,
+            0,
+            ResponseBody::Runs {
+                dag_id: "alpha".into(),
+                runs: vec![],
+            },
+        );
+        lanes(&mut m);
+        m.now = at(5);
+        m.open_details("alpha".into());
+        assert!(
+            !lanes(&mut m).iter().any(|(_, r)| is_dag_load(r, "alpha")),
+            "fresh: nothing asked"
+        );
+        m.nav.pop();
+        m.now = at(20);
+        m.open_details("alpha".into());
+        let sent = lanes(&mut m);
+        assert_eq!(
+            sent.iter()
+                .filter(|(lane, r)| *lane == "send" && is_dag_load(r, "alpha"))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn varconn_is_cleared_on_instance_switch_and_never_cached() {
+        let mut m = model();
+        dag_list(&mut m, 0);
+        m.instances[0].last_refreshed = Some(m.now);
+        feed(
+            &mut m,
+            0,
+            ResponseBody::Variables(vec![variable("needle-variable-value")]),
+        );
+        assert!(
+            matches!(m.varconn.variables, Loaded::Ready(_)),
+            "kept without its tab open"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = crate::cache::Cache::open(dir.path()).unwrap();
+        crate::handlers::cache::save(&cache, &m, 0);
+        drop(cache);
+        let mut stored = Vec::new();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            stored.extend(std::fs::read(entry.unwrap().path()).unwrap());
+        }
+        assert!(!stored.is_empty());
+        assert!(!stored.windows(6).any(|w| w == b"needle"));
+
+        crate::handlers::switch::switch_instance(&mut m, 1);
+        assert_eq!(m.varconn.variables, Loaded::Loading);
+        assert_eq!(m.varconn.variables_at, None);
+        feed(&mut m, 0, ResponseBody::Variables(vec![variable("late")]));
+        assert_eq!(
+            m.varconn.variables,
+            Loaded::Loading,
+            "an answer from the instance left is dropped"
+        );
+    }
+}

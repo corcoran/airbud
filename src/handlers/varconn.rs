@@ -1,9 +1,9 @@
 //! Keys and responses of the variables and connections screens.
 //!
-//! What they load lives in `Model::varconn` for as long as one of their tabs
-//! is open. Leaving the tab or changing instance drops it, and an answer that
-//! arrives after that is ignored. Nothing here writes a value to disk or to
-//! the debug log.
+//! What they load lives in `Model::varconn` while the instance is selected,
+//! whether or not their tabs are open. Changing instance drops it, and an
+//! answer from another instance is ignored. Nothing here writes a value to
+//! disk or to the debug log.
 
 use crossterm::event::KeyCode;
 
@@ -13,7 +13,7 @@ use crate::logic::banner::{Target, panel_banner};
 use crate::logic::secrets::should_hide;
 use crate::logic::varconn::one_line;
 use crate::model::{
-    Detail, Loaded, Model, Screen, TerminalRequest, Toast, VarConnState, WorkerCommand,
+    Detail, Loaded, Model, Screen, Tab, TerminalRequest, Toast, VarConnState, WorkerCommand,
 };
 use crate::services::instance::{Request, RequestKey};
 
@@ -218,17 +218,19 @@ fn copy(model: &mut Model) {
 
 /// The tab keeps its cursor while it reloads, so a shorter list pulls it back to the last row.
 pub fn apply_variables(model: &mut Model, variables: Vec<Variable>) {
-    if let Screen::Variables { selected } = model.nav.base_mut() {
+    if let Some(Screen::Variables { selected }) = model.nav.root_mut(Tab::Variables) {
         *selected = (*selected).min(variables.len().saturating_sub(1));
-        model.varconn.variables = Loaded::Ready(variables);
     }
+    model.varconn.variables_at = Some(model.now);
+    model.varconn.variables = Loaded::Ready(variables);
 }
 
 pub fn apply_connections(model: &mut Model, connections: Vec<Connection>) {
-    if let Screen::Connections { selected } = model.nav.base_mut() {
+    if let Some(Screen::Connections { selected }) = model.nav.root_mut(Tab::Connections) {
         *selected = (*selected).min(connections.len().saturating_sub(1));
-        model.varconn.connections = Loaded::Ready(connections);
     }
+    model.varconn.connections_at = Some(model.now);
+    model.varconn.connections = Loaded::Ready(connections);
 }
 
 pub fn apply_connection(model: &mut Model, answer: Connection) {
@@ -255,10 +257,10 @@ pub fn apply_error(model: &mut Model, request: &RequestKey, error: &ClientError)
         }
     }
     match request {
-        RequestKey::Variables if matches!(model.nav.base(), Screen::Variables { .. }) => {
+        RequestKey::Variables => {
             model.varconn.variables = failed("variables", error, &target);
         }
-        RequestKey::Connections if matches!(model.nav.base(), Screen::Connections { .. }) => {
+        RequestKey::Connections => {
             model.varconn.connections = failed("connections", error, &target);
         }
         RequestKey::Connection(id) => {
@@ -448,24 +450,23 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_tab_drops_what_it_loaded() {
+    fn leaving_the_tab_keeps_what_it_loaded_for_the_instance() {
         let mut m = with_variables();
         ch(&mut m, '4');
-        assert_eq!(m.varconn.variables, Loaded::Loading);
+        assert!(matches!(m.varconn.variables, Loaded::Ready(_)));
         let mut m = with_variables();
         press(&mut m, KeyCode::Esc);
         assert!(matches!(m.nav.base(), Screen::DagList { .. }));
-        assert_eq!(m.varconn.variables, Loaded::Loading);
+        assert!(matches!(m.varconn.variables, Loaded::Ready(_)));
         respond(
             &mut m,
             0,
             ResponseBody::Variables(vec![variable("late", "x")]),
         );
-        assert_eq!(
-            m.varconn.variables,
-            Loaded::Loading,
-            "a late answer is dropped"
-        );
+        let Loaded::Ready(variables) = &m.varconn.variables else {
+            panic!("not loaded")
+        };
+        assert_eq!(variables[0].key, "late", "an answer on another tab lands");
     }
 
     #[test]

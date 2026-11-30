@@ -355,7 +355,7 @@ mod tests {
         ));
         let week = &mut m.instances[0].week;
         week.wanted = Some((at(22, 0, 0), at(29, 0, 0)));
-        week.apply_runs(at(22, 0, 0), at(29, 0, 0), runs);
+        week.apply_runs(at(22, 0, 0), at(29, 0, 0), at(29, 0, 0), runs);
         for d in 22..=28 {
             let busy = DayCounts {
                 total: if d == 28 { 276 } else { 720 },

@@ -105,8 +105,12 @@ fn open_run(model: &mut Model) {
 
 /// Opens the DAG details with the cursor on the run once the runs have arrived.
 pub fn show_run(model: &mut Model, dag_id: String, run_id: String) {
+    let loaded = model.details_are_fresh(&dag_id);
     model.open_details(dag_id.clone());
     model.ui.pending_run = Some((dag_id, run_id));
+    if loaded {
+        resolve_pending_run(model);
+    }
 }
 
 /// Puts the details cursor on the run Today asked for once the runs have

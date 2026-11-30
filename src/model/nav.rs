@@ -202,6 +202,39 @@ impl Nav {
         std::mem::swap(&mut self.stacks[Tab::Schedule.index()][0], &mut self.parked);
     }
 
+    /// Variables and Connections roots go back to the first row.
+    pub fn reset_varconn_cursors(&mut self) {
+        for tab in [Tab::Variables, Tab::Connections] {
+            if let Some(Screen::Variables { selected } | Screen::Connections { selected }) =
+                self.stacks[tab.index()].first_mut()
+            {
+                *selected = 0;
+            }
+        }
+    }
+
+    /// The first screen of `tab`'s stack.
+    pub fn root_mut(&mut self, tab: Tab) -> Option<&mut Screen> {
+        self.stacks[tab.index()].first_mut()
+    }
+
+    /// Start and zoom of Today, wherever it is, once the schedule is placed.
+    pub fn today_window(&self) -> Option<(DateTime<Utc>, i64)> {
+        if !self.schedule_placed {
+            return None;
+        }
+        [&self.stacks[Tab::Schedule.index()][0], &self.parked]
+            .into_iter()
+            .find_map(|s| match s {
+                Screen::Today {
+                    start,
+                    cell_minutes,
+                    ..
+                } => Some((*start, *cell_minutes)),
+                _ => None,
+            })
+    }
+
     pub fn schedule_placed(&self) -> bool {
         self.schedule_placed
     }
