@@ -6,18 +6,20 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
 use crate::airflow::types::Connection;
 use crate::logic::varconn::{HIDDEN, PASSWORD, connection_rows, host_port, one_line};
 use crate::model::{Detail, Loaded, Model, Screen};
 use crate::ui::theme;
-use crate::ui::variables::{hidden_style, loading, message, row, selected_line, window_offset};
+use crate::ui::variables::{
+    hidden_style, loading, message, render_note, row, selected_line, window_offset,
+};
 
 /// Said under the list: Airflow's API only knows connections it stores itself.
 const BACKEND_NOTE: &str =
-    " Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here";
+    "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here";
 
 /// Width of the label column in the detail view.
 const LABEL: usize = 12;
@@ -61,21 +63,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     };
-    // The note wraps on a narrow screen
-    let note_rows = BACKEND_NOTE
-        .chars()
-        .count()
-        .div_ceil(usize::from(area.width).max(1));
-    let [titles, list, note] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(u16::try_from(note_rows).unwrap_or(u16::MAX)),
-    ])
-    .areas(body);
-    f.render_widget(
-        Paragraph::new(Line::styled(BACKEND_NOTE, theme::SECONDARY)).wrap(Wrap { trim: false }),
-        note,
-    );
+    let body = render_note(f, body, BACKEND_NOTE);
+    let [titles, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
     if connections.is_empty() {
         f.render_widget(
             Paragraph::new(Line::styled(" No connections.", theme::SECONDARY)),
@@ -273,6 +262,20 @@ mod tests {
                 .any(|l| l.contains("show up here") && !l.contains("Secrets")),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_backend_note_wraps_inside_the_padding_at_80_columns() {
+        for width in [80, 60, 45] {
+            let out = draw(&sample(), width, 22);
+            let (note, padded) = crate::ui::variables::tests::note_at(&out, "Anything kept");
+            assert!(padded, "{out}");
+            assert_eq!(
+                note,
+                "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here",
+                "{out}"
+            );
+        }
     }
 
     #[test]

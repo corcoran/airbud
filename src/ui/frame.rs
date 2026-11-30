@@ -15,7 +15,8 @@ use crate::ui::{
     code_view, connections, dag_details, dag_list, legend, log_view, startup, theme, variables,
 };
 
-/// Below this width the tab line shows only the numbers.
+/// Below this width the tab line shows only the numbers. It also does when the
+/// full labels and the instance name don't fit side by side.
 const NARROW: u16 = 60;
 
 pub fn zone_label(model: &Model) -> String {
@@ -112,13 +113,23 @@ pub fn render_top(f: &mut Frame, area: Rect, model: &Model) {
         return;
     }
     let row = Rect { height: 1, ..inner };
-    let left = tab_spans(model, area.width < NARROW);
-    let left_width = width_of(&left) as u16;
-    let right = right_spans(model, row.width.saturating_sub(left_width + 2) as usize);
+    let name_width = width_of(&right_spans(model, 0));
+    let full = tab_spans(model, false);
+    let left = if area.width < NARROW || width_of(&full) + 2 + name_width > usize::from(row.width) {
+        tab_spans(model, true)
+    } else {
+        full
+    };
+    let room = usize::from(row.width).saturating_sub(width_of(&left) + 2);
+    let right = if room == 0 {
+        Line::default()
+    } else {
+        fit_spans(right_spans(model, room), room)
+    };
     f.render_widget(Paragraph::new(Line::from(left)), row);
-    let right_width = (width_of(&right) as u16).min(row.width);
+    let right_width = (width_of(&right.spans) as u16).min(row.width);
     f.render_widget(
-        Paragraph::new(Line::from(right)),
+        Paragraph::new(right),
         Rect {
             x: row.x + row.width - right_width,
             width: right_width,
@@ -249,8 +260,24 @@ pub fn render_main(f: &mut Frame, area: Rect, model: &Model) -> Rect {
         return area;
     }
     let (left, right) = main_title(model);
-    render_box(f, area, left, right, true)
+    let keep = match model.nav.base() {
+        Screen::TaskLog { .. } => Keep::Right,
+        _ => Keep::Left,
+    };
+    render_box(f, area, left, right, true, keep)
 }
+
+/// Which title of a box gives way when both don't fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// The right title is dropped first.
+    Left,
+    /// The left title is cut first, down to `LEFT_MIN` columns.
+    Right,
+}
+
+/// How far a left title is cut before a kept right title is dropped.
+const LEFT_MIN: usize = 12;
 
 /// A box around `area` with `left` cut to fit and `right` at the right of its
 /// top edge. Returns the room inside.
@@ -260,13 +287,18 @@ pub fn render_box(
     left: Line<'static>,
     right: Option<Line<'static>>,
     focused: bool,
+    keep: Keep,
 ) -> Rect {
     let mut right = right.map(padded);
     let reserved =
         |right: &Option<Line<'static>>| right.as_ref().map_or(0, |r| width_of(&r.spans) + 1);
     let width = usize::from(area.width);
-    // The left title keeps its room; the right one is the first to go
-    if width_of(&left.spans) > width.saturating_sub(4 + reserved(&right)) {
+    let left_room = width.saturating_sub(4 + reserved(&right));
+    let too_narrow = match keep {
+        Keep::Left => width_of(&left.spans) > left_room,
+        Keep::Right => left_room < width_of(&left.spans).min(LEFT_MIN),
+    };
+    if too_narrow {
         right = None;
     }
     let room = width.saturating_sub(4 + reserved(&right));
@@ -442,6 +474,25 @@ mod tests {
         assert!(line.contains("1 2 3 4"), "{out}");
         assert!(!line.contains("DAGs"), "{out}");
         assert!(line.contains("demo"), "{out}");
+    }
+
+    #[test]
+    fn the_tab_line_never_runs_into_the_instance_name() {
+        let mut m = model();
+        m.instances[0].name = "production-eu".into();
+        let out = top(&m, 62);
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.starts_with("│ 1 2 3 4  "), "{line}");
+        assert!(line.contains("  production-eu"), "{line}");
+        for width in 14..=120 {
+            let out = top(&m, width);
+            let line = out.lines().nth(1).unwrap();
+            let tabs_end = match line.find("4 Connections") {
+                Some(at) => at + "4 Connections".len(),
+                None => line.find('4').unwrap() + 1,
+            };
+            assert!(line[tabs_end..].starts_with("  "), "{width}: {line}");
+        }
     }
 
     #[test]

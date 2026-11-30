@@ -425,6 +425,11 @@ pub enum ResponseBody {
         request: RequestKey,
         error: ClientError,
     },
+    /// An `Error` for a request sent with `send_background`.
+    BackgroundError {
+        request: RequestKey,
+        error: ClientError,
+    },
 }
 
 pub struct WorkerHandle {
@@ -945,6 +950,12 @@ fn spawn_request(
             ),
         };
         drop(guard);
+        let last = match last {
+            ResponseBody::Error { request, error } if background => {
+                ResponseBody::BackgroundError { request, error }
+            }
+            last => last,
+        };
         let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
         ctx.send(last);
         if check_ok && let Some(tx) = ctx.requeue.upgrade() {
@@ -2911,13 +2922,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_a_background_request_answers_with_a_background_error() {
+        let f = Arc::new(FakeClient::new());
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(runs_request("front"));
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::Error { .. }), "{body:?}");
+        h.send_background(runs_request("back"));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::BackgroundError {
+                    request: RequestKey::Runs { ref dag_id, .. },
+                    ..
+                } if dag_id == "back"
+            ),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_failed_background_request_frees_its_slot() {
         let f = Arc::new(FakeClient::new());
         f.set_delay(Duration::from_secs(1));
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send_background(runs_request("bad"));
-        let ResponseBody::Error { .. } = next(&mut rx).await.body else {
-            panic!("no Error")
+        let ResponseBody::BackgroundError { .. } = next(&mut rx).await.body else {
+            panic!("no BackgroundError")
         };
         f.set_list_dag_runs(Ok(Page {
             items: vec![],

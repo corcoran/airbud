@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
 use crate::airflow::types::Variable;
@@ -16,7 +16,7 @@ use crate::ui::theme;
 
 /// Said under the list: what Airflow's API sends, and what it can't see.
 const LIMITS_NOTE: &str =
-    " Values come in plain text. Anything in a secrets backend doesn't show up here.";
+    "Values come in plain text. Anything in a secrets backend doesn't show up here.";
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let Screen::Variables { selected } = *model.nav.base() else {
@@ -40,20 +40,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         );
         return;
     };
-    // The note wraps on a narrow screen
-    let note_rows = LIMITS_NOTE
-        .chars()
-        .count()
-        .div_ceil(usize::from(area.width).max(1));
-    let [body, note] = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(u16::try_from(note_rows).unwrap_or(u16::MAX)),
-    ])
-    .areas(body);
-    f.render_widget(
-        Paragraph::new(Line::styled(LIMITS_NOTE, theme::SECONDARY)).wrap(Wrap { trim: false }),
-        note,
-    );
+    let body = render_note(f, body, LIMITS_NOTE);
     if variables.is_empty() {
         f.render_widget(
             Paragraph::new(Line::styled(" No variables.", theme::SECONDARY)),
@@ -100,6 +87,21 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         })
         .collect();
     f.render_widget(Paragraph::new(lines), list);
+}
+
+/// Draws `note` at the bottom of `area`, wrapped at spaces and one column in
+/// from each side. Returns the rows above it.
+pub fn render_note(f: &mut Frame, area: Rect, note: &str) -> Rect {
+    let room = crate::ui::frame::pad(area);
+    let lines: Vec<Line> = crate::logic::details::wrap(note, usize::from(room.width))
+        .into_iter()
+        .map(|l| Line::styled(l, theme::SECONDARY))
+        .collect();
+    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let [above, below] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(rows)]).areas(area);
+    f.render_widget(Paragraph::new(lines), crate::ui::frame::pad(below));
+    above
 }
 
 fn render_variable_detail(
@@ -262,7 +264,7 @@ fn columns(variables: &[Variable], width: usize) -> [usize; 3] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::airflow::types::Variable;
     use crate::config::Config;
     use crate::handlers::keyboard::handle_key;
@@ -439,6 +441,31 @@ mod tests {
         for m in [sample(), model_with(vec![])] {
             let out = draw(&m, 100, 22);
             assert!(out.contains(NOTE), "{out}");
+        }
+    }
+
+    /// The note's rows, joined, and whether every row of the main box keeps off the left border.
+    pub(crate) fn note_at(out: &str, first_words: &str) -> (String, bool) {
+        let lines = crate::ui::testing::main_box_lines(out);
+        let padded = lines.iter().all(|l| l.is_empty() || l.starts_with(' '));
+        let start = lines.iter().position(|l| l.contains(first_words)).unwrap();
+        let note = lines[start..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (note, padded)
+    }
+
+    #[test]
+    fn the_note_wraps_inside_the_padding_at_80_columns() {
+        for m in [sample(), model_with(vec![])] {
+            for width in [80, 60, 45] {
+                let out = draw(&m, width, 22);
+                let (note, padded) = note_at(&out, "Values come");
+                assert!(padded, "{out}");
+                assert_eq!(note, NOTE, "{out}");
+            }
         }
     }
 

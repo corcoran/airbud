@@ -14,11 +14,29 @@ const RUNS_KEPT: usize = 10;
 /// clears `stale` and sets `last_refreshed`. A failed refresh keeps the data and
 /// marks it stale. A failed part of a refresh (import errors, runs, 24 h
 /// failures) only sets the banner: the DAG list arrived in the same refresh.
+/// A failed background load goes where its error would go, but never to the
+/// banner: nobody asked for it on screen.
 ///
 /// On the details screen, a `DagList` is the worker's refresh tick, so it
 /// asks again for the newest runs; arriving runs ask for the task instances
 /// of the runs on screen.
 pub fn apply(model: &mut Model, r: Response) {
+    let (r, background) = match r.body {
+        ResponseBody::BackgroundError { request, error } => (
+            Response {
+                instance: r.instance,
+                body: ResponseBody::Error { request, error },
+            },
+            true,
+        ),
+        body => (
+            Response {
+                instance: r.instance,
+                body,
+            },
+            false,
+        ),
+    };
     let selected = r.instance == model.selected;
     match &r.body {
         ResponseBody::Log {
@@ -170,7 +188,7 @@ pub fn apply(model: &mut Model, r: Response) {
     };
     let tries_arrived = selected && matches!(r.body, ResponseBody::Tries { .. });
     let grid_arrived = selected && matches!(r.body, ResponseBody::GridTis { .. });
-    let older_page = update_instance(model, r);
+    let older_page = update_instance(model, r, background);
     if let Some((id, state)) = ti_seen {
         crate::handlers::log::note_ti(model, &id, &state);
     }
@@ -307,7 +325,7 @@ pub fn apply_snapshot(model: &mut Model, index: usize, snapshot: Snapshot) {
 }
 
 /// Returns true when the response was the answer to an older-runs request.
-fn update_instance(model: &mut Model, r: Response) -> bool {
+fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
     let now = model.now;
     let tz = model.tz;
     let Some(instance) = model.instances.get_mut(r.instance) else {
@@ -465,7 +483,8 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
         | ResponseBody::Connections(_)
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)
-        | ResponseBody::Run { .. } => {}
+        | ResponseBody::Run { .. }
+        | ResponseBody::BackgroundError { .. } => {}
         ResponseBody::Error { request, error } => {
             // The startup panel already says why a never-loaded instance failed.
             if instance.last_refreshed.is_none()
@@ -509,6 +528,9 @@ fn update_instance(model: &mut Model, r: Response) -> bool {
                 && let Some(state) = instance.details.get_mut(dag_id)
             {
                 state.older_pending = None;
+            }
+            if background {
+                return false;
             }
             let whole = matches!(request, RequestKey::Check | RequestKey::RefreshDagList);
             instance.banner = Some(if whole {
@@ -1272,5 +1294,87 @@ mod tests {
         let mut m = open_details();
         send(&mut m, 1, dag_list(&["d"]));
         assert!(sent(&m).is_empty());
+    }
+
+    #[test]
+    fn a_failed_background_load_leaves_the_banner_alone() {
+        let mut m = model();
+        m.instances[0].last_refreshed = Some(m.now);
+        let failed = |request| ResponseBody::BackgroundError {
+            request,
+            error: ClientError::Network("down".into()),
+        };
+        for request in [
+            RequestKey::Runs {
+                dag_id: "a".into(),
+                before: None,
+            },
+            Request::LoadToday {
+                from: m.now,
+                band_dag_ids: vec![],
+                other_dag_ids: vec!["a".into()],
+                since: None,
+            }
+            .key(),
+        ] {
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: failed(request.clone()),
+                },
+            );
+            assert_eq!(m.instances[0].banner, None, "{request:?}");
+        }
+        m.instances[0].stale = true;
+        m.instances[0].banner = Some("Couldn't refresh. Showing data from 10:42".into());
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: failed(RequestKey::Runs {
+                    dag_id: "a".into(),
+                    before: None,
+                }),
+            },
+        );
+        assert_eq!(
+            m.instances[0].banner.as_deref(),
+            Some("Couldn't refresh. Showing data from 10:42")
+        );
+    }
+
+    #[test]
+    fn a_failed_background_load_still_reaches_its_screen() {
+        let mut m = model();
+        m.instances[0].last_refreshed = Some(m.now);
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: ResponseBody::BackgroundError {
+                    request: RequestKey::Variables,
+                    error: ClientError::Forbidden,
+                },
+            },
+        );
+        assert_eq!(m.varconn.variables, crate::model::Loaded::Forbidden);
+        apply(
+            &mut m,
+            Response {
+                instance: 0,
+                body: ResponseBody::Error {
+                    request: RequestKey::Runs {
+                        dag_id: "a".into(),
+                        before: None,
+                    },
+                    error: ClientError::Network("down".into()),
+                },
+            },
+        );
+        assert!(
+            m.instances[0].banner.is_some(),
+            "a foreground load still says so"
+        );
     }
 }

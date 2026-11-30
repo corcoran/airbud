@@ -1,11 +1,11 @@
 //! The latest error of a failing DAG: which task failed, and the line of its log that says why.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::airflow::types::{Dag, DagRun, RunState, TaskInstance, TiState};
+use crate::airflow::types::{Dag, DagRun, ImportError, RunState, TaskInstance, TiState};
 use crate::logic::traceback::sanitize;
 
 /// Log lines past this many are never read.
@@ -42,20 +42,37 @@ static EXCEPTION: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid pattern")
 });
 
-/// The last exception line of a task log. Without one, the message of the last
-/// `ERROR -` line.
+/// A log record of its own. Anything else is part of the record above it, such as a traceback.
+static RECORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[|\b(DEBUG|INFO|WARNING|ERROR|CRITICAL) - ").expect("valid pattern")
+});
+
+/// The exception line of the traceback under `Task failed with exception`, so
+/// a failed callback's traceback, which comes later, does not win. Without that,
+/// the last exception line of the log, and then the message of the last `ERROR -` line.
 pub fn error_summary(log: &str) -> Option<String> {
+    let mut task_exception = None;
+    let mut in_task_trace = false;
     let mut exception = None;
     let mut logged = None;
     for raw in log.lines().take(MAX_LOG_LINES) {
         let line = sanitize(raw);
+        if line.contains("Task failed with exception") {
+            in_task_trace = true;
+            task_exception = None;
+        } else if RECORD.is_match(&line) {
+            in_task_trace = false;
+        }
         if line.contains(": ") && EXCEPTION.is_match(&line) {
+            if in_task_trace {
+                task_exception = Some(line.clone());
+            }
             exception = Some(line);
         } else if let Some((_, message)) = line.split_once(" ERROR - ") {
             logged = Some(message.to_string());
         }
     }
-    let text = exception.or(logged)?.trim().to_string();
+    let text = task_exception.or(exception).or(logged)?.trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
@@ -67,11 +84,17 @@ pub fn newest_failed_run(runs: &[DagRun]) -> Option<&DagRun> {
         .filter(|r| r.state == RunState::Failed)
 }
 
-/// `(dag id, run id)` of the newest failed run of every unpaused DAG, in DAG id order.
-pub fn failed_runs(dags: &[Dag], recent: &HashMap<String, Vec<DagRun>>) -> Vec<(String, String)> {
+/// `(dag id, run id)` of the newest failed run of every unpaused DAG, in DAG id
+/// order. A DAG whose file has an import error shows that error instead, so it is left out.
+pub fn failed_runs(
+    dags: &[Dag],
+    recent: &HashMap<String, Vec<DagRun>>,
+    import_errors: &[ImportError],
+) -> Vec<(String, String)> {
+    let broken: HashSet<&str> = import_errors.iter().map(|e| e.filename.as_str()).collect();
     let mut out: Vec<(String, String)> = dags
         .iter()
-        .filter(|d| !d.is_paused)
+        .filter(|d| !d.is_paused && !broken.contains(d.fileloc.as_str()))
         .filter_map(|d| {
             let run = newest_failed_run(recent.get(&d.dag_id)?)?;
             Some((d.dag_id.clone(), run.dag_run_id.clone()))
@@ -157,6 +180,62 @@ mod tests {
         );
         assert_eq!(error_summary("all fine\n"), None);
         assert_eq!(error_summary(""), None);
+    }
+
+    #[test]
+    fn error_summary_prefers_the_task_exception_over_a_failed_callback() {
+        let log = "host\n\
+            [t] {taskinstance.py:3310} ERROR - Task failed with exception\n\
+            Traceback (most recent call last):\n  File \"/opt/airflow/dags/a.py\", line 4, in f\n    load()\n\
+            ValueError: duplicate key value violates unique constraint\n\
+            [t] {taskinstance.py:1225} INFO - Marking task as FAILED.\n\
+            [t] {taskinstance.py:1564} ERROR - Error when executing on_failure_callback\n\
+            Traceback (most recent call last):\n  File \"/opt/airflow/dags/a.py\", line 9, in alert\n    post()\n\
+            requests.exceptions.ConnectionError: Failed to reach hooks.slack.com\n";
+        assert_eq!(
+            error_summary(log).as_deref(),
+            Some("ValueError: duplicate key value violates unique constraint")
+        );
+        let callback_only = "x\n[t] {t.py:1} ERROR - Error when executing on_failure_callback\n\
+            KeyError: 'channel'\n";
+        assert_eq!(
+            error_summary(callback_only).as_deref(),
+            Some("KeyError: 'channel'")
+        );
+    }
+
+    #[test]
+    fn failed_runs_leave_out_dags_with_an_import_error() {
+        let dag = |id: &str| -> Dag {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": id, "is_paused": false, "fileloc": format!("/dags/{id}.py"),
+                "file_token": "t",
+            }))
+            .unwrap()
+        };
+        let failed = |dag_id: &str| -> DagRun {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": dag_id, "dag_run_id": "r1", "run_type": "scheduled",
+                "state": "failed", "logical_date": "2026-11-28T01:00:00Z",
+                "end_date": "2026-11-28T02:00:00Z",
+            }))
+            .unwrap()
+        };
+        let dags = [dag("ok"), dag("broken")];
+        let recent = HashMap::from([
+            ("ok".to_string(), vec![failed("ok")]),
+            ("broken".to_string(), vec![failed("broken")]),
+        ]);
+        let errors: Vec<ImportError> = vec![
+            serde_json::from_value(serde_json::json!({
+                "filename": "/dags/broken.py", "stack_trace": "boom",
+            }))
+            .unwrap(),
+        ];
+        assert_eq!(
+            failed_runs(&dags, &recent, &errors),
+            [("ok".to_string(), "r1".to_string())]
+        );
     }
 
     #[test]

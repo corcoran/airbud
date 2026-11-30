@@ -10,8 +10,8 @@ Version 1 is read-only. It never changes anything in Airflow.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/dag-list.png" alt="DAG list"><br>Failing DAGs first, then DAGs that failed in the last 24 hours, then the rest. An import error banner sits at the top</td>
-    <td width="50%"><img src="docs/assets/details.png" alt="DAG details"><br>One column per run, one row per task, with run durations above. The panel below shows the selected run or task</td>
+    <td width="50%"><img src="docs/assets/dag-list.png" alt="DAG list"><br>Broken DAG files and failing DAGs first, each with its latest error on a line below. Then DAGs that failed in the last 24 hours, then the rest</td>
+    <td width="50%"><img src="docs/assets/details.png" alt="DAG details"><br>One column per run, one row per task, with run durations above. The panel below shows the selected run or task. It sits beside the grid from 160 columns</td>
   </tr>
   <tr>
     <td><img src="docs/assets/log.png" alt="Task log"><br>Task log, opened at its first error. Paths into your DAG files are underlined when the file is on your machine</td>
@@ -27,14 +27,15 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 
 ## Features
 
-- **Several instances, one key to switch.** Every instance's failure count stays visible in the bar at the top. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
-- **DAG list.** Failing DAGs first. A banner shows files that fail to import. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab.
+- **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
+- **Several instances, one key to switch.** `i` moves to the next instance and `I` lists them all with their status. An instance with a problem shows as `⚠ name` next to the current one. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
+- **DAG list.** Failing DAGs first. Each one has a line below it with the task that failed and its error. A DAG file that fails to import is a row at the top of "failing now", and `Enter` shows the full traceback. Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab.
 - **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
 - **Task logs.** Jump to the first error. Follow a running task. Paths in a traceback map to your local files and open in your editor.
-- **DAG code.** The source Airflow is running, with a note on whether it matches your local copy, and the local modules it imports.
-- **Schedule view.** Today puts every DAG on one time axis. Week shows, per DAG and per day, whether each scheduled run happened, was late, failed or never started.
+- **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
+- **Schedule tab.** Today puts every DAG on one time axis. Week shows, per DAG and per day, whether each scheduled run happened, was late, failed or never started.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
-- **Fast start.** The last data is cached, so the app opens at once and refreshes in the background.
+- **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
 ## Requirements
 
@@ -78,7 +79,7 @@ instances:
     password_env: AIRFLOW_PASSWORD
 ```
 
-The order of `instances` is the order of the instance bar. `production: true` shows that instance's name in red.
+The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -114,48 +115,61 @@ Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local
 
 ## Keys
 
-Press `?` on any screen for the full list. Footers show the keys for the screen you are on.
+The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
 
-**Everywhere**
+Press `?` for the full list for the screen you are on, then the keys that work everywhere.
+
+**Everywhere on a tab** (DAGs, Schedule, Variables, Connections)
 
 | Key | Does |
 |---|---|
+| `1`-`4` | Go to DAGs, Schedule, Variables or Connections |
 | `i` | Next instance (`Alt-1` to `Alt-9` jump to one) |
-| `r` | Check the selected instance again (on variables and connections, `r` reveals a value) |
-| `S` | Startup check, instance by instance |
+| `I` | List every instance and pick one |
+| `z` | Switch between UTC and local time |
+| `?` | Help |
+| `q` | Quit |
+
+**Everywhere on a screen you opened from a tab** (DAG view, log, code, a variable or a connection)
+
+| Key | Does |
+|---|---|
+| `Esc` | Back one screen (`q` does too) |
+| `i` / `I` | Next instance / instance list |
 | `z` | Switch between UTC and local time |
 | `W` | Open this page in the Airflow web UI |
 | `?` | Help |
-| `Esc` or `q` | Back, or quit from the DAG list |
 
 `Alt-1` to `Alt-9` need "Use Option as Meta key" in Terminal.app (Settings, Profiles, Keyboard). `i` works without it.
 
-**DAG list**
+The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` first. Each tab keeps its place while you are on another one. `Esc` on Schedule, Variables or Connections goes to DAGs. On DAGs it clears a tag filter first, and then quits.
+
+**DAGs tab**
 
 | Key | Does |
 |---|---|
-| `↑` `↓`, `g` `G` | Move, first, last |
 | `Enter` | Open the DAG, or show an import error |
-| `s` | Schedule view |
-| `v` / `c` | Variables / connections |
-| `1`-`9`, `0` | Filter to the Nth tag, or clear |
-| `#` | List every tag |
+| `W` | Open this page in the Airflow web UI |
+| `↑` `↓` | Move (`PgUp` `PgDn` page, `g` `G` first or last) |
+| `Tab` / `Shift-Tab` | Filter to the next or previous tag. "all" is the first stop |
+| `#` | List every tag, and pick one with `Enter` |
 | `T` | Edit this DAG's local tags |
 | `P` | Hide or show paused DAGs |
+| `r` | Check the selected instance again |
+| `S` | Show or hide the startup check |
 
-**DAG details**
+**DAG view**
 
 | Key | Does |
 |---|---|
+| `l` | Log of the selected task |
+| `Enter` | Show the task, or pick a mapped task's instance |
 | `←` `→` | Move between runs |
 | `↑` `↓` | Move between tasks (the top row is the run itself) |
-| `Enter` | Open a mapped task's instances |
-| `l` | Log of the selected task |
 | `c` | Deployed source code |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
 | `PgUp` `PgDn` | Scroll the panel |
-| `s` | Schedule view |
 
 **Task log**
 
@@ -163,40 +177,50 @@ Press `?` on any screen for the full list. Footers show the keys for the screen 
 |---|---|
 | `e` | First error |
 | `n` `N` | Next or previous error |
-| `f` | Follow a running task |
 | `[` `]` | Other tries |
+| `f` | Follow a running task |
 | `Enter` | Open the underlined file at that line |
 | `c` | Copy the selected line or block |
 | `o` | Open the whole log in your pager (search there) |
+| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `g` `G` top or end) |
 
 **Code**
 
 | Key | Does |
 |---|---|
-| `↑` `↓` | Scroll |
-| `Tab` | Move between the code and the list of local imports |
+| `↑` `↓` | Scroll (`PgUp` `PgDn` page, `g` `G` top or end) |
+| `Tab` | Move between the source and the list of local imports |
 | `Enter` | Open the selected import |
 | `o` | Open the local file in your editor |
 
-**Schedule view**
+**Schedule tab**
+
+The row under the title is `Today · Week`. `Tab` and `Shift-Tab` switch between them.
 
 | Key | Does |
 |---|---|
-| `Tab` | Today or Week |
 | `←` `→` | Today: hours. Week: days |
+| `W` | Open this page in the Airflow web UI |
 | `+` `-` | Today: zoom |
-| `↑` `↓` | Pick a DAG |
 | `t` | Back to today |
-| `Enter` | Open that run |
+| `Enter` | Today: open the latest or running run of that DAG. Week: open the run on that day |
+| `↑` `↓` | Pick a DAG |
+| `Esc` | Back to the DAGs tab |
 
-**Variables and connections**
+**Variables and Connections tabs**
 
 | Key | Does |
 |---|---|
 | `Enter` | View in full (JSON is formatted) |
-| `y` | Copy the value |
-| `r` | Reveal a hidden value |
-| `Tab` | Switch between variables and connections |
+| `W` | Open this page in the Airflow web UI |
+| `↑` `↓` | Move (`PgUp` `PgDn` page, `g` `G` first or last) |
+| `r` | Variables: reveal the selected value |
+| `y` | Variables: copy the value |
+| `Esc` | Back to the DAGs tab |
+
+Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value.
+
+With `vim_mode`, `h j k l` also move, and the log key in the DAG view is `L`.
 
 ## Limits
 

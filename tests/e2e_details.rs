@@ -354,3 +354,57 @@ fn switching_instance_keeps_the_open_dag() {
     assert!(!tui.screen().contains("isn't on"), "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
+
+#[test]
+#[ignore]
+fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
+    let cache =
+        std::env::temp_dir().join(format!("airflow-tui-e2e-panel-hint-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        54,
+        24,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    let screen = tui.screen();
+    let top = screen
+        .lines()
+        .find(|l| l.starts_with("┌ Run "))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(top.contains('…'), "{screen}");
+    assert!(top.ends_with(" PgUp/PgDn scroll ┐"), "{screen}");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
+    let (mut tui, cache) = spawn_two("switch-lines");
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    // The other instance's list comes in with its startup check
+    std::thread::sleep(Duration::from_secs(2));
+    tui.send("i").unwrap();
+    tui.wait_for("demo2", Duration::from_secs(5)).unwrap();
+    tui.wait_gone("↳ load_rows", Duration::from_secs(5))
+        .unwrap();
+    // Well before the new instance's first refresh, 15 s after the switch
+    tui.wait_for("↳ load_rows", Duration::from_secs(6)).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

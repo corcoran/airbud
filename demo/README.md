@@ -34,7 +34,7 @@ Without `--keep`, `record.sh` runs `down.sh` at the end. That deletes the seeded
 
 `record.sh` checks that every PNG is 1440x900 and that `hero.gif` is under 8 MiB. If the GIF is too big, shorten `tapes/hero.tape`. A full run takes several minutes.
 
-Each file in `tapes/` holds only the keystrokes. `record.sh` adds the size, font, theme and the line that starts the app (against `airflow-tui.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
+Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Week. `record.sh` adds the size, font, theme and the line that starts the app (against `airflow-tui.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
 
 vhs sometimes finishes without writing an image and reports no error. `record.sh` tries each tape up to three times.
 
@@ -103,7 +103,7 @@ The demo has 17 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of his
 | `manual_with_params` | Manual only, with declared params |
 | `cleanup_daily`, `digest_weekly`, `billing_monthly` | A `timedelta` schedule, a weekly and a monthly DAG |
 | `paused_legacy` | Paused. It stays paused after `up.sh` |
-| `broken_dag` | Not a DAG. It fails to import, which gives the import error banner |
+| `broken_dag` | Not a DAG. It fails to import, which gives the `broken_dag.py` row at the top of "failing now" |
 
 Tags are a mix of cases (`prices` and `Prices`, `reports` and `REPORTS`) and Jira-like ids (`DEMO-101`). `airflow-tui.yaml` hides the Jira-like ones with `hide_tags_matching`.
 
@@ -114,7 +114,7 @@ Variables: `reports_sites`, `season_end`, `alert_channel`, and `demo_api_key`, w
 ## Gotchas
 
 - Run times are relative to the day you seed. The Week tab's last column is today, so the `weather_hourly` gap moves left each day. Seed again after a few days.
-- Which DAG sits in which list group depends on the live runs. Tapes press `Down` once to reach `reports_ingest`, the second DAG under "failing now". If a tape lands on the wrong DAG, check the order on screen.
+- Which DAG sits in which list group depends on the live runs. `broken_dag.py` is the first row under "failing now", so tapes press `Down` twice to reach `reports_ingest` (after `broken_dag.py` and `mapped_fanout`). If a tape lands on the wrong DAG, check the order on screen.
 - The first keys after the app starts can arrive before the DAG list is drawn. The tapes wait two seconds first.
 - The Airflow image runs as uid 50000. `up.sh` makes `demo/.run/logs` world-writable so it can write logs there.
 - `AIRFLOW_TUI_DEMO_PASSWORD=admin` must be set for every script that starts the app. `record.sh` sets it for you.

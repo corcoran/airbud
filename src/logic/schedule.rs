@@ -84,14 +84,31 @@ pub fn expected_intervals(
     to: DateTime<Utc>,
     anchor: Option<DateTime<Utc>>,
 ) -> Vec<Interval> {
+    first_intervals(s, from, to, anchor, usize::MAX)
+}
+
+/// The first `limit` of `expected_intervals`, without working out the rest.
+fn first_intervals(
+    s: &Schedule,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    anchor: Option<DateTime<Utc>>,
+    limit: usize,
+) -> Vec<Interval> {
     match s {
-        Schedule::Cron { expr, tz } => cron_intervals(expr, *tz, from, to),
-        Schedule::Every(step) => every_intervals(*step, from, to, anchor),
+        Schedule::Cron { expr, tz } => cron_intervals(expr, *tz, from, to, limit),
+        Schedule::Every(step) => every_intervals(*step, from, to, anchor, limit),
         Schedule::Manual | Schedule::Data => Vec::new(),
     }
 }
 
-fn cron_intervals(expr: &str, tz: Tz, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Interval> {
+fn cron_intervals(
+    expr: &str,
+    tz: Tz,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    limit: usize,
+) -> Vec<Interval> {
     let Some(cron) = parse_cron(expr) else {
         return Vec::new();
     };
@@ -103,7 +120,7 @@ fn cron_intervals(expr: &str, tz: Tz, from: DateTime<Utc>, to: DateTime<Utc>) ->
     let mut out = Vec::new();
     for fire in cron.iter_from(local_from, Direction::Forward) {
         let end = fire.with_timezone(&Utc);
-        if end >= to {
+        if end >= to || out.len() >= limit {
             break;
         }
         if end < from || prev.is_some_and(|p| end <= p) {
@@ -123,6 +140,7 @@ fn every_intervals(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     anchor: Option<DateTime<Utc>>,
+    limit: usize,
 ) -> Vec<Interval> {
     let (Some(anchor), Some(step_ms)) = (anchor, step.num_milliseconds().checked_abs()) else {
         return Vec::new();
@@ -143,7 +161,7 @@ fn every_intervals(
         else {
             break;
         };
-        if end >= to {
+        if end >= to || out.len() >= limit {
             break;
         }
         out.push(Interval {
@@ -193,10 +211,17 @@ pub fn first_minute_of_day(
 ) -> Option<i64> {
     use chrono::Timelike;
     let day = day_start.with_timezone(&tz).date_naive();
-    let first = expected_intervals(schedule, day_start, day_start + Duration::hours(25), anchor)
-        .into_iter()
-        .map(|i| i.end.with_timezone(&tz))
-        .find(|end| end.date_naive() == day)?;
+    // Ends only grow, so when the first one is past the day, so is every other
+    let first = first_intervals(
+        schedule,
+        day_start,
+        day_start + Duration::hours(25),
+        anchor,
+        1,
+    )
+    .into_iter()
+    .map(|i| i.end.with_timezone(&tz))
+    .find(|end| end.date_naive() == day)?;
     Some(i64::from(first.hour() * 60 + first.minute()))
 }
 
@@ -205,12 +230,17 @@ pub type OrderKey = (u8, i64, String);
 
 /// Where a DAG sits on the Today and Week screens: frequent DAGs first (by
 /// interval), then unpaused scheduled DAGs by the time of day of their first
-/// run, then the rest by name.
-pub fn order_key(dag: &Dag, schedule: &Schedule, first_minute: Option<i64>) -> OrderKey {
+/// run, then the rest by name. `first_minute` is called only for an unpaused
+/// DAG that is not frequent, since it can cost a search through a day of fire times.
+pub fn order_key(
+    dag: &Dag,
+    schedule: &Schedule,
+    first_minute: impl FnOnce() -> Option<i64>,
+) -> OrderKey {
     let (group, value) = if is_frequent_for_week(schedule) {
         (0, interval_minutes(schedule).unwrap_or(0))
-    } else if let Some(minute) = first_minute
-        && !dag.is_paused
+    } else if !dag.is_paused
+        && let Some(minute) = first_minute()
     {
         (1, minute)
     } else {
@@ -500,6 +530,55 @@ mod tests {
             first_minute_of_day(&every, start, Tz::UTC, Some(start - Duration::hours(2))),
             Some(180)
         );
+    }
+
+    #[test]
+    fn the_first_minute_stops_at_the_first_interval() {
+        let start = Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap();
+        let every_minute = cron("* * * * *", "UTC");
+        assert_eq!(
+            first_minute_of_day(&every_minute, start, Tz::UTC, None),
+            Some(0)
+        );
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            first_minute_of_day(&every_minute, start, Tz::UTC, None);
+        }
+        // Building the whole day takes about 5 ms a call in a debug build
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_order_works_out_the_first_minute_only_when_it_counts() {
+        let dag = |paused: bool| -> Dag {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": paused, "fileloc": "/d.py", "file_token": "t",
+            }))
+            .unwrap()
+        };
+        let asked = std::cell::Cell::new(0);
+        let first = || {
+            asked.set(asked.get() + 1);
+            Some(375)
+        };
+        assert_eq!(
+            order_key(&dag(false), &cron("*/2 * * * *", "UTC"), first),
+            (0, 2, "d".to_string())
+        );
+        assert_eq!(
+            order_key(&dag(true), &cron("15 6 * * *", "UTC"), first),
+            (2, 0, "d".to_string())
+        );
+        assert_eq!(asked.get(), 0);
+        assert_eq!(
+            order_key(&dag(false), &cron("15 6 * * *", "UTC"), first),
+            (1, 375, "d".to_string())
+        );
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

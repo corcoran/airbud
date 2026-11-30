@@ -187,6 +187,17 @@ fn tab_cycles_tags_on_the_dag_list() {
     tui.send("BackTab").unwrap();
     tui.wait_for_runs(SHORT).unwrap();
     assert_eq!(tui.inverse_at("all  "), Some(true), "{}", tui.screen());
+
+    tui.send("Tab").unwrap();
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(150));
+        if tui.inverse_at("all  ") == Some(true) {
+            break;
+        }
+        tui.send("Tab").unwrap();
+    }
+    assert_eq!(tui.inverse_at("all  "), Some(true), "{}", tui.screen());
+    assert_eq!(tag_row(&tui), row, "a full lap keeps the row in order");
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

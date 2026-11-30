@@ -85,7 +85,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             height: 1,
             ..area
         };
-        f.render_widget(Paragraph::new(legend_line(&frame, model.tz)), legend);
+        let width = usize::from(legend.width).saturating_sub(1);
+        f.render_widget(Paragraph::new(legend_line(&frame, model.tz, width)), legend);
     }
 }
 
@@ -141,7 +142,8 @@ fn cells_per_hour(frame: &today::Frame) -> usize {
     (60 / frame.cell_minutes.max(1)).max(1) as usize
 }
 
-/// A label every few hours, set at the cell where the hour starts.
+/// A label every few hours, set at the cell where the hour starts. A label that
+/// would run past the last cell is left out.
 fn hour_labels(frame: &today::Frame, tz: Tz) -> String {
     let per_hour = cells_per_hour(frame);
     let hours_apart = [1, 2, 3, 4, 6, 12, 24]
@@ -150,10 +152,9 @@ fn hour_labels(frame: &today::Frame, tz: Tz) -> String {
         .unwrap_or(24);
     let mut out: Vec<char> = vec![' '; frame.cols];
     for i in (0..frame.cols).step_by(hours_apart * per_hour) {
-        for (j, c) in clock(frame.cell_start(i), tz).chars().enumerate() {
-            if let Some(slot) = out.get_mut(i + j) {
-                *slot = c;
-            }
+        let label: Vec<char> = clock(frame.cell_start(i), tz).chars().collect();
+        if let Some(slots) = out.get_mut(i..i + label.len()) {
+            slots.copy_from_slice(&label);
         }
     }
     out.into_iter().collect()
@@ -229,10 +230,10 @@ fn fit(text: &str, width: usize) -> String {
     }
 }
 
-fn legend_line(frame: &today::Frame, tz: Tz) -> Line<'static> {
+fn legend_line(frame: &today::Frame, tz: Tz, width: usize) -> Line<'static> {
     let key = |ch: &str, color: Color| Span::styled(ch.to_string(), Style::new().fg(color));
     let text = |t: String| Span::styled(t, theme::SECONDARY);
-    Line::from(vec![
+    let spans = vec![
         text(" ".into()),
         key("█", Color::Green),
         text(" ran  ".into()),
@@ -246,7 +247,8 @@ fn legend_line(frame: &today::Frame, tz: Tz) -> Line<'static> {
         text(" runs every few minutes  ".into()),
         key("│", Color::Magenta),
         text(format!(" now {}", clock(frame.now, tz))),
-    ])
+    ];
+    crate::ui::frame::fit_spans(spans, width)
 }
 
 #[cfg(test)]
@@ -476,8 +478,8 @@ mod tests {
             "{}",
             lines[2]
         );
-        // 09:10 is cell 36 of a timeline that starts after the 18-column name and schedule
-        let col = 1 + 18 + 1 + 7 + 1 + 36;
+        // 09:10 is cell 36 of a timeline that starts after the name and schedule
+        let col = 1 + today::layout(100).0 + 1 + 7 + 1 + 36;
         assert_eq!(lines[3].chars().nth(col), Some('┼'), "{}", lines[3]);
     }
 
@@ -485,7 +487,8 @@ mod tests {
     fn rows_show_runs_bands_expected_runs_and_the_now_line() {
         let out = body(&model(), 102, 30);
         let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap().to_string();
-        let timeline = |l: &str| l.chars().skip(1 + 18 + 1 + 7 + 1).collect::<String>();
+        let name = today::layout(100).0;
+        let timeline = |l: &str| l.chars().skip(1 + name + 1 + 7 + 1).collect::<String>();
         let busy = timeline(&row("coast_price_data"));
         assert!(busy.starts_with("▒▒▒"), "{busy}");
         assert_eq!(busy.chars().nth(22), Some('█'), "the 05:30 failure: {busy}");
@@ -559,10 +562,41 @@ mod tests {
     }
 
     #[test]
+    fn nothing_touches_the_right_border_and_hour_labels_are_whole() {
+        for width in [80u16, 120] {
+            let mut m = model();
+            m.nav = crate::model::Nav::new();
+            m.ui.width = width - 2;
+            m.open_tab(crate::model::Tab::Schedule);
+            let lines = crate::ui::testing::main_box_lines(&draw(&m, width, 30));
+            let inner = usize::from(width - 2);
+            for line in &lines {
+                assert!(
+                    line.chars().count() < inner,
+                    "{width}: touches the border: {line}"
+                );
+            }
+            let labels = &lines[3];
+            assert!(labels.contains("00:00"), "{width}: {labels}");
+            for label in labels.split_whitespace() {
+                assert!(
+                    label.len() == 5 && label.as_bytes()[2] == b':',
+                    "{width}: cut label {label:?} in {labels}"
+                );
+            }
+            let legend = lines.last().unwrap();
+            assert!(legend.starts_with(" █ ran  █ failed"), "{width}: {legend}");
+            if width == 80 {
+                assert!(legend.ends_with('…'), "{legend}");
+            }
+        }
+    }
+
+    #[test]
     fn a_narrow_terminal_shrinks_the_name_then_the_cells() {
         let mut m = model();
         m.nav = crate::model::Nav::new();
-        m.ui.width = 80;
+        m.ui.width = 78;
         m.open_tab(crate::model::Tab::Schedule);
         let out = body(&m, 80, 30);
         assert!(out.contains("30 min"), "{out}");

@@ -411,10 +411,11 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                         || matches!(c, Cell::Counts { failed: 1.., .. })
                 });
             let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
-            let first_minute = inp.days.iter().find_map(|d| {
-                first_minute_of_day(&schedule, day_start(*d, inp.tz), inp.tz, anchor)
+            let key = order_key(dag, &schedule, || {
+                inp.days.iter().find_map(|d| {
+                    first_minute_of_day(&schedule, day_start(*d, inp.tz), inp.tz, anchor)
+                })
             });
-            let key = order_key(dag, &schedule, first_minute);
             let row = WeekRow {
                 dag_id: dag.dag_id.clone(),
                 schedule: format!(

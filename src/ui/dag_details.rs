@@ -15,7 +15,7 @@ use crate::logic::grid::{
 use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
-use crate::ui::frame::fit_spans;
+use crate::ui::frame::{Keep, fit_spans};
 use crate::ui::{details_panel, theme};
 
 /// Rows above the tasks: dates, bars, durations, spacer, run row.
@@ -86,7 +86,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         .map_or(0, |d| d.order.len());
     let (grid, panel) = boxes(area, head_rows(model), tasks);
     let (title, _) = crate::ui::frame::main_title(model);
-    let inner = crate::ui::frame::render_box(f, grid, title, None, true);
+    let inner = crate::ui::frame::render_box(f, grid, title, None, true, Keep::Left);
     f.render_widget(
         Paragraph::new(lines(model, inner.width, inner.height)),
         inner,

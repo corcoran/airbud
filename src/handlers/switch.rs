@@ -33,6 +33,9 @@ pub fn switch_instance(model: &mut Model, index: usize) {
     model.code = CodeState::default();
     model.resume = Some(Resume::default());
     resume(model);
+    if model.selected_is_live() {
+        crate::handlers::failure::request_lines(model);
+    }
 }
 
 /// Checks the kept screens against the selected instance's data and sends
@@ -726,5 +729,42 @@ mod tests {
             assert_eq!(m.nav.stack(tab).len(), 1, "{tab:?} sits at its root");
         }
         assert!(toasts(&m).is_empty());
+    }
+
+    #[test]
+    fn a_switch_asks_for_failure_lines_of_a_loaded_instance_at_once() {
+        let mut m = model();
+        loaded(&mut m, 1, &["etl"]);
+        let failed: DagRun = serde_json::from_value(serde_json::json!({
+            "dag_id": "etl", "dag_run_id": "r9", "state": "failed", "run_type": "scheduled",
+            "logical_date": "2026-11-28T00:00:00Z", "end_date": "2026-11-28T01:00:00Z",
+        }))
+        .unwrap();
+        m.instances[1]
+            .recent_runs
+            .insert("etl".into(), vec![failed]);
+        switch_instance(&mut m, 1);
+        let background: Vec<(usize, Request)> = std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Background { instance, request } => Some((instance, request)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            background.iter().any(|(i, r)| *i == 1
+                && matches!(r, Request::LoadFailedTask { dag_id, run_id } if dag_id == "etl" && run_id == "r9")),
+            "{background:?}"
+        );
+
+        let mut m = model();
+        m.instances[1].dags = vec![dag("etl")];
+        switch_instance(&mut m, 1);
+        assert!(
+            !m.outbox
+                .iter()
+                .any(|c| matches!(c, WorkerCommand::Background { .. })),
+            "an instance without a list waits for it"
+        );
     }
 }

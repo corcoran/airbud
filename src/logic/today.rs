@@ -14,8 +14,8 @@ use crate::logic::schedule::{
 pub const CELL_OPTIONS: [i64; 4] = [5, 15, 30, 60];
 /// What the default window has to show.
 const DEFAULT_WINDOW_MINUTES: i64 = 18 * 60;
-/// Columns around the timeline: a margin, the name, the schedule and two gaps.
-const FIXED_COLUMNS: usize = 1 + SCHEDULE_WIDTH + 2;
+/// Columns around the name and the timeline: a margin on each side, the schedule and two gaps.
+const FIXED_COLUMNS: usize = 1 + SCHEDULE_WIDTH + 2 + 1;
 pub const NAME_WIDTH: usize = 32;
 pub const MIN_NAME_WIDTH: usize = 16;
 pub const SCHEDULE_WIDTH: usize = 7;
@@ -318,7 +318,6 @@ pub fn build_rows(
             // A cron time means nothing until the DAG's zone is known
             let zone_unknown =
                 zone_name.is_none() && matches!(schedule, Schedule::Cron { .. }) && !band;
-            // A paused DAG expects nothing
             // A schedule with no known zone is parsed as UTC, so the row sits
             // where it will unless its real zone differs.
             let anchor = [&window, &recent]
@@ -327,8 +326,10 @@ pub fn build_rows(
                 .flatten()
                 .filter_map(|r| r.data_interval_end)
                 .max();
-            let first_minute = first_minute_of_day(&schedule, today_start, tz, anchor);
-            let key = order_key(dag, &schedule, first_minute);
+            let key = order_key(dag, &schedule, || {
+                first_minute_of_day(&schedule, today_start, tz, anchor)
+            });
+            // A paused DAG, or a cron DAG whose zone is not known, expects nothing
             let expects = if dag.is_paused || zone_unknown {
                 Schedule::Manual
             } else {

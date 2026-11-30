@@ -177,7 +177,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("+/-", "zoom", "show less or more time per column"),
             hint("t", "today", "go back to the current time"),
             hint("Tab", "week", "switch to the week view"),
-            hint("⏎", "open run", "open the run under the cursor"),
+            hint(
+                "⏎",
+                "open run",
+                "open the latest or running run of that DAG",
+            ),
             hint(up_down, "rows", "move between DAGs"),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
@@ -194,13 +198,13 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("⏎", "view", "open the variable"),
             WEB,
             hint(up_down, "move", "move (PgUp/PgDn page, g/G first or last)"),
-            hint("r", "reveal", "show or hide hidden values"),
+            hint("r", "reveal", "reveal the selected value"),
             hint("y", "copy", "copy the value"),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
         ScreenKind::VariableDetail => vec![
             hint(up_down, "scroll", "scroll the value"),
-            hint("r", "reveal", "show or hide a hidden value"),
+            hint("r", "reveal", "reveal the hidden value"),
             hint("y", "copy value", "copy the value"),
         ],
         ScreenKind::Connections => vec![
@@ -211,7 +215,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::ConnectionDetail => vec![
             hint(up_down, "scroll", "scroll the fields"),
-            hint("r", "reveal", "show or hide hidden fields"),
+            hint("r", "reveal", "reveal the hidden fields"),
         ],
         ScreenKind::Startup => vec![
             hint("i", "next instance", "check the next instance"),
@@ -489,5 +493,31 @@ mod tests {
                 + 2 * row.len().saturating_sub(1);
             assert!(width <= 80 + 2, "{row:?}");
         }
+    }
+
+    #[test]
+    fn help_says_what_r_and_enter_really_do() {
+        let help = |kind: ScreenKind, keys: &str| {
+            screen_keys(kind, false)
+                .into_iter()
+                .find(|h| h.keys == keys)
+                .map(|h| h.help)
+        };
+        assert_eq!(
+            help(ScreenKind::Variables, "r"),
+            Some("reveal the selected value")
+        );
+        assert_eq!(
+            help(ScreenKind::VariableDetail, "r"),
+            Some("reveal the hidden value")
+        );
+        assert_eq!(
+            help(ScreenKind::ConnectionDetail, "r"),
+            Some("reveal the hidden fields")
+        );
+        assert_eq!(
+            help(ScreenKind::Today, "⏎"),
+            Some("open the latest or running run of that DAG")
+        );
     }
 }

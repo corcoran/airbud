@@ -49,7 +49,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         )
     });
     let (title, _) = crate::ui::frame::main_title(model);
-    let inner = crate::ui::frame::render_box(f, source, title, lines_shown, !focus_imports);
+    let inner = crate::ui::frame::render_box(
+        f,
+        source,
+        title,
+        lines_shown,
+        !focus_imports,
+        crate::ui::frame::Keep::Left,
+    );
     let [body, hint] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
         .areas(crate::ui::frame::pad(inner));
     code.height.set(usize::from(body.height));
@@ -65,8 +72,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     f.render_widget(Paragraph::new(left), hint);
 
     if let Some(side) = side {
-        let inner =
-            crate::ui::frame::render_box(f, side, Line::raw("Local imports"), None, focus_imports);
+        let inner = crate::ui::frame::render_box(
+            f,
+            side,
+            Line::raw("Local imports"),
+            None,
+            focus_imports,
+            crate::ui::frame::Keep::Left,
+        );
         let inner = crate::ui::frame::pad(inner);
         f.render_widget(
             Paragraph::new(import_rows(

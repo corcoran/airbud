@@ -127,3 +127,89 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
         .unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
+
+#[test]
+#[ignore]
+fn y_on_the_connections_list_copies_no_variable() {
+    let (mut tui, cache) = spawn("connections-y");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("3").unwrap();
+    tui.wait_for("demo_api_key", WAIT).unwrap();
+    tui.send("4").unwrap();
+    tui.wait_for("warehouse", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    for _ in 0..3 {
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        tui.send("y").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    let screen = tui.screen();
+    assert!(!screen.contains("Copied"), "{screen}");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn the_notes_wrap_inside_the_box_at_80_by_24() {
+    let cache =
+        std::env::temp_dir().join(format!("airflow-tui-e2e-notes-80-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        80,
+        24,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("failing now", WAIT).unwrap();
+    for (key, first, last) in [
+        ("3", "Values come", "here."),
+        ("4", "Anything kept", "here"),
+    ] {
+        tui.send(key).unwrap();
+        tui.wait_for(first, WAIT).unwrap();
+        tui.wait_gone("loading…", WAIT).unwrap();
+        let screen = tui.screen();
+        let lines: Vec<&str> = screen.lines().collect();
+        let start = lines.iter().position(|l| l.contains(first)).unwrap();
+        let end = start
+            + lines[start..]
+                .iter()
+                .position(|l| l.starts_with('└'))
+                .unwrap();
+        assert!(end > start + 1, "the note wraps at 80 columns:\n{screen}");
+        for line in &lines[start..end] {
+            assert!(line.starts_with("│ "), "{screen}");
+            assert!(line.ends_with(" │"), "{screen}");
+        }
+        assert!(lines[end - 1].contains(last), "{screen}");
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
+    let (mut tui, cache) = spawn("help-wording");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("3").unwrap();
+    tui.wait_for("demo_api_key", WAIT).unwrap();
+    tui.send("?").unwrap();
+    tui.wait_for("reveal the selected value", Duration::from_secs(5))
+        .unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("reveal the selected value", Duration::from_secs(5))
+        .unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("?").unwrap();
+    tui.wait_for(
+        "open the latest or running run of that DAG",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

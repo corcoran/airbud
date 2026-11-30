@@ -64,7 +64,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
         .min(lines.len().saturating_sub(room));
     model.ui.panel_scroll.set(top);
     let more = (lines.len() > room).then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
-    let inner = crate::ui::frame::render_box(f, area, Line::raw(content.title), more, focused);
+    let inner = crate::ui::frame::render_box(
+        f,
+        area,
+        Line::raw(content.title),
+        more,
+        focused,
+        crate::ui::frame::Keep::Right,
+    );
     let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
     f.render_widget(Paragraph::new(shown), inner);
 }
@@ -544,6 +551,19 @@ mod tests {
         assert!(scrolled < 30 * 5, "clamped to the content: {scrolled}");
         press(&mut m, KeyCode::PageUp);
         assert_eq!(m.ui.panel_scroll.get(), scrolled.saturating_sub(5));
+    }
+
+    #[test]
+    fn the_scroll_hint_stays_when_the_title_is_long() {
+        let mut m = details_model();
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Run(0);
+        }
+        let out = render_to_string(40, 8, |f| render(f, f.area(), &m, true));
+        let top = out.lines().next().unwrap();
+        assert!(top.contains(" PgUp/PgDn scroll "), "{top}");
+        assert!(top.starts_with("┌ Run 2026-11-2"), "{top}");
+        assert!(top.contains('…'), "{top}");
     }
 
     #[test]

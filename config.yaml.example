@@ -3,7 +3,7 @@
 #   macOS:   ~/Library/Application Support/airflow-tui/config.yaml
 # Only `instances` is required. Every other setting shows its default.
 
-# Your Airflow instances. The order here is the order of the instance bar.
+# Your Airflow instances. The order here is the order of the instance list (`I`) and of Alt-1 to Alt-9.
 instances:
   # An Amazon MWAA environment. airflow-tui uses your normal AWS login.
   # It never asks for or stores AWS credentials.

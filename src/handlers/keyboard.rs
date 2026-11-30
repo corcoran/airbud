@@ -343,17 +343,27 @@ fn instances_key(model: &mut Model, code: KeyCode) {
 
 fn cycle_tag(model: &mut Model, step: i32) {
     let next = crate::logic::tags::cycle(&model.tag_row(), model.tags.filter.as_deref(), step);
-    set_tag_filter(model, next);
+    filter_to(model, next, false);
 }
 
+/// Filters to `tag` and puts it first in the row once the filter is cleared.
 fn set_tag_filter(model: &mut Model, tag: Option<String>) {
+    filter_to(model, tag, true);
+}
+
+/// Tab must not touch recency, or each lap would leave the row reversed.
+fn filter_to(model: &mut Model, tag: Option<String>, remember: bool) {
     model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
     match tag {
         Some(tag) => {
             if model.tags.filter.is_none() {
                 model.tags.frozen = Some(model.tag_row().into_iter().map(|(l, _)| l).collect());
             }
-            model.tags.pick(&tag);
+            if remember {
+                model.tags.pick(&tag);
+            } else {
+                model.tags.filter = Some(tag);
+            }
         }
         None => {
             model.tags.filter = None;
@@ -1501,9 +1511,39 @@ mod tests {
         press(&mut m, KeyCode::BackTab);
         press(&mut m, KeyCode::Tab);
         assert_eq!(m.tags.filter.as_deref(), Some("prices"));
-        // Clearing the filter lets the tag used last come first.
         press(&mut m, KeyCode::Esc);
         assert_eq!(m.tags.filter, None);
+        assert_eq!(row_names(&m), ["reports", "prices"]);
+    }
+
+    #[test]
+    fn a_full_tab_lap_leaves_the_row_as_it_was() {
+        let mut m = tagged();
+        let before = row_names(&m);
+        for _ in 0..=before.len() {
+            press(&mut m, KeyCode::Tab);
+        }
+        assert_eq!(m.tags.filter, None);
+        assert_eq!(row_names(&m), before);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.tags.filter.as_deref(), Some(before[0].as_str()));
+        press(&mut m, KeyCode::Esc);
+        for _ in 0..=before.len() {
+            press(&mut m, KeyCode::BackTab);
+        }
+        assert_eq!(row_names(&m), before, "a Shift-Tab lap too");
+        assert!(m.tags.recent.is_empty());
+    }
+
+    #[test]
+    fn a_tag_picked_from_the_hash_list_comes_first_once_cleared() {
+        let mut m = tagged();
+        press(&mut m, KeyCode::Char('#'));
+        press(&mut m, KeyCode::End);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.tags.filter.as_deref(), Some("prices"));
+        assert_eq!(row_names(&m), ["reports", "prices"]);
+        press(&mut m, KeyCode::Esc);
         assert_eq!(row_names(&m), ["prices", "reports"]);
     }
 

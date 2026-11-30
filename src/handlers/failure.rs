@@ -16,7 +16,11 @@ pub fn request_lines(model: &mut Model) {
     let Some(instance) = model.instances.get_mut(selected) else {
         return;
     };
-    let failed = failed_runs(&instance.dags, &instance.recent_runs);
+    let failed = failed_runs(
+        &instance.dags,
+        &instance.recent_runs,
+        &instance.import_errors,
+    );
     instance.failure_lines.retain(|key, _| failed.contains(key));
     let mut asked = Vec::new();
     for key in failed.into_iter().take(MAX_LINES) {

@@ -323,12 +323,26 @@ fn import_detail<'a>(line: Option<u32>, message: &str, width: usize) -> Line<'a>
     Line::styled(fit(&text, width).trim_end().to_string(), theme::SECONDARY)
 }
 
-/// The line under a failing DAG: the failed task and its error, or the import error.
+/// The line under a failing DAG: its import error, or else the failed task and its error.
 fn dag_detail<'a>(row: &DagRow, model: &Model, width: usize) -> Option<Line<'a>> {
     if row.group != DagGroup::FailingNow {
         return None;
     }
     let instance = model.selected_instance()?;
+    let import_error = row
+        .import_error
+        .then(|| {
+            let dag = instance.dags.iter().find(|d| d.dag_id == row.dag_id)?;
+            instance
+                .import_errors
+                .iter()
+                .find(|e| e.filename == dag.fileloc)
+        })
+        .flatten();
+    if let Some(error) = import_error {
+        let summary = import_summary(error, instance.remote_dags.as_deref());
+        return Some(import_detail(summary.line, &summary.message, width));
+    }
     let failed_run = (!row.paused)
         .then(|| instance.recent_runs.get(&row.dag_id))
         .flatten()
@@ -340,24 +354,15 @@ fn dag_detail<'a>(row: &DagRow, model: &Model, width: usize) -> Option<Line<'a>>
                 .get(&(row.dag_id.clone(), run.dag_run_id.clone()))
         })
         .filter(|line| line.task.is_some());
-    if let Some(FailureLine {
+    let Some(FailureLine {
         task: Some(task),
         error,
         ..
     }) = line
-    {
-        return Some(failure_detail(task, error.as_deref(), width));
-    }
-    if !row.import_error {
+    else {
         return None;
-    }
-    let dag = instance.dags.iter().find(|d| d.dag_id == row.dag_id)?;
-    let error = instance
-        .import_errors
-        .iter()
-        .find(|e| e.filename == dag.fileloc)?;
-    let summary = import_summary(error, instance.remote_dags.as_deref());
-    Some(import_detail(summary.line, &summary.message, width))
+    };
+    Some(failure_detail(task, error.as_deref(), width))
 }
 
 /// `↳ task: error` with the task part dim, or `↳ task failed` while there is no error.
@@ -893,6 +898,30 @@ mod tests {
             lines[at + 1].contains("    ↳ line 4: NameError: name 'x' is not defined"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn an_import_error_wins_over_a_failed_task() {
+        let mut m = with_failures();
+        m.instances[0].import_errors.push(
+            serde_json::from_value(serde_json::json!({
+                "filename": "/opt/airflow/dags/daily_raw_ingestion.py",
+                "stack_trace": "Traceback (most recent call last):\n  File \"/opt/airflow/dags/daily_raw_ingestion.py\", line 9, in <module>\n    import nope\nModuleNotFoundError: No module named 'nope'\n",
+                "timestamp": null,
+            }))
+            .unwrap(),
+        );
+        let out = body(&m, 120, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("daily_raw_ingestion"))
+            .unwrap();
+        assert!(
+            lines[at + 1].contains("↳ line 9: ModuleNotFoundError: No module named 'nope'"),
+            "{out}"
+        );
+        assert!(!out.contains("↳ load_rows"), "{out}");
     }
 
     #[test]

@@ -180,3 +180,70 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
     tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+#[ignore]
+fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
+    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-log-80-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        80,
+        24,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
+        .unwrap();
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("load_rows", WAIT).unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("l").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+    tui.wait_for("failed after", WAIT).unwrap();
+
+    let screen = tui.screen();
+    let title = screen
+        .lines()
+        .find(|l| l.starts_with("┌ DAGs ▸ reports_ingest"))
+        .unwrap();
+    assert!(title.contains(" failed after "), "{screen}");
+    let hint = screen
+        .lines()
+        .find(|l| l.contains("underlined paths map to"))
+        .unwrap();
+    assert!(hint.contains("…  line 1 of "), "{screen}");
+    assert!(hint.ends_with(" │"), "{screen}");
+
+    // A finished task stops following after one poll, so either can be on screen.
+    tui.send("f").unwrap();
+    let following = |screen: &str| {
+        screen.lines().any(|l| {
+            l.starts_with("┌ DAGs ▸ reports_ingest")
+                && l.contains(" failed after ")
+                && l.ends_with(" · following ┐")
+        })
+    };
+    let seen = (0..100).any(|_| {
+        let screen = tui.screen();
+        let ok = following(&screen) || screen.contains("Stopped following.");
+        if !ok {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ok
+    });
+    assert!(seen, "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}

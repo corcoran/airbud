@@ -179,3 +179,49 @@ fn week_shows_planted_cases() {
         .unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
+
+#[test]
+#[ignore]
+fn today_at_80_by_24_keeps_off_the_right_border() {
+    let cache =
+        std::env::temp_dir().join(format!("airflow-tui-e2e-today-80-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        80,
+        24,
+        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.wait_for("reports_ingest", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let screen = tui.screen();
+    let lines: Vec<&str> = screen.lines().collect();
+    let top = lines
+        .iter()
+        .position(|l| l.starts_with("┌ Schedule"))
+        .unwrap();
+    let bottom = lines.iter().position(|l| l.starts_with("┌ Keys")).unwrap() - 1;
+    for line in &lines[top + 1..bottom] {
+        let chars: Vec<char> = line.chars().collect();
+        assert_eq!(chars.len(), 80, "{screen}");
+        assert_eq!(chars[78], ' ', "touches the border:\n{screen}");
+    }
+    let labels = lines[top + 4];
+    let labels = labels.trim_matches(['│', ' ']);
+    assert!(labels.contains("00:00"), "{screen}");
+    for label in labels.split_whitespace() {
+        assert!(
+            label.len() == 5 && label.as_bytes()[2] == b':',
+            "{label:?}\n{screen}"
+        );
+    }
+    let legend = lines[bottom - 1];
+    assert!(legend.contains("█ ran") && legend.contains('…'), "{screen}");
+    let _ = std::fs::remove_dir_all(cache);
+}

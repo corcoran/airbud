@@ -85,32 +85,43 @@ impl Model {
         }
     }
 
+    /// The selected instance has a DAG list from Airflow, and its last refresh worked.
+    pub fn selected_is_live(&self) -> bool {
+        self.selected_instance()
+            .is_some_and(|i| i.last_refreshed.is_some() && !i.cached && !i.stale)
+    }
+
     /// `prefetch` for an instance that is already loaded and live. One that
     /// is not waits for its first DAG list.
     pub fn prefetch_if_live(&mut self) {
-        let live = self
-            .selected_instance()
-            .is_some_and(|i| i.last_refreshed.is_some() && !i.cached && !i.stale);
-        if live {
+        if self.selected_is_live() {
             self.prefetch();
         }
     }
 
-    /// The DAG under the cursor on a DAG list, Today or Week row.
+    /// The DAG under the cursor on a DAG list, Today or Week row. Today and
+    /// Week show every DAG, so a chosen one that still exists is the answer
+    /// without building their rows.
     fn cursor_dag(&self) -> Option<String> {
         if self.shows_startup() {
             return None;
         }
+        let chosen = |id: &Option<String>| {
+            id.clone().filter(|id| {
+                self.selected_instance()
+                    .is_some_and(|i| i.dags.iter().any(|d| d.dag_id == *id))
+            })
+        };
         match self.nav.base() {
             Screen::DagList { .. } => self.selected_dag_id(),
-            Screen::Today { .. } => {
+            Screen::Today { .. } => chosen(&self.ui.today_selected).or_else(|| {
                 let rows = self.today_rows_now();
                 rows.get(self.today_cursor(&rows)).map(|r| r.dag_id.clone())
-            }
-            Screen::Week { .. } => {
+            }),
+            Screen::Week { .. } => chosen(&self.ui.week_selected).or_else(|| {
                 let rows = self.week_rows();
                 rows.get(self.week_cursor(&rows)).map(|r| r.dag_id.clone())
-            }
+            }),
             _ => None,
         }
     }
@@ -118,10 +129,12 @@ impl Model {
     /// Follows the cursor. After it has stayed on one DAG for `REST`, that
     /// DAG's view loads go out in the background, unless they are fresh.
     pub fn tick_rest(&mut self) {
-        let live = self
-            .selected_instance()
-            .is_some_and(|i| i.last_refreshed.is_some() && !i.cached);
-        let Some(dag_id) = self.cursor_dag().filter(|_| live) else {
+        let dag_id = if self.selected_is_live() {
+            self.cursor_dag()
+        } else {
+            None
+        };
+        let Some(dag_id) = dag_id else {
             self.rest = None;
             return;
         };
@@ -320,6 +333,74 @@ mod tests {
         m.now = at(5);
         m.tick();
         assert!(lanes(&mut m).is_empty(), "once per rest");
+    }
+
+    #[test]
+    fn a_stale_instance_gets_no_cursor_rest_loads() {
+        let mut m = model();
+        rested(&mut m);
+        m.instances[0].stale = true;
+        m.tick();
+        m.now = at(1);
+        m.tick();
+        assert!(lanes(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_resting_cursor_on_today_or_week_uses_the_selected_dag_without_building_rows() {
+        let mut m = model();
+        let dags: Vec<Dag> = (0..150)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "dag_id": format!("d{i:03}"), "is_paused": false, "fileloc": "/x.py",
+                    "file_token": "t",
+                    "schedule_interval": {"__type": "CronExpression", "value": "*/2 * * * *"},
+                }))
+                .unwrap()
+            })
+            .collect();
+        feed(
+            &mut m,
+            0,
+            ResponseBody::DagList {
+                dags,
+                import_errors: vec![],
+            },
+        );
+        m.instances[0].last_refreshed = Some(m.now);
+        for (key, tab) in [('2', None), ('2', Some(crossterm::event::KeyCode::Tab))] {
+            m.open_tab(Tab::Dags);
+            crate::handlers::keyboard::handle_key(
+                &mut m,
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(key),
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+            );
+            if let Some(code) = tab {
+                crate::handlers::keyboard::handle_key(
+                    &mut m,
+                    crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
+                );
+            }
+            m.ui.today_selected = Some("d120".into());
+            m.ui.week_selected = Some("d120".into());
+            m.rest = None;
+            lanes(&mut m);
+            let started = std::time::Instant::now();
+            for step in 0..50 {
+                m.now = at(0) + Duration::milliseconds(100 * step);
+                m.tick_rest();
+            }
+            let took = started.elapsed();
+            let sent = background(&mut m);
+            assert!(
+                !sent.is_empty() && sent.iter().all(|r| is_dag_load(r, "d120")),
+                "{sent:?}"
+            );
+            // Building 150 rows takes over 10 ms a tick in a debug build
+            assert!(took < std::time::Duration::from_millis(100), "{took:?}");
+        }
     }
 
     #[test]

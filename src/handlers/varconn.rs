@@ -187,6 +187,9 @@ fn copy(model: &mut Model) {
         }) => (variable.clone(), *revealed),
         Some(Detail::Connection { .. }) => return,
         None => {
+            if !matches!(model.nav.base(), Screen::Variables { .. }) {
+                return;
+            }
             let Loaded::Ready(variables) = &model.varconn.variables else {
                 return;
             };
@@ -424,6 +427,26 @@ mod tests {
         assert_eq!(
             m.ui.terminal_requests.last(),
             Some(&TerminalRequest::Copy("#data-alerts".into()))
+        );
+    }
+
+    #[test]
+    fn y_on_the_connections_list_copies_nothing() {
+        let mut m = with_variables();
+        ch(&mut m, '4');
+        respond(
+            &mut m,
+            0,
+            ResponseBody::Connections(vec![connection("warehouse", None), connection("aws", None)]),
+        );
+        press(&mut m, KeyCode::Down);
+        assert!(matches!(m.varconn.variables, Loaded::Ready(_)));
+        ch(&mut m, 'y');
+        assert!(m.ui.terminal_requests.is_empty());
+        assert!(
+            m.ui.toasts.iter().all(|t| !t.message.starts_with("Copied")),
+            "{:?}",
+            m.ui.toasts
         );
     }
 

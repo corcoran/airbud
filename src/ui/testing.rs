@@ -148,7 +148,7 @@ pub fn details_model() -> crate::model::Model {
     m
 }
 
-/// Fails when any cell that shows a character is drawn in `theme::GRAY`.
+/// Fails when any cell that shows a character is drawn in ANSI dark gray (`Color::DarkGray`).
 #[cfg(test)]
 pub fn assert_no_dark_gray_text(buffer: &Buffer, screen: &str) {
     for y in 0..buffer.area.height {

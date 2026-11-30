@@ -55,13 +55,18 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     };
     f.render_widget(Paragraph::new(shown), body);
 
+    let at = (log.loaded && !log.lines.is_empty())
+        .then(|| format!("line {} of {}", log.cursor + 1, log.lines.len()));
+    let room = width.saturating_sub(at.as_ref().map_or(0, |a| a.chars().count() + 2));
     let left = match (&log.error, log.loaded) {
-        (Some(error), true) => Line::styled(error.clone(), theme::WARNING),
-        _ => Line::styled(map_hint(model), theme::SECONDARY),
+        (Some(error), true) => Span::styled(error.clone(), theme::WARNING),
+        _ => Span::styled(map_hint(model), theme::SECONDARY),
     };
-    f.render_widget(Paragraph::new(left), hint);
-    if log.loaded && !log.lines.is_empty() {
-        let at = format!("line {} of {}", log.cursor + 1, log.lines.len());
+    f.render_widget(
+        Paragraph::new(crate::ui::frame::fit_spans(vec![left], room)),
+        hint,
+    );
+    if let Some(at) = at {
         f.render_widget(
             Paragraph::new(Line::styled(at, theme::SECONDARY)).alignment(Alignment::Right),
             hint,
@@ -370,6 +375,39 @@ mod tests {
         let mut m = opened(TRACE);
         m.log.follow = true;
         assert!(full(&m, 100, 24).contains("following"));
+    }
+
+    #[test]
+    fn at_80_by_24_the_hint_gives_way_to_the_line_count() {
+        let mut m = opened(TRACE);
+        m.instances[0].source = Some(crate::config::SourceConfig {
+            dags: "demo/dags".into(),
+            remote_dags: None,
+            paths: Vec::new(),
+        });
+        let out = full(&m, 80, 24);
+        let hint = out
+            .lines()
+            .find(|l| l.contains("underlined paths map to demo/dags"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(hint.ends_with("…  line 1 of 9 │"), "{hint}");
+    }
+
+    #[test]
+    fn at_80_columns_a_long_title_gives_way_to_the_status() {
+        let mut m = opened(TRACE);
+        if let Screen::TaskLog { key, .. } = m.nav.base_mut() {
+            key.task_id = "transform_and_load_customer_orders_daily".into();
+        }
+        m.log.ti_state = Some(crate::airflow::types::TiState::Running);
+        m.log.follow = true;
+        let out = full(&m, 80, 24);
+        let top = out
+            .lines()
+            .find(|l| l.starts_with("┌ DAGs ▸ d ▸"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(top.ends_with(" running · following ┐"), "{top}");
+        assert!(top.contains('…'), "{top}");
     }
 
     #[test]

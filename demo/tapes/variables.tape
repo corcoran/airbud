@@ -1,5 +1,5 @@
 # Variables. The key with "api_key" in its name is hidden until you press r.
-Type "v"
+Type "3"
 Sleep 2s
 Down
 Sleep 300ms

@@ -1,4 +1,4 @@
 # Schedule view, Today tab.
-Type "s"
+Type "2"
 Sleep 3s
 Screenshot @OUT@/today.png

@@ -188,6 +188,29 @@ fn sigterm_restores_the_terminal_and_exits_cleanly() {
 }
 
 #[test]
+fn a_long_instance_name_at_62_columns_gets_the_number_tabs() {
+    let dir = std::env::temp_dir().join(format!(
+        "airflow-tui-e2e-longname-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        "instances:\n  - name: production-eu\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+    )
+    .unwrap();
+    let mut tui = spawn_with(&config.to_string_lossy(), 62, 20);
+    tui.wait_for("production-eu", WAIT).unwrap();
+    let top = tui.screen().lines().nth(1).unwrap_or_default().to_string();
+    assert!(top.starts_with("│ 1 2 3 4  "), "{top}");
+    assert!(top.contains("  production-eu"), "{top}");
+    drop(tui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn small_terminal_does_not_crash() {
     let mut tui = spawn(40, 10);
     std::thread::sleep(Duration::from_secs(1));
