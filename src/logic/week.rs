@@ -7,8 +7,8 @@ use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::cache::DayCounts;
 use crate::logic::format::{clock, schedule_short};
 use crate::logic::schedule::{
-    Interval, OrderKey, Schedule, expected_intervals, first_minute_of_day, is_frequent_for_week,
-    is_late, order_key,
+    Interval, OrderKey, Schedule, expected_intervals, is_frequent_for_week, is_late, order_key,
+    order_minute,
 };
 use crate::logic::today::{Zone, day_start, schedule_of};
 
@@ -412,9 +412,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                 });
             let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
             let key = order_key(dag, &schedule, || {
-                inp.days.iter().find_map(|d| {
-                    first_minute_of_day(&schedule, day_start(*d, inp.tz), inp.tz, anchor)
-                })
+                order_minute(&schedule, inp.now, inp.tz, anchor)
             });
             let row = WeekRow {
                 dag_id: dag.dag_id.clone(),

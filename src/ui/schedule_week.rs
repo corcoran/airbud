@@ -503,8 +503,8 @@ mod tests {
                 "weather_historical_daily",
                 "daily_dwh_raw_ingestion",
                 "internal_timescaledb_daily_back…",
-                "daily_dwh_transform_staging",
                 "isle_price_plan",
+                "daily_dwh_transform_staging",
                 "manual_only",
                 "weather_sync_forecast_paused",
             ]

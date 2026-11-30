@@ -16,8 +16,8 @@ expression: "draw(&model(), 120, 30)"
 │ weather_historical_daily        02:05   02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:05 ✓    02:30 ◷    02:05 ✓    │
 │ daily_dwh_raw_ingestion         06:00   06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✗    06:00 ✓    06:00 ✗    │
 │ internal_timescaledb_daily_bac… 06:00   06:00 ✓    06:00 ✓    missed     06:00 ✓    06:00 ✓    06:00 ✓    06:00 ✓    │
-│ daily_dwh_transform_staging     10:00   10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ░    │
 │ isle_price_plan                 monthly ·          ·          ·          ·          ·          ·          next Dec 1 │
+│ daily_dwh_transform_staging     10:00   10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ✓    10:00 ░    │
 │ manual_only                     manual  ·          ·          ·          ·          ·          ·          ·          │
 │ weather_sync_forecast_paused    04:00   ·          ·          ·          ·          ·          ·          ·          │
 │                                                                                                                      │

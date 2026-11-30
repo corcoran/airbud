@@ -135,6 +135,40 @@ fn today_rows_keep_their_order_when_the_window_moves() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+/// The DAG names on the first `rows` rows, once two reads half a second apart
+/// agree and no zone is still loading.
+fn settled_names(tui: &Tui, rows: usize) -> Vec<String> {
+    let names = |tui: &Tui| -> Vec<String> { (0..rows).map(|n| row_name(tui, n)).collect() };
+    let mut before = names(tui);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = names(tui);
+        let settled = now == before && !tui.screen().contains('~');
+        before = now;
+        if settled {
+            break;
+        }
+    }
+    before
+}
+
+#[test]
+#[ignore]
+fn today_and_week_list_the_dags_in_one_order() {
+    let (mut tui, cache) = spawn("today-week-order");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_for("weather_6h", WAIT).unwrap();
+    let today = settled_names(&tui, 17);
+    assert!(today.iter().all(|n| !n.is_empty()), "{}", tui.screen());
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    assert_eq!(settled_names(&tui, 17), today, "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
 #[test]
 #[ignore]
 fn arrow_keys_move_the_window_by_an_hour() {

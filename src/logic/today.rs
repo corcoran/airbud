@@ -6,8 +6,8 @@ use chrono_tz::Tz;
 use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::logic::format::schedule_short;
 use crate::logic::schedule::{
-    OrderKey, Schedule, expected_intervals, first_minute_of_day, is_band, median_duration,
-    order_key, parse_schedule,
+    OrderKey, Schedule, expected_intervals, is_band, median_duration, order_key, order_minute,
+    parse_schedule,
 };
 
 /// Cell sizes the `+` and `-` keys step through.
@@ -304,7 +304,6 @@ pub fn build_rows(
     tz: Tz,
 ) -> Vec<Row> {
     let none: Vec<DagRun> = Vec::new();
-    let today_start = midnight(frame.now, tz);
     let rows: Vec<(Row, OrderKey)> = dags
         .iter()
         .map(|dag| {
@@ -327,7 +326,7 @@ pub fn build_rows(
                 .filter_map(|r| r.data_interval_end)
                 .max();
             let key = order_key(dag, &schedule, || {
-                first_minute_of_day(&schedule, today_start, tz, anchor)
+                order_minute(&schedule, frame.now, tz, anchor)
             });
             // A paused DAG, or a cron DAG whose zone is not known, expects nothing
             let expects = if dag.is_paused || zone_unknown {
@@ -951,6 +950,50 @@ mod tests {
             week,
             order_at(&frame(utc(9, 10)), &dags, Tz::UTC, &HashMap::new())
         );
+    }
+
+    #[test]
+    fn week_and_today_agree_for_weekday_weekly_and_monthly_dags() {
+        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        // 2026-11-28 is a Saturday: the weekday DAG has no run today, and the
+        // monthly one has none in the week shown
+        let dags = dags_of(&[
+            ("weekdays", Some("0 6 * * 1-5"), false),
+            ("weekly", Some("0 17 * * 0"), false),
+            ("monthly", Some("0 4 1 * *"), false),
+            ("twice", Some("0 7,19 * * *"), false),
+            ("daily", Some("30 6 * * *"), false),
+        ]);
+        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
+        });
+        let runs = HashMap::new();
+        let zone = |_: &str| Zone::Known("UTC".to_string());
+        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let week_at = |now| {
+            let inp = Inputs {
+                days,
+                tz: Tz::UTC,
+                now,
+                late_after_minutes: 10,
+                loaded: Some((Utc.with_ymd_and_hms(2026, 11, 22, 0, 0, 0).unwrap(), now)),
+                zone: &zone,
+                runs: &runs,
+                counts: &counts,
+            };
+            build_week_rows(&inp, &dags)
+                .into_iter()
+                .map(|r| r.dag_id)
+                .collect::<Vec<_>>()
+        };
+        let expected = ["monthly", "weekdays", "daily", "twice", "weekly"];
+        for now in [utc(9, 10), utc(20, 0)] {
+            assert_eq!(
+                order_at(&frame(now), &dags, Tz::UTC, &HashMap::new()),
+                expected
+            );
+            assert_eq!(week_at(now), expected);
+        }
     }
 
     #[test]

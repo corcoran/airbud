@@ -200,38 +200,42 @@ pub fn is_frequent_for_week(s: &Schedule) -> bool {
     interval_minutes(s).is_some_and(|m| m <= 60)
 }
 
-/// The minute of the day, in `tz`, at which the first expected interval of the
-/// day starting at `day_start` ends. `anchor` is the end of the latest known
+/// The time of day, in `tz`, a DAG sorts by on Today and Week: the earliest
+/// at which one of its intervals ends in the week from `now`, or that of its
+/// next interval when none ends that soon. It doesn't depend on the window on
+/// screen, so both views sort alike. `anchor` is the end of the latest known
 /// interval; a fixed-interval schedule has no times without one.
-pub fn first_minute_of_day(
+pub fn order_minute(
     schedule: &Schedule,
-    day_start: DateTime<Utc>,
+    now: DateTime<Utc>,
     tz: Tz,
     anchor: Option<DateTime<Utc>>,
 ) -> Option<i64> {
     use chrono::Timelike;
-    let day = day_start.with_timezone(&tz).date_naive();
-    // Ends only grow, so when the first one is past the day, so is every other
-    let first = first_intervals(
-        schedule,
-        day_start,
-        day_start + Duration::hours(25),
-        anchor,
-        1,
-    )
-    .into_iter()
-    .map(|i| i.end.with_timezone(&tz))
-    .find(|end| end.date_naive() == day)?;
-    Some(i64::from(first.hour() * 60 + first.minute()))
+    let minute = |i: &Interval| {
+        let end = i.end.with_timezone(&tz);
+        i64::from(end.hour() * 60 + end.minute())
+    };
+    // A schedule with more fires than this in a week is frequent and never asked
+    const WEEK_LIMIT: usize = 7 * 24 * 4;
+    first_intervals(schedule, now, now + Duration::days(7), anchor, WEEK_LIMIT)
+        .iter()
+        .map(minute)
+        .min()
+        .or_else(|| {
+            first_intervals(schedule, now, now + Duration::days(400), anchor, 1)
+                .first()
+                .map(minute)
+        })
 }
 
 /// Group, sort value, then DAG id.
 pub type OrderKey = (u8, i64, String);
 
 /// Where a DAG sits on the Today and Week screens: frequent DAGs first (by
-/// interval), then unpaused scheduled DAGs by the time of day of their first
-/// run, then the rest by name. `first_minute` is called only for an unpaused
-/// DAG that is not frequent, since it can cost a search through a day of fire times.
+/// interval), then unpaused scheduled DAGs by `order_minute`, then the rest by
+/// name. `first_minute` is called only for an unpaused DAG that is not
+/// frequent, since it can cost a search through a week of fire times.
 pub fn order_key(
     dag: &Dag,
     schedule: &Schedule,
@@ -510,46 +514,35 @@ mod tests {
     }
 
     #[test]
-    fn first_minute_of_day_is_in_the_display_zone() {
-        let start = Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap();
+    fn the_order_minute_is_in_the_display_zone() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
         let daily = cron("15 6 * * *", "UTC");
-        assert_eq!(first_minute_of_day(&daily, start, Tz::UTC, None), Some(375));
+        assert_eq!(order_minute(&daily, now, Tz::UTC, None), Some(375));
         let toronto: Tz = "America/Toronto".parse().unwrap();
-        let toronto_start = Utc.with_ymd_and_hms(2026, 11, 28, 5, 0, 0).unwrap();
+        assert_eq!(order_minute(&daily, now, toronto, None), Some(75));
+        assert_eq!(order_minute(&Schedule::Manual, now, Tz::UTC, None), None);
+        let every = Schedule::Every(Duration::hours(24));
+        assert_eq!(order_minute(&every, now, Tz::UTC, None), None);
         assert_eq!(
-            first_minute_of_day(&daily, toronto_start, toronto, None),
-            Some(75)
-        );
-        assert_eq!(
-            first_minute_of_day(&Schedule::Manual, start, Tz::UTC, None),
-            None
-        );
-        let every = Schedule::Every(Duration::hours(5));
-        assert_eq!(first_minute_of_day(&every, start, Tz::UTC, None), None);
-        assert_eq!(
-            first_minute_of_day(&every, start, Tz::UTC, Some(start - Duration::hours(2))),
-            Some(180)
+            order_minute(&every, now, Tz::UTC, Some(now - Duration::hours(2))),
+            Some(7 * 60)
         );
     }
 
     #[test]
-    fn the_first_minute_stops_at_the_first_interval() {
-        let start = Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap();
-        let every_minute = cron("* * * * *", "UTC");
-        assert_eq!(
-            first_minute_of_day(&every_minute, start, Tz::UTC, None),
-            Some(0)
-        );
-        let started = std::time::Instant::now();
-        for _ in 0..100 {
-            first_minute_of_day(&every_minute, start, Tz::UTC, None);
+    fn the_order_minute_does_not_move_with_the_day_or_the_hour() {
+        let at = |d, h| Utc.with_ymd_and_hms(2026, 11, d, h, 0, 0).unwrap();
+        let weekdays = cron("0 6 * * 1-5", "UTC");
+        let twice = cron("0 7,19 * * *", "UTC");
+        let monthly = cron("30 4 1 * *", "UTC");
+        // The 28th is a Saturday, the 30th a Monday
+        for now in [at(28, 9), at(28, 20), at(30, 9), at(30, 20)] {
+            assert_eq!(order_minute(&weekdays, now, Tz::UTC, None), Some(360));
+            assert_eq!(order_minute(&twice, now, Tz::UTC, None), Some(420));
         }
-        // Building the whole day takes about 5 ms a call in a debug build
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "{:?}",
-            started.elapsed()
-        );
+        for now in [at(10, 9), at(28, 9)] {
+            assert_eq!(order_minute(&monthly, now, Tz::UTC, None), Some(270));
+        }
     }
 
     #[test]
