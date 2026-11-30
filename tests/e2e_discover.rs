@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const WAIT: Duration = Duration::from_secs(10);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -52,7 +52,7 @@ impl Session {
 /// written there first when given.
 fn spawn(fake: &str, config: Option<&str>, args: &[&str]) -> Session {
     let dir = Dir(std::env::temp_dir().join(format!(
-        "airflow-tui-e2e-discover-{}-{}",
+        "airbud-e2e-discover-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));
@@ -80,7 +80,7 @@ fn spawn(fake: &str, config: Option<&str>, args: &[&str]) -> Session {
         100,
         24,
         &[
-            ("AIRFLOW_TUI_FAKE_DISCOVERY", &fake_s),
+            ("AIRBUD_FAKE_DISCOVERY", &fake_s),
             ("AWS_CONFIG_FILE", &none_s),
             ("AWS_SHARED_CREDENTIALS_FILE", &none_s),
             ("AWS_EC2_METADATA_DISABLED", "true"),
@@ -109,7 +109,7 @@ fn first_run_asks_adds_and_starts() {
     let note = format!("Your config is {}", s.config().display());
     assert!(joined.contains(&note), "{joined}");
     s.tui
-        .wait_for("Press Enter to start airflow-tui.", WAIT)
+        .wait_for("Press Enter to start airbud.", WAIT)
         .unwrap();
     // The whole file is longer than the screen; its last setting sits just above the note.
     let screen = s.tui.screen();
@@ -186,9 +186,7 @@ fn discover_keeps_comments_byte_for_byte() {
     s.tui.wait_for("Enter for all", WAIT).unwrap();
     s.tui.send("1 Enter").unwrap();
     s.tui.wait_for("Added 1 environment", WAIT).unwrap();
-    s.tui
-        .wait_for("Start airflow-tui to see them.", WAIT)
-        .unwrap();
+    s.tui.wait_for("Start airbud to see them.", WAIT).unwrap();
     s.tui.wait_exit(WAIT).unwrap();
     let new = std::fs::read_to_string(s.config()).unwrap();
     let start = new.find("  - name: prod").expect("new entry present");

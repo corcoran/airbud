@@ -4,16 +4,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 
 #[test]
 #[ignore]
 fn demo_checks_ok() {
-    let cache =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-startup-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-startup-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let mut tui = Tui::spawn(
@@ -21,7 +20,7 @@ fn demo_checks_ok() {
         &["--config", CONFIG, "--cache-dir", &arg],
         100,
         24,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     let wait = Duration::from_secs(20);
@@ -34,12 +33,12 @@ fn demo_checks_ok() {
 #[test]
 #[ignore]
 fn a_failed_instance_is_marked_in_the_bar() {
-    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-mixed-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-mixed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("mixed.yaml");
     std::fs::write(
         &config,
-        "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRFLOW_TUI_DEMO_PASSWORD\n  - name: staging\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+        "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRBUD_DEMO_PASSWORD\n  - name: staging\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
     )
     .unwrap();
     let cache = dir.join("cache");
@@ -53,7 +52,7 @@ fn a_failed_instance_is_marked_in_the_bar() {
         ],
         100,
         24,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     let wait = Duration::from_secs(20);

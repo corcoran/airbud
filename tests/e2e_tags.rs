@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_secs(5);
 
@@ -40,8 +40,7 @@ fn pick_tag(tui: &mut Tui, tag: &str) {
 #[test]
 #[ignore]
 fn tag_filter_and_local_tag() {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-tags-{}", std::process::id()));
+    let dir: PathBuf = std::env::temp_dir().join(format!("airbud-e2e-tags-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tags = dir.join("tags.yaml");
     let cache = dir.join("cache");
@@ -61,7 +60,7 @@ fn tag_filter_and_local_tag() {
         ],
         160,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
 
@@ -106,7 +105,7 @@ fn tag_filter_and_local_tag() {
     tui.wait_for("Saved local tags for", SHORT).unwrap();
     tui.wait_for("mine 1", SHORT).unwrap();
     let saved = std::fs::read_to_string(&tags).unwrap();
-    assert!(saved.starts_with("# Written by airflow-tui."), "{saved}");
+    assert!(saved.starts_with("# Written by airbud."), "{saved}");
     assert!(saved.contains("[mine]"), "{saved}");
 
     // A second run reads the file back.
@@ -123,7 +122,7 @@ fn tag_filter_and_local_tag() {
         ],
         160,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     again.wait_for("mine 1", WAIT).unwrap();
@@ -135,7 +134,7 @@ fn tag_filter_and_local_tag() {
 #[ignore]
 fn tab_cycles_tags_on_the_dag_list() {
     let dir: PathBuf =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-tabtags-{}", std::process::id()));
+        std::env::temp_dir().join(format!("airbud-e2e-tabtags-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (tags_arg, cache_arg) = (
         dir.join("tags.yaml").to_string_lossy().into_owned(),
@@ -153,7 +152,7 @@ fn tab_cycles_tags_on_the_dag_list() {
         ],
         160,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("tags  all", WAIT).unwrap();
@@ -206,7 +205,7 @@ fn tab_cycles_tags_on_the_dag_list() {
 #[ignore]
 fn a_broken_tags_file_does_not_stop_the_app_and_is_never_overwritten() {
     let dir: PathBuf =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-badtags-{}", std::process::id()));
+        std::env::temp_dir().join(format!("airbud-e2e-badtags-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tags = dir.join("tags.yaml");
     let broken = "- not\n- a mapping\n";
@@ -227,7 +226,7 @@ fn a_broken_tags_file_does_not_stop_the_app_and_is_never_overwritten() {
         ],
         160,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("Couldn't use", WAIT).unwrap();

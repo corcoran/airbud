@@ -3,13 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 URL=http://127.0.0.1:18080
-COMPOSE=(docker compose -p airflow-tui-demo -f docker-compose.yml)
+COMPOSE=(docker compose -p airbud-demo -f docker-compose.yml)
 
 mkdir -p .run/logs seed
 # The Airflow image runs as uid 50000; make the log mount writable for it.
 chmod 777 .run/logs
 
-echo "Starting demo Airflow (compose project airflow-tui-demo)..."
+echo "Starting demo Airflow (compose project airbud-demo)..."
 "${COMPOSE[@]}" up -d
 
 echo "Waiting up to 180 s for a healthy scheduler..."
@@ -17,7 +17,7 @@ deadline=$((SECONDS + 180))
 until health=$(curl -fsu admin:admin "$URL/api/v1/health" 2>/dev/null) &&
   [[ "$(jq -r '.scheduler.status' <<<"$health")" == "healthy" ]]; do
   if ((SECONDS >= deadline)); then
-    echo "ERROR: scheduler not healthy after 180 s. Check: docker compose -p airflow-tui-demo logs" >&2
+    echo "ERROR: scheduler not healthy after 180 s. Check: docker compose -p airbud-demo logs" >&2
     exit 1
   fi
   sleep 3

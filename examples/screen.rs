@@ -4,15 +4,15 @@
 //!   [--keys "i ?"] [--wait TEXT] [--settle-ms 500] [--env K=V ...] -- <app args...>
 //!
 //! It refuses to run anything that can start discovery (`discover`, or a missing config file)
-//! without `--env AIRFLOW_TUI_FAKE_DISCOVERY=<file>`, so it can't reach real AWS.
+//! without `--env AIRBUD_FAKE_DISCOVERY=<file>`, so it can't reach real AWS.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 use anyhow::{Context, Result, bail};
 
-const FAKE: &str = "AIRFLOW_TUI_FAKE_DISCOVERY";
+const FAKE: &str = "AIRBUD_FAKE_DISCOVERY";
 
 fn parse_env(arg: &str) -> Result<(String, String)> {
     match arg.split_once('=') {
@@ -62,7 +62,7 @@ fn main() {
 }
 
 fn run() -> Result<i32> {
-    let mut bin = PathBuf::from("target/debug/airflow-tui");
+    let mut bin = PathBuf::from("target/debug/airbud");
     let (mut cols, mut rows) = (120u16, 30u16);
     let mut keys = String::new();
     let mut wait: Option<String> = None;
@@ -97,7 +97,7 @@ fn run() -> Result<i32> {
         }
     }
 
-    let config = config_arg(&app_args).unwrap_or_else(airflow_tui::config::default_config_path);
+    let config = config_arg(&app_args).unwrap_or_else(airbud::config::default_config_path);
     check_safe(&app_args, &env, !config.exists())?;
     let bin = bin
         .canonicalize()
@@ -141,10 +141,7 @@ mod tests {
 
     #[test]
     fn discovery_needs_the_fake() {
-        let fake = vec![(
-            "AIRFLOW_TUI_FAKE_DISCOVERY".to_string(),
-            "f.json".to_string(),
-        )];
+        let fake = vec![("AIRBUD_FAKE_DISCOVERY".to_string(), "f.json".to_string())];
         let other = vec![("X".to_string(), "1".to_string())];
         assert!(check_safe(&s(&["discover", "--print"]), &[], false).is_err());
         assert!(check_safe(&s(&["--config", "c.yaml", "discover"]), &other, false).is_err());

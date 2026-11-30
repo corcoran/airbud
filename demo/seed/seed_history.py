@@ -1,7 +1,7 @@
 """Seeds 14 days of demo history, variables and connections through Airflow's ORM.
 
 Runs inside the scheduler container:
-    docker compose -p airflow-tui-demo exec -T scheduler python /opt/airflow/seed/seed_history.py
+    docker compose -p airbud-demo exec -T scheduler python /opt/airflow/seed/seed_history.py
 
 Seeded runs have no creating_job_id; the scheduler always sets one. That is how a re-run finds
 and replaces its own rows without touching anything the scheduler created.

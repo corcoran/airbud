@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: demo/record.sh [--only NAME[,NAME...]] [--keep] [--reuse]
-# Env: AIRFLOW_TUI_BIN (default target/release/airflow-tui; never built here)
+# Env: AIRBUD_BIN (default target/release/airbud; never built here)
 #   --only   record just these tapes (names of demo/tapes/*.tape)
 #   --keep   leave the demo Airflow running afterwards
 #   --reuse  skip up.sh when the demo already answers (implies --keep)
@@ -12,7 +12,7 @@ URL=http://127.0.0.1:18080
 ASSETS=docs/assets
 TAPES=demo/tapes
 GIF_MAX=$((8 * 1024 * 1024))
-export AIRFLOW_TUI_DEMO_PASSWORD=${AIRFLOW_TUI_DEMO_PASSWORD:-admin}
+export AIRBUD_DEMO_PASSWORD=${AIRBUD_DEMO_PASSWORD:-admin}
 
 die() { echo "record.sh: $*" >&2; exit 1; }
 log() { echo "record.sh: $*"; }
@@ -64,8 +64,8 @@ if [ ${#missing[@]} -gt 0 ]; then
   exit 3
 fi
 
-bin=${AIRFLOW_TUI_BIN:-target/release/airflow-tui}
-[ -x "$bin" ] || die "no binary at $bin (run cargo build --release, or set AIRFLOW_TUI_BIN)"
+bin=${AIRBUD_BIN:-target/release/airbud}
+[ -x "$bin" ] || die "no binary at $bin (run cargo build --release, or set AIRBUD_BIN)"
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
 
 demo_up() { curl -fsu admin:admin "$URL/api/v1/health" >/dev/null 2>&1; }
@@ -86,7 +86,7 @@ else
 fi
 
 mkdir -p "$ASSETS" demo/.run/cache
-work=$(mktemp -d "${TMPDIR:-/tmp}/airflow-tui-record.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/airbud-record.XXXXXX")
 trap 'rm -rf "$work"; cleanup' EXIT
 
 record_tape() {
@@ -100,7 +100,7 @@ record_tape() {
     echo 'Set FontSize 16'
     echo "Set Theme $(tr -d '\n' < demo/theme.json)"
     echo 'Hide'
-    echo "Type \"'$bin' --config demo/airflow-tui.yaml --cache-dir demo/.run/cache\""
+    echo "Type \"'$bin' --config demo/airbud.yaml --cache-dir demo/.run/cache\""
     echo 'Enter'
     echo 'Show'
     echo 'Sleep 2s'

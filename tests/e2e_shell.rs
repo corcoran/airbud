@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/e2e.yaml");
-const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(5);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -47,7 +47,7 @@ fn spawn(cols: u16, rows: u16) -> Session {
 
 fn spawn_with(config: &str, cols: u16, rows: u16) -> Session {
     let dir = std::env::temp_dir().join(format!(
-        "airflow-tui-e2e-{}-{}",
+        "airbud-e2e-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -59,7 +59,7 @@ fn spawn_with(config: &str, cols: u16, rows: u16) -> Session {
         &["--config", config, "--cache-dir", &arg],
         cols,
         rows,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     Session { tui, cache }
@@ -134,7 +134,7 @@ fn the_screen_is_a_top_box_a_main_box_and_a_keys_box() {
     let screen = tui.screen();
     let lines: Vec<&str> = screen.lines().collect();
     assert_eq!(lines.len(), 24, "{screen}");
-    assert!(lines[0].starts_with("┌ airflow-tui "), "{screen}");
+    assert!(lines[0].starts_with("┌ airbud "), "{screen}");
     assert!(lines[2].starts_with('└'), "{screen}");
     assert!(lines[3].starts_with("┌ "), "{screen}");
     assert!(lines[20].starts_with('└'), "{screen}");
@@ -203,7 +203,7 @@ fn sigterm_restores_the_terminal_and_exits_cleanly() {
 #[test]
 fn a_long_instance_name_at_62_columns_gets_the_number_tabs() {
     let dir = std::env::temp_dir().join(format!(
-        "airflow-tui-e2e-longname-{}-{}",
+        "airbud-e2e-longname-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -280,7 +280,7 @@ fn instance_list_shows_every_instance() {
 #[test]
 fn w_opens_url_with_open_command() {
     let dir = std::env::temp_dir().join(format!(
-        "airflow-tui-e2e-open-{}-{}",
+        "airbud-e2e-open-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

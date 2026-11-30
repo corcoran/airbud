@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const WAIT: Duration = Duration::from_secs(10);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -30,7 +30,7 @@ struct Session {
 
 fn spawn(logins: &str, login: &str) -> Session {
     let dir = Dir(std::env::temp_dir().join(format!(
-        "airflow-tui-e2e-login-{}-{}",
+        "airbud-e2e-login-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));

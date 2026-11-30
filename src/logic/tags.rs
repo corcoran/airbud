@@ -87,7 +87,7 @@ fn parse_entries(section: &str, value: &serde_json::Value) -> anyhow::Result<Ent
         .collect()
 }
 
-const HEADER: &str = "# Written by airflow-tui. Comments in this file are not kept.\n";
+const HEADER: &str = "# Written by airbud. Comments in this file are not kept.\n";
 
 pub fn render_local_tags(t: &LocalTags) -> String {
     let mut out = String::from(HEADER);
@@ -470,7 +470,7 @@ mod tests {
     fn render_starts_with_comment_header() {
         assert!(
             render_local_tags(&LocalTags::default())
-                .starts_with("# Written by airflow-tui. Comments in this file are not kept.\n")
+                .starts_with("# Written by airbud. Comments in this file are not kept.\n")
         );
     }
 

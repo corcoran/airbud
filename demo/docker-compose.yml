@@ -1,4 +1,4 @@
-name: airflow-tui-demo
+name: airbud-demo
 
 x-airflow-common: &airflow-common
   image: apache/airflow:2.10.1-python3.11
@@ -8,7 +8,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
     AIRFLOW__CORE__DEFAULT_TIMEZONE: utc
-    AIRFLOW__WEBSERVER__SECRET_KEY: airflow-tui-demo-secret-key
+    AIRFLOW__WEBSERVER__SECRET_KEY: airbud-demo-secret-key
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
     PYTHONDONTWRITEBYTECODE: "1"
   volumes:

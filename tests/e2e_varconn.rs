@@ -4,14 +4,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 
 fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
-    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let tui = Tui::spawn(
@@ -19,7 +19,7 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
         &["--config", CONFIG, "--cache-dir", &arg],
         140,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     (tui, cache)
@@ -146,8 +146,7 @@ fn y_on_the_connections_list_copies_no_variable() {
 #[test]
 #[ignore]
 fn the_notes_wrap_inside_the_box_at_80_by_24() {
-    let cache =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-notes-80-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-notes-80-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let mut tui = Tui::spawn(
@@ -155,7 +154,7 @@ fn the_notes_wrap_inside_the_box_at_80_by_24() {
         &["--config", CONFIG, "--cache-dir", &arg],
         80,
         24,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("failing now", WAIT).unwrap();

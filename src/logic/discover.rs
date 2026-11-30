@@ -118,7 +118,7 @@ pub fn existing_from_yaml(text: &str) -> anyhow::Result<Existing> {
         .map(str::trim)
         .any(|line| !line.is_empty() && !line.starts_with('#') && line != "---" && line != "...");
     let file: ExistingFile = serde_saphyr::from_str(if has_content { text } else { "{}" })
-        .context("The config file isn't valid YAML for airflow-tui")?;
+        .context("The config file isn't valid YAML for airbud")?;
     let mut existing = Existing::default();
     for instance in file.instances.unwrap_or_default() {
         if let Some(name) = instance.name {
@@ -360,11 +360,11 @@ pub fn edit_note(path: &std::path::Path) -> String {
 }
 pub const LOGIN_HINT: &str =
     "To log in from the app with A, add a login under logins: (see config.yaml.example).";
-pub const START_HINT: &str = "Start airflow-tui to see them.";
-pub const PRESS_ENTER: &str = "Press Enter to start airflow-tui.";
+pub const START_HINT: &str = "Start airbud to see them.";
+pub const PRESS_ENTER: &str = "Press Enter to start airbud.";
 
 /// Text before the discovered instances in a new config.
-const NEW_CONFIG_HEAD: &str = r#"# airflow-tui configuration, written by `airflow-tui discover`.
+const NEW_CONFIG_HEAD: &str = r#"# airbud configuration, written by `airbud discover`.
 # Each setting below shows its default, unless its comment says otherwise.
 
 # Login commands, by name. Press `A` to run the login of the instance on screen.
@@ -375,7 +375,7 @@ const NEW_CONFIG_HEAD: &str = r#"# airflow-tui configuration, written by `airflo
 #     command: "your-login-command"
 
 # Your Airflow instances. The instance list (`I`) and Alt-1 to Alt-9 use this order.
-# airflow-tui discover adds new MWAA environments here.
+# airbud discover adds new MWAA environments here.
 instances:
 "#;
 
@@ -383,7 +383,7 @@ instances:
 /// `insert_instances` still treats it as part of the list and adds new entries above it.
 const NEW_CONFIG_INSTANCE_HINTS: &str = r#"
   # To change an instance, put these settings under its name:
-  #   # The AWS profile to use. Without it, airflow-tui uses the standard AWS credential chain.
+  #   # The AWS profile to use. Without it, airbud uses the standard AWS credential chain.
   #   aws_profile: default
   #   # A login name from `logins`. Press `A` to run it.
   #   login: work
@@ -418,14 +418,14 @@ const NEW_CONFIG_SETTINGS: &str = r#"
 # Press `z` to switch between UTC and local time.
 {timezone}
 
-# The editor that opens files in the airflow-tui window. Default: $VISUAL, then $EDITOR.
+# The editor that opens files in the airbud window. Default: $VISUAL, then $EDITOR.
 # editor: "nvim"
 
 # The command that opens a page in your browser when you press `W`.
 # Linux: "xdg-open", macOS: "open"
 # open_command: "open"
 
-# The command that copies text. Without it, airflow-tui copies through your terminal (OSC 52).
+# The command that copies text. Without it, airbud copies through your terminal (OSC 52).
 # Use a clipboard tool that reads text from stdin.
 # Wayland: "wl-copy", X11: "xclip -selection clipboard", macOS: "pbcopy"
 # clipboard_command: "pbcopy"

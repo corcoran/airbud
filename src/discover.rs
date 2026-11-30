@@ -113,9 +113,9 @@ pub struct Options {
     pub print: bool,
 }
 
-/// The fake source named by `AIRFLOW_TUI_FAKE_DISCOVERY`, otherwise AWS.
+/// The fake source named by `AIRBUD_FAKE_DISCOVERY`, otherwise AWS.
 pub fn source_from_env() -> anyhow::Result<Box<dyn EnvironmentSource>> {
-    source_for(std::env::var("AIRFLOW_TUI_FAKE_DISCOVERY").ok())
+    source_for(std::env::var("AIRBUD_FAKE_DISCOVERY").ok())
 }
 
 /// A build without the `e2e` feature has no fake, so naming one is an error rather than a
@@ -127,14 +127,14 @@ fn source_for(fake: Option<String>) -> anyhow::Result<Box<dyn EnvironmentSource>
     #[cfg(feature = "e2e")]
     {
         let text = std::fs::read_to_string(&file)
-            .with_context(|| format!("Can't read AIRFLOW_TUI_FAKE_DISCOVERY {file}"))?;
+            .with_context(|| format!("Can't read AIRBUD_FAKE_DISCOVERY {file}"))?;
         let fake = crate::airflow::discover::FakeEnvironmentSource::from_json(&text)
-            .with_context(|| format!("Bad AIRFLOW_TUI_FAKE_DISCOVERY {file}"))?;
+            .with_context(|| format!("Bad AIRBUD_FAKE_DISCOVERY {file}"))?;
         Ok(Box::new(fake))
     }
     #[cfg(not(feature = "e2e"))]
     anyhow::bail!(
-        "AIRFLOW_TUI_FAKE_DISCOVERY is set to {file}, but this build has no fake. Build with --features e2e."
+        "AIRBUD_FAKE_DISCOVERY is set to {file}, but this build has no fake. Build with --features e2e."
     )
 }
 
@@ -466,10 +466,8 @@ mod tests {
     }
 
     fn temp_config(name: &str, contents: Option<&str>) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "airflow-tui-discover-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("airbud-discover-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.yaml");

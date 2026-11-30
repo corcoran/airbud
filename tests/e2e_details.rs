@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 
 fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
@@ -15,7 +15,7 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
 }
 
 fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
-    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let tui = Tui::spawn(
@@ -23,7 +23,7 @@ fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
         &["--config", CONFIG, "--cache-dir", &arg],
         cols,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     (tui, cache)
@@ -292,12 +292,12 @@ fn code_view_highlights_python() {
 
 /// The app on a scratch config with two instances, `demo` and `demo2`, both on the demo Airflow.
 fn spawn_two(name: &str) -> (Tui, std::path::PathBuf) {
-    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let config = cache.join("two.yaml");
     let instance = |name: &str| {
         format!(
-            "  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRFLOW_TUI_DEMO_PASSWORD\n"
+            "  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRBUD_DEMO_PASSWORD\n"
         )
     };
     std::fs::write(
@@ -311,7 +311,7 @@ fn spawn_two(name: &str) -> (Tui, std::path::PathBuf) {
         &["--config", &config.to_string_lossy(), "--cache-dir", &arg],
         140,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     (tui, cache)
@@ -364,8 +364,7 @@ fn switching_instance_keeps_the_open_dag() {
 #[test]
 #[ignore]
 fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
-    let cache =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-panel-hint-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-panel-hint-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let mut tui = Tui::spawn(
@@ -373,7 +372,7 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
         &["--config", CONFIG, "--cache-dir", &arg],
         54,
         24,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("↳ load_rows", WAIT).unwrap();

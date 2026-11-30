@@ -158,7 +158,7 @@ impl<'de> Deserialize<'de> for OrderedPaths {
 pub fn default_config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("airflow-tui")
+        .join("airbud")
         .join("config.yaml")
 }
 
@@ -193,7 +193,7 @@ impl Config {
             !line.is_empty() && !line.starts_with('#') && line != "---" && line != "..."
         });
         let raw: RawConfig = serde_saphyr::from_str(if has_content { yaml } else { "{}" })
-            .context("The config file isn't valid YAML for airflow-tui")?;
+            .context("The config file isn't valid YAML for airbud")?;
 
         let mut instances = Vec::new();
         let mut seen = HashSet::new();
@@ -361,6 +361,15 @@ mod tests {
         None
     }
 
+    #[test]
+    fn the_default_config_lives_in_an_airbud_folder() {
+        assert!(
+            default_config_path().ends_with("airbud/config.yaml"),
+            "{:?}",
+            default_config_path()
+        );
+    }
+
     fn err_text(yaml: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
         format!("{:#}", Config::from_yaml(yaml, env).unwrap_err())
     }
@@ -395,7 +404,7 @@ instances:                       # a list, so the order of the instance bar is y
     kind: airflow                # plain Airflow 2.x with basic auth
     url: http://localhost:18080
     username: admin
-    password_env: AIRFLOW_TUI_DEMO_PASSWORD   # or `password:` inline
+    password_env: AIRBUD_DEMO_PASSWORD   # or `password:` inline
     read_only: false             # from v2: true hides every action that changes something
 
 default_instance: production
@@ -515,7 +524,7 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
 
     #[test]
     fn parses_spec_example() {
-        let env = |name: &str| (name == "AIRFLOW_TUI_DEMO_PASSWORD").then(|| "secret".to_string());
+        let env = |name: &str| (name == "AIRBUD_DEMO_PASSWORD").then(|| "secret".to_string());
         let config = Config::from_yaml(SPEC_EXAMPLE, &env).unwrap();
 
         let names: Vec<_> = config.instances.iter().map(|i| i.name.as_str()).collect();
@@ -681,7 +690,7 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
 
     #[test]
     fn shipped_example_parses() {
-        let env = |name: &str| (name == "AIRFLOW_TUI_DEMO_PASSWORD").then(|| "x".to_string());
+        let env = |name: &str| (name == "AIRBUD_DEMO_PASSWORD").then(|| "x".to_string());
         let config = Config::from_yaml(include_str!("../config.yaml.example"), &env).unwrap();
         assert_eq!(config.instances.len(), 3);
     }

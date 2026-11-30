@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 
 struct Session {
@@ -35,7 +35,7 @@ impl Drop for Session {
 }
 
 fn spawn(name: &str, cols: u16, rows: u16) -> Session {
-    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-{name}-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let tui = Tui::spawn(
@@ -43,7 +43,7 @@ fn spawn(name: &str, cols: u16, rows: u16) -> Session {
         &["--config", CONFIG, "--cache-dir", &arg],
         cols,
         rows,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     Session { tui, cache }
@@ -182,7 +182,7 @@ fn the_main_box_title_counts_the_dags() {
     assert!(title.contains("1 broken file"), "{title}");
     // The focused box has a cyan border, the others gray
     assert_eq!(tui.fg_at("┌ DAGs"), Some(vt100::Color::Idx(6)));
-    assert_eq!(tui.fg_at("┌ airflow-tui"), Some(vt100::Color::Idx(244)));
+    assert_eq!(tui.fg_at("┌ airbud"), Some(vt100::Color::Idx(244)));
 }
 
 #[test]

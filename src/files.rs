@@ -78,8 +78,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("airflow-tui-files-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("airbud-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }

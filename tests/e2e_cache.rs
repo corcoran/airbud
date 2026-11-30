@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 
 fn spawn(config: &str, cache: &Path) -> Tui {
     Tui::spawn(
@@ -15,7 +15,7 @@ fn spawn(config: &str, cache: &Path) -> Tui {
         &["--config", config, "--cache-dir", &cache.to_string_lossy()],
         120,
         30,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap()
 }

@@ -1,14 +1,16 @@
 ---
-source: src/ui/render.rs
-expression: out
+source: src/ui/variables.rs
+expression: "draw(&sample(), 100, 22)"
 ---
-┌ airflow-tui ─────────────────────────────────────────────────────────────────────────────────────┐
-│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                      dev   UTC │
+┌ airbud ──────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections              production   UTC · updated 0s ago │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Instances ───────────────────────────────────────────────────────────────────────────────────────┐
-│ · dev         127.0.0.1:18080  not checked yet                                                   │
-│ · staging     stg-env          not checked yet                                                   │
-│ · production  prod-env         not checked yet                                                   │
+┌ Variables · 4 ───────────────────────────────────────────────────────────────────────────────────┐
+│ key            value                                                  description                │
+│ reports_sites  ["north", "south", "east", "west"]                     Sites the report DAGs cov… │
+│ season_end     2026-12-31                                             Last day of the reporting… │
+│ demo_api_key   *** hidden · r reveals                                 Placeholder                │
+│ alert_channel  #data-alerts                                                                      │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -17,8 +19,8 @@ expression: out
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│                                                                                                  │
+│ Values come in plain text. Anything in a secrets backend doesn't show up here.                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
-│ i next instance  r recheck  S startup  │  A log in  ? help  q quit                               │
+│ ⏎ view  W web UI  ↑↓ move  r reveal  │  1-4 tabs  i instance  z time zone  ? help  q quit        │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

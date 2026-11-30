@@ -1,10 +1,10 @@
-# airflow-tui
+# airbud
 
 A keyboard-driven terminal app for watching Apache Airflow. It connects to several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
 
 Version 1 is read-only. It never changes anything in Airflow.
 
-![airflow-tui opening a DAG, reading a failing task's log, checking the schedule and looking at variables](docs/assets/hero.gif)
+![airbud opening a DAG, reading a failing task's log, checking the schedule and looking at variables](docs/assets/hero.gif)
 
 ## Screenshots
 
@@ -48,18 +48,18 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 
 ```bash
 git clone <this repository>
-cd airflow-tui
+cd airbud
 cargo install --path .
 ```
 
-Or build it in place with `cargo build --release` and run `target/release/airflow-tui`.
+Or build it in place with `cargo build --release` and run `target/release/airbud`.
 
 ## Configuration
 
 Copy [`config.yaml.example`](config.yaml.example) to:
 
-- macOS: `~/Library/Application Support/airflow-tui/config.yaml`
-- Linux: `~/.config/airflow-tui/config.yaml`
+- macOS: `~/Library/Application Support/airbud/config.yaml`
+- Linux: `~/.config/airbud/config.yaml`
 
 Only `instances` is required. A small config:
 
@@ -105,17 +105,17 @@ The session lasts 12 hours and is renewed on its own. If your AWS login has expi
 
 `A` pauses the app and runs the command with `sh -c` in your terminal. When it succeeds, every instance with the same login is checked again. When it fails, its output stays on screen until you press Enter.
 
-`airflow-tui --probe NAME` checks one instance and prints what it found.
+`airbud --probe NAME` checks one instance and prints what it found.
 
 #### Finding your MWAA environments
 
-`airflow-tui discover` looks through your AWS profiles for MWAA environments, shows a numbered list, and adds the ones you pick to `config.yaml`. Your comments and layout stay as they are. A new config file lists every setting, commented out with its default, and turns on your machine's time zone. Afterwards it shows what it wrote and where the file is, so you can edit it by hand.
+`airbud discover` looks through your AWS profiles for MWAA environments, shows a numbered list, and adds the ones you pick to `config.yaml`. Your comments and layout stay as they are. A new config file lists every setting, commented out with its default, and turns on your machine's time zone. Afterwards it shows what it wrote and where the file is, so you can edit it by hand.
 
 - `--profile NAME` scans only that profile. Repeat it for more. By default every profile is scanned.
 - `--region NAME` also scans that region in every profile. Repeat it for more.
 - `--print` shows the entries without asking or writing anything.
 
-Without a config file, and when stdin is a terminal, `airflow-tui` asks "No config yet. Look for your MWAA environments now?" and runs the same search. An environment already in your config is not offered again.
+Without a config file, and when stdin is a terminal, `airbud` asks "No config yet. Look for your MWAA environments now?" and runs the same search. An environment already in your config is not offered again.
 
 An entry gets no `aws_profile` when the `default` profile found it and `AWS_PROFILE` is unset or `default`. Otherwise it gets `aws_profile: default` if `default` found it, else the first profile in file order that did.
 

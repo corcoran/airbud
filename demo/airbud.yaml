@@ -3,7 +3,7 @@ instances:
     kind: airflow
     url: http://127.0.0.1:18080
     username: admin
-    password_env: AIRFLOW_TUI_DEMO_PASSWORD
+    password_env: AIRBUD_DEMO_PASSWORD
     source:
       dags: demo/dags
       remote_dags: /opt/airflow/dags

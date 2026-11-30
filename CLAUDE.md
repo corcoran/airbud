@@ -1,10 +1,10 @@
-# airflow-tui
+# airbud
 
 ## Project Overview
 
 A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only and has no search.**
 
-The approved design is `docs/superpowers/specs/2026-11-28-airflow-tui-design.md`. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
+The approved design is `docs/superpowers/specs/2026-11-28-airbud-design.md`. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
 
 ## Rules
 
@@ -15,7 +15,7 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 ### v1 scope
 
 - **Read-only.** The app sends no request with a method other than GET. The only exceptions are the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, and the MWAA login `POST /aws_mwaa/login`. The client trait has no write methods.
-- `airflow-tui discover` may call MWAA `ListEnvironments` and `GetEnvironment`. Nothing else in the app does.
+- `airbud discover` may call MWAA `ListEnvironments` and `GetEnvironment`. Nothing else in the app does.
 - **No search.** No `/` key and no type-to-filter pickers.
 - MWAA is reached only through the web login token and the session cookie. Never `InvokeRestApi`.
 - The app never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`. It uses the standard AWS chain, or `aws_profile` when set.
@@ -32,13 +32,13 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 
 ### Paths and defaults
 
-- Config: `dirs::config_dir()/airflow-tui/config.yaml`. Cache: `dirs::cache_dir()/airflow-tui/cache.db`. Debug log: `$TMPDIR/airflow-tui-debug.log` (`--debug-log` overrides).
+- Config: `dirs::config_dir()/airbud/config.yaml`. Cache: `dirs::cache_dir()/airbud/cache.db`. Debug log: `$TMPDIR/airbud-debug.log` (`--debug-log` overrides).
 - Defaults: `timezone: UTC`, `refresh_seconds: 15`, `late_after_minutes: 10`, `vim_mode: false`.
 - User-facing text is plain English in short sentences.
 
 ### Demo
 
-- The demo Airflow runs from `demo/` as compose project `airflow-tui-demo` on `127.0.0.1:18080`. Its state lives in `demo/.run/` (gitignored).
+- The demo Airflow runs from `demo/` as compose project `airbud-demo` on `127.0.0.1:18080`. Its state lives in `demo/.run/` (gitignored).
 - Don't install system software without asking the author.
 
 ### Seeing the app
@@ -47,9 +47,9 @@ Use the real binary, not just unit tests. Three tools:
 
 - **`examples/screen`** for a quick text check. It runs the app in a pseudo-terminal, sends keys and prints the screen:
   `cargo build && cargo run --features e2e --example screen -- --size 100x20 --keys "i ?" --wait "Keys" -- --config demo/e2e.yaml`
-  `discover` through `examples/screen` needs `--env AIRFLOW_TUI_FAKE_DISCOVERY=<file>`; the example refuses to run it otherwise. Build with `cargo build --features e2e` first: a plain build refuses the fake.
+  `discover` through `examples/screen` needs `--env AIRBUD_FAKE_DISCOVERY=<file>`; the example refuses to run it otherwise. Build with `cargo build --features e2e` first: a plain build refuses the fake.
 - **`tests/e2e_*.rs`** for assertions that stay. They use `dev::pty::Tui` (`send`, `wait_for`, `wait_gone`, `screen`, `fg_at`, `wait_exit`) against `demo/e2e.yaml`. Tests that need the demo Airflow are `#[ignore]`.
-- **`demo/shot.sh NAME [--config FILE] [VHS command…]`** for how it looks. Each VHS command is one quoted argument: `demo/shot.sh help --config demo/e2e.yaml 'Type "?"' 'Sleep 500ms'`. It writes `demo/.run/shots/NAME.png` (vhs sometimes drops the screenshot with no error, so the script retries up to 3 times); open the PNG with the Read tool. For before and after, build the old binary, copy it to `/tmp/airflow-tui-before` and run the script with `AIRFLOW_TUI_BIN=/tmp/airflow-tui-before`. Without `AIRFLOW_TUI_BIN` it runs `cargo build --release` first. It needs `vhs` and the JetBrains Mono font and prints the install commands if they are missing.
+- **`demo/shot.sh NAME [--config FILE] [VHS command…]`** for how it looks. Each VHS command is one quoted argument: `demo/shot.sh help --config demo/e2e.yaml 'Type "?"' 'Sleep 500ms'`. It writes `demo/.run/shots/NAME.png` (vhs sometimes drops the screenshot with no error, so the script retries up to 3 times); open the PNG with the Read tool. For before and after, build the old binary, copy it to `/tmp/airbud-before` and run the script with `AIRBUD_BIN=/tmp/airbud-before`. Without `AIRBUD_BIN` it runs `cargo build --release` first. It needs `vhs` and the JetBrains Mono font and prints the install commands if they are missing.
 
 Every on-screen change gets an e2e assertion and a look at a screenshot.
 

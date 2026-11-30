@@ -1,6 +1,6 @@
-# airflow-tui configuration. Copy this file to:
-#   Linux:   ~/.config/airflow-tui/config.yaml
-#   macOS:   ~/Library/Application Support/airflow-tui/config.yaml
+# airbud configuration. Copy this file to:
+#   Linux:   ~/.config/airbud/config.yaml
+#   macOS:   ~/Library/Application Support/airbud/config.yaml
 # Only `instances` is required. Each other setting shows its default.
 
 # Login commands, by name. Press `A` to run the login of the instance on screen.
@@ -11,15 +11,15 @@
 #     command: "aws-login-op -K"
 
 # Your Airflow instances. The instance list (`I`) and Alt-1 to Alt-9 use this order.
-# airflow-tui discover adds new MWAA environments here.
+# airbud discover adds new MWAA environments here.
 instances:
-  # An Amazon MWAA environment. airflow-tui uses your normal AWS login.
+  # An Amazon MWAA environment. airbud uses your normal AWS login.
   # It never asks for or stores AWS credentials.
   - name: production
     kind: mwaa
     environment: my-mwaa-env
     region: us-east-1
-    # The AWS profile to use. Without it, airflow-tui uses the standard AWS credential chain.
+    # The AWS profile to use. Without it, airbud uses the standard AWS credential chain.
     aws_profile: default
     # A login name from `logins`. Press `A` to run it.
     # When there is only one login, this instance uses it without this line.
@@ -49,7 +49,7 @@ instances:
     url: http://localhost:18080
     username: admin
     # Read the password from an environment variable, or set it with `password:`
-    password_env: AIRFLOW_TUI_DEMO_PASSWORD
+    password_env: AIRBUD_DEMO_PASSWORD
     # For a later version: true will hide every action that changes something (default: false)
     read_only: false
 
@@ -60,14 +60,14 @@ default_instance: production
 # Press `z` to switch between UTC and local time.
 timezone: UTC
 
-# The editor that opens files in the airflow-tui window. Default: $VISUAL, then $EDITOR.
+# The editor that opens files in the airbud window. Default: $VISUAL, then $EDITOR.
 # editor: "nvim"
 
 # The command that opens a page in your browser when you press `W`.
 # Linux: "xdg-open", macOS: "open"
 # open_command: "open"
 
-# The command that copies text. Without it, airflow-tui copies through your terminal (OSC 52).
+# The command that copies text. Without it, airbud copies through your terminal (OSC 52).
 # Use a clipboard tool that reads text from stdin.
 # Wayland: "wl-copy", X11: "xclip -selection clipboard", macOS: "pbcopy"
 # clipboard_command: "pbcopy"

@@ -101,7 +101,7 @@ pub fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
 pub fn render_top(f: &mut Frame, area: Rect, model: &Model) {
     let block = Block::bordered()
         .border_style(theme::BORDER)
-        .title(" airflow-tui ");
+        .title(" airbud ");
     let inner = block.inner(area);
     f.render_widget(block, area);
     let inner = Rect {
@@ -398,7 +398,7 @@ mod tests {
     fn top_box_shows_tabs_instance_and_zone() {
         let m = model();
         let out = top(&m, 100);
-        assert!(out.starts_with("┌ airflow-tui "), "{out}");
+        assert!(out.starts_with("┌ airbud "), "{out}");
         assert!(
             out.contains("1 DAGs   2 Schedule   3 Variables   4 Connections"),
             "{out}"
@@ -667,10 +667,7 @@ mod tests {
                         .contains("? help"),
                     "{name} {w}x{h}\n{out}"
                 );
-                assert!(
-                    lines[0].starts_with("┌ airflow-tui"),
-                    "{name} {w}x{h}\n{out}"
-                );
+                assert!(lines[0].starts_with("┌ airbud"), "{name} {w}x{h}\n{out}");
             }
         }
     }
@@ -681,7 +678,7 @@ mod tests {
         m.nav.push(Screen::Help);
         let out = render_to_string(80, 24, |f| render(f, &m));
         let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].starts_with("┌ airflow-tui"), "{out}");
+        assert!(lines[0].starts_with("┌ airbud"), "{out}");
         assert!(lines[2].starts_with('└'), "{out}");
         assert!(lines[21].starts_with("┌ Keys"), "{out}");
         assert!(

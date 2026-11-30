@@ -404,7 +404,7 @@ impl Model {
             resume: None,
             cache_dir: dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
-                .join("airflow-tui"),
+                .join("airbud"),
             refresh_seconds: i64::try_from(config.refresh_seconds).unwrap_or(i64::MAX),
             prefetched: false,
             rest: None,
@@ -1130,6 +1130,14 @@ mod tests {
                 request: Request::LoadVariables
             }]
         ));
+    }
+
+    #[test]
+    fn the_cache_lives_in_an_airbud_folder() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        assert!(m.cache_dir.ends_with("airbud"), "{:?}", m.cache_dir);
     }
 
     #[test]

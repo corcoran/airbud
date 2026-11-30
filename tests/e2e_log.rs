@@ -4,16 +4,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airflow_tui::dev::pty::Tui;
+use airbud::dev::pty::Tui;
 
-const BIN: &str = env!("CARGO_BIN_EXE_airflow-tui");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airflow-tui.yaml");
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 
 #[test]
 #[ignore]
 fn e_jumps_to_error_and_enter_opens_editor() {
-    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-log-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-log-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let args_file = dir.join("args.txt");
     let editor = dir.join("editor.sh");
@@ -36,7 +36,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
         140,
         40,
         &[
-            ("AIRFLOW_TUI_DEMO_PASSWORD", "admin"),
+            ("AIRBUD_DEMO_PASSWORD", "admin"),
             ("VISUAL", &editor_path),
             ("EDITOR", &editor_path),
         ],
@@ -111,7 +111,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
 #[test]
 #[ignore]
 fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
-    let dir = std::env::temp_dir().join(format!("airflow-tui-e2e-pager-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-pager-{}", std::process::id()));
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let cache_arg = cache.to_string_lossy().into_owned();
@@ -120,7 +120,7 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
         &["--config", CONFIG, "--cache-dir", &cache_arg],
         140,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin"), ("PAGER", "less -R")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin"), ("PAGER", "less -R")],
     )
     .unwrap();
 
@@ -182,7 +182,7 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
 #[test]
 #[ignore]
 fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
-    let cache = std::env::temp_dir().join(format!("airflow-tui-e2e-log-80-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-log-80-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let cache_arg = cache.to_string_lossy().into_owned();
     let mut tui = Tui::spawn(
@@ -190,7 +190,7 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
         &["--config", CONFIG, "--cache-dir", &cache_arg],
         80,
         24,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("↳ load_rows", WAIT).unwrap();
@@ -262,8 +262,7 @@ fn log_body_rows(screen: &str) -> usize {
 #[test]
 #[ignore]
 fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
-    let cache =
-        std::env::temp_dir().join(format!("airflow-tui-e2e-log-half-{}", std::process::id()));
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-log-half-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let cache_arg = cache.to_string_lossy().into_owned();
     let mut tui = Tui::spawn(
@@ -271,7 +270,7 @@ fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
         &["--config", CONFIG, "--cache-dir", &cache_arg],
         100,
         40,
-        &[("AIRFLOW_TUI_DEMO_PASSWORD", "admin")],
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
     tui.wait_for("↳ load_rows", WAIT).unwrap();

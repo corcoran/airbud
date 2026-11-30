@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "airflow-tui"
+name = "airbud"
 version = "0.1.0"
 dependencies = [
  "anyhow",

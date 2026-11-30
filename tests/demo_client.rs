@@ -1,6 +1,6 @@
-use airflow_tui::airflow::auth::Auth;
-use airflow_tui::airflow::client::AirflowClient;
-use airflow_tui::airflow::v1::V1Client;
+use airbud::airflow::auth::Auth;
+use airbud::airflow::client::AirflowClient;
+use airbud::airflow::v1::V1Client;
 use url::Url;
 
 #[tokio::test]

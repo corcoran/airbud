@@ -32,8 +32,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("airflow-tui-tags-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("airbud-tags-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -131,8 +130,8 @@ mod tests {
     #[test]
     fn default_path_is_next_to_the_config() {
         assert_eq!(
-            default_path(Path::new("/x/airflow-tui/config.yaml")),
-            Path::new("/x/airflow-tui/tags.yaml")
+            default_path(Path::new("/x/airbud/config.yaml")),
+            Path::new("/x/airbud/tags.yaml")
         );
     }
 }

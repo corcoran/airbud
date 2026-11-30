@@ -21,7 +21,7 @@ pub static DEBUG: AtomicBool = AtomicBool::new(false);
 static DEBUG_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn default_debug_log_path() -> PathBuf {
-    std::env::temp_dir().join("airflow-tui-debug.log")
+    std::env::temp_dir().join("airbud-debug.log")
 }
 
 /// Sets where `debug_log` writes. Only the first call counts.
@@ -49,3 +49,11 @@ pub fn debug_log(msg: &str) {
 
 #[cfg(feature = "e2e")]
 pub mod dev;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_debug_log_is_named_after_airbud() {
+        assert!(super::default_debug_log_path().ends_with("airbud-debug.log"));
+    }
+}

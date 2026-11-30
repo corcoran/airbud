@@ -4,24 +4,24 @@ use std::sync::atomic::Ordering;
 
 use clap::{Parser, Subcommand};
 
-use airflow_tui::{DEBUG, config, debug_log, default_debug_log_path, set_debug_log_path};
+use airbud::{DEBUG, config, debug_log, default_debug_log_path, set_debug_log_path};
 
 #[derive(Parser, Debug)]
 #[command(version, about = "A read-only terminal client for Apache Airflow")]
 struct Args {
-    /// Config file (default: airflow-tui/config.yaml in your config directory)
+    /// Config file (default: airbud/config.yaml in your config directory)
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Local tags file (default: tags.yaml next to the config file)
     #[arg(long)]
     tags: Option<PathBuf>,
-    /// Cache directory (default: airflow-tui in your cache directory)
+    /// Cache directory (default: airbud in your cache directory)
     #[arg(long)]
     cache_dir: Option<PathBuf>,
     /// Write debug output to the debug log
     #[arg(long)]
     debug: bool,
-    /// Debug log file (default: airflow-tui-debug.log in the temp directory)
+    /// Debug log file (default: airbud-debug.log in the temp directory)
     #[arg(long)]
     debug_log: Option<PathBuf>,
     /// Use vim keys
@@ -65,16 +65,16 @@ fn offer_discovery(path: &std::path::Path) {
     let Ok(bytes) = input.read_line(&mut answer) else {
         return;
     };
-    if !airflow_tui::logic::discover::first_run_yes(&answer, bytes) {
+    if !airbud::logic::discover::first_run_yes(&answer, bytes) {
         return;
     }
-    let opts = airflow_tui::discover::Options {
+    let opts = airbud::discover::Options {
         profiles: Vec::new(),
         regions: Vec::new(),
         print: false,
     };
-    let result = airflow_tui::discover::source_from_env().and_then(|source| {
-        airflow_tui::discover::run(
+    let result = airbud::discover::source_from_env().and_then(|source| {
+        airbud::discover::run(
             path,
             &opts,
             source.as_ref(),
@@ -86,7 +86,7 @@ fn offer_discovery(path: &std::path::Path) {
         Ok(0) => {}
         Ok(_) => {
             // The app's screen replaces this output, so wait until it has been read.
-            print!("\n{} ", airflow_tui::logic::discover::PRESS_ENTER);
+            print!("\n{} ", airbud::logic::discover::PRESS_ENTER);
             let _ = std::io::stdout().flush();
             let _ = input.read_line(&mut String::new());
         }
@@ -110,14 +110,14 @@ fn main() {
     }) = args.command
     {
         let path = args.config.unwrap_or_else(config::default_config_path);
-        let opts = airflow_tui::discover::Options {
+        let opts = airbud::discover::Options {
             profiles: profile,
             regions: region,
             print,
         };
         let stdin = std::io::stdin();
-        let result = airflow_tui::discover::source_from_env().and_then(|source| {
-            airflow_tui::discover::run(
+        let result = airbud::discover::source_from_env().and_then(|source| {
+            airbud::discover::run(
                 &path,
                 &opts,
                 source.as_ref(),
@@ -127,7 +127,7 @@ fn main() {
         });
         match result {
             Ok(0) => {}
-            Ok(_) => println!("\n{}", airflow_tui::logic::discover::START_HINT),
+            Ok(_) => println!("\n{}", airbud::logic::discover::START_HINT),
             Err(err) => {
                 eprintln!("{err:#}");
                 std::process::exit(1);
@@ -164,7 +164,7 @@ fn main() {
             eprintln!("No instance named \"{name}\" in {}", path.display());
             std::process::exit(1);
         };
-        match airflow_tui::probe::run(instance, args.show_token) {
+        match airbud::probe::run(instance, args.show_token) {
             Ok(report) => println!("{report}"),
             Err(err) => {
                 eprintln!("{err:#}");
@@ -176,14 +176,14 @@ fn main() {
     let tags_path = args
         .tags
         .clone()
-        .unwrap_or_else(|| airflow_tui::tags_file::default_path(&path));
-    let local_tags = airflow_tui::tags_file::load(&tags_path);
+        .unwrap_or_else(|| airbud::tags_file::default_path(&path));
+    let local_tags = airbud::tags_file::load(&tags_path);
     let cache_dir = args.cache_dir.clone().unwrap_or_else(|| {
         dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("airflow-tui")
+            .join("airbud")
     });
-    if let Err(err) = airflow_tui::app::run(config, cache_dir, args.vim, local_tags, tags_path) {
+    if let Err(err) = airbud::app::run(config, cache_dir, args.vim, local_tags, tags_path) {
         eprintln!("{err:#}");
         std::process::exit(1);
     }
