@@ -64,11 +64,15 @@ Copy [`config.yaml.example`](config.yaml.example) to:
 Only `instances` is required. A small config:
 
 ```yaml
+logins:
+  work:
+    command: "aws-login-op -K"
 instances:
   - name: production
     kind: mwaa
     environment: my-mwaa-env
     region: us-east-1
+    login: work
     production: true
     source:
       dags: ~/work/my-airflow-repo/dags
@@ -92,12 +96,15 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 | `open_command` | `open` or `xdg-open` | Opens a page in your browser with `W` |
 | `clipboard_command` | the terminal (OSC 52) | A command that reads text on stdin |
 | `hide_tags`, `hide_tags_matching` | none | Tags to keep out of the tag row, by name or by pattern |
+| `logins` | none | Named login commands. An instance picks one with `login:`. `A` runs it |
 
 ### MWAA
 
-The app asks AWS for a web login token, trades it for a session cookie, and then calls Airflow's REST API. It never asks for, stores or renews AWS credentials. It uses the standard AWS chain, or `aws_profile` when you set it.
+The app asks AWS for a web login token, trades it for a session cookie, and then calls Airflow's REST API. It never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`. It uses the standard AWS chain, or `aws_profile` when you set it.
 
-The session lasts 12 hours and is renewed on its own. If your AWS login has expired, a banner says so. Log in with your usual tool and press `r`.
+The session lasts 12 hours and is renewed on its own. If your AWS login has expired, a banner says so. Press `A` to run the instance's login command, or log in with your usual tool and press `r`.
+
+`A` pauses the app and runs the command with `sh -c` in your terminal. When it succeeds, every instance with the same login is checked again. When it fails, its output stays on screen until you press Enter.
 
 `airflow-tui --probe NAME` checks one instance and prints what it found.
 
@@ -126,6 +133,7 @@ Press `?` for the full list for the screen you are on, then the keys that work e
 | `1`-`4` | Go to DAGs, Schedule, Variables or Connections |
 | `i` | Next instance (`Alt-1` to `Alt-9` jump to one) |
 | `I` | List every instance and pick one |
+| `A` | Log in: run the instance's login command |
 | `z` | Switch between UTC and local time |
 | `?` | Help |
 | `q` | Quit |
@@ -136,6 +144,7 @@ Press `?` for the full list for the screen you are on, then the keys that work e
 |---|---|
 | `Esc` | Back one screen (`q` does too) |
 | `i` / `I` | Next instance / instance list |
+| `A` | Log in: run the instance's login command |
 | `z` | Switch between UTC and local time |
 | `W` | Open this page in the Airflow web UI |
 | `?` | Help |

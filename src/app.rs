@@ -22,8 +22,9 @@ use crate::debug_log;
 use crate::handlers::{
     cache::save,
     keyboard::{KeyOutcome, handle_key},
+    login,
     responses::apply,
-    terminal::{copy_with_command, handle_run_result, handle_spawn_error},
+    terminal::{copy_with_command, handle_run_result, handle_spawn_error, login_failed_prompt},
 };
 use crate::logic;
 use crate::logic::tags::LocalTags;
@@ -287,6 +288,49 @@ where
     }
 }
 
+/// Leaves the alternate screen and raw mode, runs `f`, and restores both
+/// whatever `f` did, including failing to start a program.
+fn with_terminal_handed_over<B: ratatui::backend::Backend + Write, T>(
+    terminal: &mut Terminal<B>,
+    f: impl FnOnce() -> T,
+) -> Result<T>
+where
+    B::Error: Send + Sync + 'static,
+{
+    disable_raw_mode()?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    )?;
+    let out = f();
+    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    enable_raw_mode()?;
+    // `Terminal::clear` asks the terminal where the cursor is and fails when
+    // nothing answers. Swapping twice empties both buffers, so the next frame
+    // draws everything.
+    terminal
+        .backend_mut()
+        .clear_region(ratatui::backend::ClearType::All)?;
+    terminal.swap_buffers();
+    terminal.swap_buffers();
+    Ok(out)
+}
+
+/// Runs a login command with the terminal. On failure it waits for Enter, so
+/// the command's output stays readable. EOF on stdin also continues.
+fn run_login(command: &str) -> io::Result<std::process::ExitStatus> {
+    let status = Command::new("sh").arg("-c").arg(command).status()?;
+    if !status.success() {
+        println!();
+        print!("{}", login_failed_prompt(status));
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+    }
+    Ok(status)
+}
+
 /// Carries out the terminal work handlers queued since the last frame
 fn run_terminal_requests<B: ratatui::backend::Backend + Write>(
     terminal: &mut Terminal<B>,
@@ -311,24 +355,7 @@ where
                 }
             },
             TerminalRequest::RunInTerminal { program, args } => {
-                disable_raw_mode()?;
-                execute!(
-                    terminal.backend_mut(),
-                    LeaveAlternateScreen,
-                    crossterm::cursor::Show
-                )?;
-                let result = run_child(&program, &args);
-                // Restored whatever the program did, including failing to start
-                execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-                enable_raw_mode()?;
-                // `Terminal::clear` asks the terminal where the cursor is and fails when
-                // nothing answers. Swapping twice empties both buffers, so the next frame
-                // draws everything.
-                terminal
-                    .backend_mut()
-                    .clear_region(ratatui::backend::ClearType::All)?;
-                terminal.swap_buffers();
-                terminal.swap_buffers();
+                let result = with_terminal_handed_over(terminal, || run_child(&program, &args))?;
                 debug_log(&format!("RunInTerminal: {program} {args:?} -> {result:?}"));
                 handle_run_result(model, &program, result);
             }
@@ -348,7 +375,11 @@ where
                     handle_spawn_error(model, &program, &err);
                 }
             }
-            TerminalRequest::Login { .. } => {}
+            TerminalRequest::Login { name, command } => {
+                let result = with_terminal_handed_over(terminal, || run_login(&command))?;
+                debug_log(&format!("Login {name} -> {result:?}"));
+                login::finished(model, &name, result);
+            }
         }
     }
     Ok(())

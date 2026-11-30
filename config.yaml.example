@@ -3,6 +3,12 @@
 #   macOS:   ~/Library/Application Support/airflow-tui/config.yaml
 # Only `instances` is required. Every other setting shows its default.
 
+# Optional. Commands that log you in, by name. `A` runs the instance's login
+# with `sh -c`, only when you press it.
+# logins:
+#   work:
+#     command: "aws-login-op -K"
+
 # Your Airflow instances. The order here is the order of the instance list (`I`) and of Alt-1 to Alt-9.
 instances:
   # An Amazon MWAA environment. airflow-tui uses your normal AWS login.
@@ -13,6 +19,8 @@ instances:
     region: us-east-1
     # AWS profile to use. If it is not set, the standard AWS credential chain is used.
     aws_profile: default
+    # Optional. A name from `logins`, run by `A`.
+    # login: work
     # Shows the instance tab in red (default: false)
     production: true
     # Optional. Lets airflow-tui find your local copy of the DAG files.

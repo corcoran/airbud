@@ -43,6 +43,15 @@ pub fn copy_with_command(command: &str, text: &str) -> io::Result<()> {
 }
 
 /// Raises a toast when a background program failed to start.
+/// What the paused terminal says after a login command fails. A command that
+/// dies from a signal, such as Ctrl-C, has no exit code.
+pub fn login_failed_prompt(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("Login command failed (exit {code}). Press Enter to go back."),
+        None => "Login command was stopped. Press Enter to go back.".to_string(),
+    }
+}
+
 pub fn handle_spawn_error(model: &mut Model, program: &str, err: &io::Error) {
     model
         .ui
@@ -55,6 +64,23 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::model::ToastKind;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn login_failed_prompt_names_the_exit_code() {
+        assert_eq!(
+            login_failed_prompt(ExitStatus::from_raw(1 << 8)),
+            "Login command failed (exit 1). Press Enter to go back."
+        );
+    }
+
+    #[test]
+    fn login_failed_prompt_for_ctrl_c() {
+        assert_eq!(
+            login_failed_prompt(ExitStatus::from_raw(signal_hook::consts::SIGINT)),
+            "Login command was stopped. Press Enter to go back."
+        );
+    }
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";

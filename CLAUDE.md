@@ -17,7 +17,7 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 - **Read-only.** The app sends no request with a method other than GET. The only exceptions are the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, and the MWAA login `POST /aws_mwaa/login`. The client trait has no write methods.
 - **No search.** No `/` key and no type-to-filter pickers.
 - MWAA is reached only through the web login token and the session cookie. Never `InvokeRestApi`.
-- The app never asks for, stores or refreshes AWS credentials. It uses the standard AWS chain, or `aws_profile` when set.
+- The app never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`. It uses the standard AWS chain, or `aws_profile` when set.
 - The task-instance batch call is always bounded by `dag_ids` and `dag_run_ids`.
 - Real MWAA is touched only by the probe task, read-only. If AWS credentials are missing or expired, ask the author to log in. Never attempt a login.
 
