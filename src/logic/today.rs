@@ -17,6 +17,8 @@ const DEFAULT_WINDOW_MINUTES: i64 = 18 * 60;
 /// Columns around the name and the timeline: a margin on each side, the schedule and two gaps.
 const FIXED_COLUMNS: usize = 1 + SCHEDULE_WIDTH + 2 + 1;
 pub const NAME_WIDTH: usize = 32;
+/// The name gives up to this many columns when that fits a whole day of 15-minute cells.
+const DAY_SHORTFALL: usize = 4;
 pub const MIN_NAME_WIDTH: usize = 16;
 pub const SCHEDULE_WIDTH: usize = 7;
 
@@ -182,7 +184,12 @@ fn band_cells(frame: &Frame, schedule: &Schedule, runs: &[DagRun]) -> Vec<Cell> 
 pub fn layout(width: u16) -> (usize, usize) {
     let room = usize::from(width).saturating_sub(FIXED_COLUMNS);
     let default_cols = (DEFAULT_WINDOW_MINUTES / CELL_OPTIONS[1]) as usize;
-    let name = NAME_WIDTH.min(room.saturating_sub(default_cols).max(MIN_NAME_WIDTH));
+    let mut name = NAME_WIDTH.min(room.saturating_sub(default_cols).max(MIN_NAME_WIDTH));
+    let day_cols = (24 * 60 / CELL_OPTIONS[1]) as usize;
+    let short = day_cols.saturating_sub(room.saturating_sub(name));
+    if (1..=DAY_SHORTFALL).contains(&short) && name - short >= MIN_NAME_WIDTH {
+        name -= short;
+    }
     (name, room.saturating_sub(name).max(1))
 }
 
@@ -618,6 +625,17 @@ mod tests {
         assert!((MIN_NAME_WIDTH..NAME_WIDTH).contains(&name));
         assert_eq!(name + cols + FIXED_COLUMNS, 100);
         assert_eq!(layout(60).0, MIN_NAME_WIDTH);
+    }
+
+    #[test]
+    fn the_name_gives_a_few_columns_so_a_whole_day_fits() {
+        // A 140-column terminal leaves 138 inside the box
+        let (name, cols) = layout(138);
+        assert_eq!(timeline_cols(cols, 15), 24 * 4);
+        assert_eq!(name, NAME_WIDTH - 1);
+        assert_eq!(name + cols + FIXED_COLUMNS, 138);
+        // Too far from a whole day: the name keeps its width
+        assert_eq!(layout(120).0, NAME_WIDTH);
     }
 
     #[test]

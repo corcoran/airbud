@@ -56,6 +56,8 @@ fn today_shows_now_line_and_failure() {
     let screen = tui.screen();
     assert!(screen.contains("█ ran"), "{screen}");
     assert!(screen.contains("Tab week"), "{screen}");
+    // 140 columns show the whole day
+    assert!(screen.contains("00:00 → 24:00"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
 
