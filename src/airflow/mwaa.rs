@@ -241,7 +241,7 @@ pub fn classify(
     LoginError::Unreachable(message.to_string())
 }
 
-fn classify_sdk<E: ProvideErrorMetadata + std::error::Error + 'static>(
+pub(crate) fn classify_sdk<E: ProvideErrorMetadata + std::error::Error + 'static>(
     err: &SdkError<E>,
     target: &AwsTarget,
 ) -> LoginError {

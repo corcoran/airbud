@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod client;
+pub mod discover;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod mwaa;
