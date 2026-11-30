@@ -192,6 +192,11 @@ pub fn apply(model: &mut Model, r: Response) {
         _ => None,
     };
     let tries_arrived = selected && matches!(r.body, ResponseBody::Tries { .. });
+    let grid_filled = selected
+        && matches!(
+            r.body,
+            ResponseBody::DagDetails { .. } | ResponseBody::Runs { .. }
+        );
     let grid_arrived = selected && matches!(r.body, ResponseBody::GridTis { .. });
     let week_arrived = selected
         && matches!(
@@ -228,6 +233,9 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if runs_arrived {
         crate::handlers::today::resolve_pending_run(model);
+    }
+    if grid_filled {
+        crate::handlers::keyboard::apply_pending_moves(model);
     }
     if week_arrived {
         model.request_first_runs();

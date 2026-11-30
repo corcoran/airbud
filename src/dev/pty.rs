@@ -109,8 +109,8 @@ impl Tui {
         .map_err(|screen| anyhow!("timed out waiting for runs. Screen:\n{screen}"))
     }
 
-    /// Waits until the DAG view's `run` row has runs in it. The task names
-    /// arrive first, and until the runs do, Down has nothing to move to.
+    /// Waits until the DAG view's `run` row has runs in it, or the `·` of a
+    /// DAG whose runs arrived empty.
     pub fn wait_for_grid_runs(&mut self, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| screen.lines().any(has_runs_in_run_row))
             .map_err(|screen| anyhow!("timed out waiting for the grid's runs. Screen:\n{screen}"))

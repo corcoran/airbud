@@ -267,6 +267,11 @@ impl Grid<'_> {
         Span::raw(" ".repeat(self.label_cols))
     }
 
+    /// The runs have arrived and there are none to show.
+    fn empty_and_loaded(&self) -> bool {
+        self.columns.is_empty() && self.state.loaded_at.is_some()
+    }
+
     /// The run column's style, reversed when the cursor is on the run row there.
     fn on_run_row(&self, run: usize, style: Style) -> Style {
         match self.cursor {
@@ -290,6 +295,8 @@ impl Grid<'_> {
         if self.columns.is_empty() {
             let text = if self.state.order.is_empty() {
                 ""
+            } else if self.state.loaded_at.is_none() {
+                "loading runs…"
             } else {
                 "no runs yet"
             };
@@ -353,7 +360,7 @@ impl Grid<'_> {
 
     fn run_row(&self) -> Line<'static> {
         let mut spans = vec![Span::raw(pad(" run", self.label_cols))];
-        if self.columns.is_empty() {
+        if self.empty_and_loaded() {
             column(&mut spans, "·", Style::new().fg(theme::GRAY));
         }
         for (i, run) in &self.columns {
@@ -389,7 +396,7 @@ impl Grid<'_> {
                 pad(&format!(" {task_id}"), self.label_cols),
                 label_style,
             )];
-            if self.columns.is_empty() {
+            if self.empty_and_loaded() {
                 column(&mut spans, "·", Style::new().fg(theme::GRAY));
             }
             for (i, run) in &self.columns {
@@ -845,6 +852,41 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("11-18"), "{out}");
+    }
+
+    #[test]
+    fn the_grid_says_loading_runs_until_the_runs_arrive() {
+        let mut m = model();
+        m.open_details("empty".into());
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: serde_json::from_value(serde_json::json!({
+                    "dag_id": "empty", "is_paused": false, "fileloc": "/e.py", "file_token": "t",
+                }))
+                .unwrap(),
+                tasks: vec![task("only", &[], false)],
+            },
+        );
+        let out = body(&m, 100, 20);
+        assert!(out.contains("loading runs…"), "{out}");
+        assert!(!out.contains("no runs yet"), "{out}");
+        for row in [" run", " only"] {
+            let line = out.lines().find(|l| l.starts_with(row)).unwrap();
+            assert!(!line.contains('·'), "{line}");
+        }
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "empty".into(),
+                runs: vec![],
+            },
+        );
+        let out = body(&m, 100, 20);
+        assert!(
+            out.contains("no runs yet") && !out.contains("loading runs"),
+            "{out}"
+        );
     }
 
     #[test]

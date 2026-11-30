@@ -2,6 +2,16 @@ use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::airflow::client::TiKey;
 
+/// A move of the details grid's cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridMove {
+    /// Left: toward older runs.
+    Older,
+    Newer,
+    Up,
+    Down,
+}
+
 /// What the details grid has selected. Run numbers count from the newest run (0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GridCursor {

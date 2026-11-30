@@ -6,7 +6,7 @@ use crate::handlers::switch::switch_instance;
 use crate::handlers::{code, details, log, login, today, varconn, web, week};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
-use crate::model::{Dialog, GridCursor, Model, Screen, Tab, Toast};
+use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOutcome {
@@ -229,19 +229,31 @@ fn move_cursor(model: &mut Model, movement: Move) {
     model.ui.selected_dag = rows.get(*selected).cloned();
 }
 
-#[derive(Clone, Copy)]
-enum GridMove {
-    /// Left: toward older runs.
-    Older,
-    Newer,
-    Up,
-    Down,
+/// Whether the DAG's runs and tasks have both arrived, so a move has somewhere to go.
+fn grid_ready(model: &Model, dag_id: &str) -> bool {
+    model.details(dag_id).is_some_and(|s| {
+        (s.loaded_at.is_some() || !s.runs.is_empty())
+            && (s.details.is_some() || !s.order.is_empty())
+    })
+}
+
+/// Applies the moves pressed before the open DAG's grid was ready, once it is.
+pub fn apply_pending_moves(model: &mut Model) {
+    let Screen::DagDetails { dag_id, .. } = model.nav.base() else {
+        return;
+    };
+    if model.ui.pending_moves.is_empty() || !grid_ready(model, dag_id) {
+        return;
+    }
+    for movement in std::mem::take(&mut model.ui.pending_moves) {
+        move_in_grid(model, movement);
+    }
 }
 
 /// Moves the details cursor: left and right along the runs, up and down
 /// between the run row and the tasks. Older than the oldest loaded run asks
 /// for more. The first run column is the newest, so a cursor on nothing goes
-/// there first.
+/// there first. A move before the grid is ready waits for it.
 fn move_in_grid(model: &mut Model, movement: GridMove) {
     let Screen::DagDetails {
         dag_id,
@@ -251,6 +263,10 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
     else {
         return;
     };
+    if !grid_ready(model, &dag_id) {
+        model.ui.pending_moves.push(movement);
+        return;
+    }
     let Some(state) = model.details(&dag_id) else {
         return;
     };
@@ -1148,26 +1164,23 @@ mod tests {
         crate::handlers::responses::apply(m, Response { instance: 0, body });
     }
 
-    /// Details of `a1` with tasks `t1 -> t2 -> t3` and runs `r20`..`r27` (newest `r27`)
-    /// of which three fit. The outbox is empty.
-    fn grid(vim: bool) -> Model {
-        let mut m = loaded(vim);
-        m.ui.width = 22 + 6 * 3;
-        press(&mut m, KeyCode::Enter);
+    /// `a1` with tasks `t1 -> t2 -> t3`.
+    fn a1_details() -> ResponseBody {
         let task = |id: &str, down: &[&str]| {
             serde_json::from_value(serde_json::json!({"task_id": id, "downstream_task_ids": down}))
                 .unwrap()
         };
-        feed(
-            &mut m,
-            ResponseBody::DagDetails {
-                details: serde_json::from_value(serde_json::json!({
-                    "dag_id": "a1", "is_paused": false, "fileloc": "/a1.py", "file_token": "t",
-                }))
-                .unwrap(),
-                tasks: vec![task("t1", &["t2"]), task("t2", &["t3"]), task("t3", &[])],
-            },
-        );
+        ResponseBody::DagDetails {
+            details: serde_json::from_value(serde_json::json!({
+                "dag_id": "a1", "is_paused": false, "fileloc": "/a1.py", "file_token": "t",
+            }))
+            .unwrap(),
+            tasks: vec![task("t1", &["t2"]), task("t2", &["t3"]), task("t3", &[])],
+        }
+    }
+
+    /// Runs `r20`..`r27` of `a1`, newest `r27`.
+    fn a1_runs() -> ResponseBody {
         let runs = (20..=27)
             .map(|d| {
                 serde_json::from_value(serde_json::json!({
@@ -1177,15 +1190,63 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        feed(
-            &mut m,
-            ResponseBody::Runs {
-                dag_id: "a1".into(),
-                runs,
-            },
-        );
+        ResponseBody::Runs {
+            dag_id: "a1".into(),
+            runs,
+        }
+    }
+
+    /// Details of `a1` with tasks `t1 -> t2 -> t3` and runs `r20`..`r27` (newest `r27`)
+    /// of which three fit. The outbox is empty.
+    fn grid(vim: bool) -> Model {
+        let mut m = loaded(vim);
+        m.ui.width = 22 + 6 * 3;
+        press(&mut m, KeyCode::Enter);
+        feed(&mut m, a1_details());
+        feed(&mut m, a1_runs());
         m.outbox.clear();
         m
+    }
+
+    #[test]
+    fn moves_pressed_before_the_runs_and_tasks_arrive_apply_when_both_have() {
+        for runs_first in [false, true] {
+            let mut m = loaded(false);
+            m.ui.width = 22 + 6 * 3;
+            press(&mut m, KeyCode::Enter);
+            press(&mut m, KeyCode::Down);
+            press(&mut m, KeyCode::Down);
+            assert_eq!(grid_cursor(&m).0, GridCursor::None);
+            let (first, second) = if runs_first {
+                (a1_runs(), a1_details())
+            } else {
+                (a1_details(), a1_runs())
+            };
+            feed(&mut m, first);
+            assert_eq!(
+                grid_cursor(&m).0,
+                GridCursor::None,
+                "runs first: {runs_first}"
+            );
+            feed(&mut m, second);
+            assert_eq!(
+                grid_cursor(&m).0,
+                GridCursor::Cell { task: 0, run: 0 },
+                "runs first: {runs_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn moves_pressed_while_loading_are_dropped_when_the_dag_opens_again() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Enter);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Esc);
+        press(&mut m, KeyCode::Enter);
+        feed(&mut m, a1_details());
+        feed(&mut m, a1_runs());
+        assert_eq!(grid_cursor(&m).0, GridCursor::None);
     }
 
     fn grid_cursor(m: &Model) -> (GridCursor, usize) {

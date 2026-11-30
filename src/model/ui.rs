@@ -2,6 +2,8 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use crate::model::GridMove;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Info,
@@ -135,6 +137,9 @@ pub struct UiState {
     pub try_pick: Option<u32>,
     /// `[` (-1) or `]` (1) pressed before the tries arrived. The arrival applies it.
     pub pending_try: Option<i32>,
+    /// Grid moves pressed before the open DAG's runs and tasks both arrived.
+    /// The later arrival applies them.
+    pub pending_moves: Vec<GridMove>,
     /// Secret values the user chose to see, as `kind/key`. Cleared when the overlay closes.
     pub revealed: HashSet<String>,
     /// A first `g` waits here for the second `g` of `gg`.
@@ -167,6 +172,7 @@ impl UiState {
             mapped_pick: None,
             try_pick: None,
             pending_try: None,
+            pending_moves: Vec::new(),
             revealed: HashSet::new(),
             pending_g: false,
             half_page: false,

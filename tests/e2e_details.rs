@@ -29,8 +29,8 @@ fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
     (tui, cache)
 }
 
-/// Walks the DAG list down to `dag_id` and opens it.
-fn open(tui: &mut Tui, dag_id: &str) {
+/// Walks the DAG list down to `dag_id`.
+fn select(tui: &mut Tui, dag_id: &str) {
     tui.wait_for_runs(WAIT).unwrap();
     for _ in 0..60 {
         if tui.inverse_at(dag_id) == Some(true) {
@@ -40,6 +40,11 @@ fn open(tui: &mut Tui, dag_id: &str) {
         std::thread::sleep(Duration::from_millis(150));
     }
     assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
+}
+
+/// Walks the DAG list down to `dag_id` and opens it.
+fn open(tui: &mut Tui, dag_id: &str) {
+    select(tui, dag_id);
     tui.send("Enter").unwrap();
     tui.wait_for(&format!("DAGs ▸ {dag_id}"), WAIT).unwrap();
     tui.wait_for_grid_runs(WAIT).unwrap();
@@ -412,5 +417,15 @@ fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
     tui.wait_gone("↳ load_rows", WAIT).unwrap();
     // Well before the new instance's first refresh, 15 s after the switch
     tui.wait_for("↳ load_rows", Duration::from_secs(6)).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn moves_typed_while_the_grid_loads_land_once_it_has() {
+    let (mut tui, cache) = spawn("details-typeahead");
+    select(&mut tui, "reports_ingest");
+    tui.send("Enter Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }

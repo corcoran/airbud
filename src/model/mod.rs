@@ -31,7 +31,7 @@ use crate::services::instance::{Request, RequestKey};
 
 pub use code::CodeState;
 pub use log::LogState;
-pub use nav::{GridCursor, Nav, Resume, RunCheck, Screen, Tab};
+pub use nav::{GridCursor, GridMove, Nav, Resume, RunCheck, Screen, Tab};
 pub use today::{TodayLoad, TodayState};
 pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
 pub use varconn::{Detail, Loaded, VarConnState};
@@ -652,6 +652,7 @@ impl Model {
     pub fn open_details(&mut self, dag_id: String) {
         self.ui.reset_panel();
         self.ui.pending_run = None;
+        self.ui.pending_moves.clear();
         let fresh = self.details_are_fresh(&dag_id);
         self.nav.push(Screen::DagDetails {
             dag_id: dag_id.clone(),
