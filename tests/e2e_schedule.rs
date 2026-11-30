@@ -34,12 +34,10 @@ fn the_schedule_has_a_today_week_row_and_tab_switches() {
     tui.wait_for("│ Today · Week", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(true));
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(false), "{}", tui.screen());
     tui.send("BackTab").unwrap();
-    tui.wait_for("Schedule · Today", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(true), "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -104,8 +102,7 @@ fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
     assert!(opened || told, "{}", tui.screen());
     if opened {
         tui.send("Esc").unwrap();
-        tui.wait_for("Schedule · Today", Duration::from_secs(5))
-            .unwrap();
+        tui.wait_for("Schedule · Today", WAIT).unwrap();
     }
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -146,11 +143,11 @@ fn arrow_keys_move_the_window_by_an_hour() {
     tui.send("2").unwrap();
     tui.wait_for("00:00 →", WAIT).unwrap();
     tui.send("Right").unwrap();
-    tui.wait_for("01:00 →", Duration::from_secs(5)).unwrap();
+    tui.wait_for("01:00 →", WAIT).unwrap();
     tui.send("t").unwrap();
-    tui.wait_for("00:00 →", Duration::from_secs(5)).unwrap();
+    tui.wait_for("00:00 →", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+    tui.wait_for("failing now", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -175,8 +172,7 @@ fn week_shows_planted_cases() {
     assert!(screen.contains("✓ ran on time"), "{screen}");
     assert!(screen.contains("Tab timeline"), "{screen}");
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Today", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 

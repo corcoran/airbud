@@ -109,6 +109,13 @@ impl Tui {
         .map_err(|screen| anyhow!("timed out waiting for runs. Screen:\n{screen}"))
     }
 
+    /// Waits until the DAG view's `run` row has runs in it. The task names
+    /// arrive first, and until the runs do, Down has nothing to move to.
+    pub fn wait_for_grid_runs(&mut self, timeout: Duration) -> Result<()> {
+        self.wait_until(timeout, |screen| screen.lines().any(has_runs_in_run_row))
+            .map_err(|screen| anyhow!("timed out waiting for the grid's runs. Screen:\n{screen}"))
+    }
+
     pub fn wait_gone(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| !screen.contains(needle))
             .map_err(|screen| anyhow!("timed out waiting for {needle:?} to go. Screen:\n{screen}"))
@@ -238,5 +245,32 @@ fn key_bytes(token: &str) -> Vec<u8> {
             }
             bytes.to_vec()
         }
+    }
+}
+
+/// A DAG view line that is the `run` row with at least one run drawn. A
+/// panel to the right starts at the next `│` and doesn't count.
+fn has_runs_in_run_row(line: &str) -> bool {
+    line.strip_prefix("│ run ")
+        .and_then(|rest| rest.split('│').next())
+        .is_some_and(|cells| !cells.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_runs_in_run_row;
+
+    #[test]
+    fn the_run_row_counts_only_with_runs_in_the_grid() {
+        assert!(has_runs_in_run_row("│ run                  ■     ✗     │"));
+        assert!(has_runs_in_run_row(
+            "│ run                  ■     ✗     ││ Runs shown      15 │"
+        ));
+        assert!(!has_runs_in_run_row("│ run                              │"));
+        assert!(!has_runs_in_run_row(
+            "│ run                              ││ Runs shown      15 │"
+        ));
+        assert!(!has_runs_in_run_row("│ run_rows             ■     ✗     │"));
+        assert!(!has_runs_in_run_row("│ load_rows            ■     ✗     │"));
     }
 }

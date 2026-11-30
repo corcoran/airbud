@@ -41,8 +41,8 @@ fn open(tui: &mut Tui, dag_id: &str) {
     }
     assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
     tui.send("Enter").unwrap();
-    tui.wait_for(&format!("DAGs ▸ {dag_id}"), Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for(&format!("DAGs ▸ {dag_id}"), WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn dag_view_has_grid_and_panel_boxes() {
         "{screen}"
     );
     tui.send("Down").unwrap();
-    tui.wait_for("┌ Run 20", Duration::from_secs(5)).unwrap();
+    tui.wait_for("┌ Run 20", WAIT).unwrap();
     tui.send("q").unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -230,10 +230,9 @@ fn code_view_lists_lib_import() {
     open(&mut tui, "reports_ingest");
     tui.send("c").unwrap();
     tui.wait_for("matches your local copy", WAIT).unwrap();
-    tui.wait_for("lib/db_helpers.py", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("lib/db_helpers.py", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_gone("▸ code", Duration::from_secs(5)).unwrap();
+    tui.wait_gone("▸ code", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -244,8 +243,7 @@ fn code_view_has_source_and_imports_boxes() {
     open(&mut tui, "reports_ingest");
     tui.send("c").unwrap();
     tui.wait_for("matches your local copy", WAIT).unwrap();
-    tui.wait_for("lib/db_helpers.py", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("lib/db_helpers.py", WAIT).unwrap();
     let screen = tui.screen();
     let top = screen
         .lines()
@@ -380,8 +378,10 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
     }
     tui.send("Enter").unwrap();
     tui.wait_for("│ extract", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
     tui.send("Down Down Down").unwrap();
-    tui.wait_for("· load_rows", WAIT).unwrap();
+    // 54 columns cut the title to `· load_ro…` once the scroll hint shows
+    tui.wait_for("· load_ro", WAIT).unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
     let screen = tui.screen();
     let top = screen
@@ -401,9 +401,8 @@ fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
     // The other instance's list comes in with its startup check
     std::thread::sleep(Duration::from_secs(2));
     tui.send("i").unwrap();
-    tui.wait_for("demo2", Duration::from_secs(5)).unwrap();
-    tui.wait_gone("↳ load_rows", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("demo2", WAIT).unwrap();
+    tui.wait_gone("↳ load_rows", WAIT).unwrap();
     // Well before the new instance's first refresh, 15 s after the switch
     tui.wait_for("↳ load_rows", Duration::from_secs(6)).unwrap();
     let _ = std::fs::remove_dir_all(cache);

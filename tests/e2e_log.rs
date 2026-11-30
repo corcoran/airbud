@@ -58,8 +58,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
         tui.screen()
     );
     tui.send("Enter").unwrap();
-    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     tui.wait_for("load_rows", WAIT).unwrap();
     let on_failed = (0..100).any(|_| {
         let screen = tui.screen();
@@ -134,8 +133,7 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
         std::thread::sleep(Duration::from_millis(150));
     }
     tui.send("Enter").unwrap();
-    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     let on_failed = (0..100).any(|_| {
         let ok = tui
             .screen()
@@ -204,11 +202,11 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
         std::thread::sleep(Duration::from_millis(150));
     }
     tui.send("Enter").unwrap();
-    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     tui.wait_for("│ extract", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
     tui.send("Down Down Down").unwrap();
-    tui.wait_for("load_rows", WAIT).unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
     tui.send("l").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();

@@ -133,7 +133,7 @@ fn the_footers_name_the_tabs_and_the_web_ui() {
         }
         // The first row is the broken file. The second is a DAG.
         tui.send("Down Enter").unwrap();
-        tui.wait_for("Esc back", Duration::from_secs(5)).unwrap();
+        tui.wait_for("Esc back", WAIT).unwrap();
         let footer = tui.screen().lines().nth_back(1).unwrap().to_string();
         for key in ["Esc back", "W web UI", "? help"] {
             assert!(footer.contains(key), "{cols}: {footer}");
@@ -163,12 +163,10 @@ fn enter_opens_details() {
         tui.screen()
     );
     tui.send("Enter").unwrap();
-    tui.wait_for("DAGs ▸ reports_ingest", Duration::from_secs(5))
-        .unwrap();
-    tui.wait_gone("failing now", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_gone("failing now", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+    tui.wait_for("failing now", WAIT).unwrap();
 }
 
 #[test]
@@ -200,9 +198,9 @@ fn broken_dag_is_a_row_at_the_top() {
     assert!(lines[title + 2].contains("ModuleNotFoundError"), "{screen}");
     assert!(!screen.contains("⚠ Import error"), "{screen}");
     tui.send("Enter").unwrap();
-    tui.wait_for("Traceback", Duration::from_secs(5)).unwrap();
+    tui.wait_for("Traceback", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_gone("Traceback", Duration::from_secs(5)).unwrap();
+    tui.wait_gone("Traceback", WAIT).unwrap();
 }
 
 #[test]

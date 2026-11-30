@@ -56,13 +56,11 @@ fn demo_api_key_is_hidden_until_r() {
     );
     select(&mut tui, "demo_api_key");
     tui.send("r").unwrap();
-    tui.wait_for("demo-not-a-real-key", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("demo-not-a-real-key", WAIT).unwrap();
     tui.send("Up").unwrap();
-    tui.wait_gone("demo-not-a-real-key", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_gone("demo-not-a-real-key", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_for("failing now", Duration::from_secs(5)).unwrap();
+    tui.wait_for("failing now", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -75,8 +73,7 @@ fn a_json_variable_opens_pretty_printed() {
     tui.wait_for("reports_sites", WAIT).unwrap();
     select(&mut tui, "reports_sites");
     tui.send("Enter").unwrap();
-    tui.wait_for("Variables ▸ reports_sites", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("Variables ▸ reports_sites", WAIT).unwrap();
     let screen = tui.screen();
     assert!(
         screen
@@ -85,8 +82,7 @@ fn a_json_variable_opens_pretty_printed() {
         "{screen}"
     );
     tui.send("Esc").unwrap();
-    tui.wait_gone("Variables ▸ reports_sites", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_gone("Variables ▸ reports_sites", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -105,17 +101,15 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
     assert!(screen.contains("secrets backend"), "{screen}");
     select(&mut tui, "warehouse");
     tui.send("Enter").unwrap();
-    tui.wait_for("Connections ▸ warehouse", Duration::from_secs(5))
-        .unwrap();
-    tui.wait_for("etl_user", Duration::from_secs(5)).unwrap();
+    tui.wait_for("Connections ▸ warehouse", WAIT).unwrap();
+    tui.wait_for("etl_user", WAIT).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("*** hidden"), "{screen}");
     assert!(!screen.contains("sslmode"), "{screen}");
     tui.send("r").unwrap();
-    tui.wait_for("sslmode", Duration::from_secs(5)).unwrap();
+    tui.wait_for("sslmode", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_gone("Connections ▸ warehouse", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_gone("Connections ▸ warehouse", WAIT).unwrap();
     tui.send("Tab").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(
@@ -198,18 +192,13 @@ fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.send("?").unwrap();
-    tui.wait_for("reveal the selected value", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_for("reveal the selected value", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_gone("reveal the selected value", Duration::from_secs(5))
-        .unwrap();
+    tui.wait_gone("reveal the selected value", WAIT).unwrap();
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("?").unwrap();
-    tui.wait_for(
-        "open the latest or running run of that DAG",
-        Duration::from_secs(5),
-    )
-    .unwrap();
+    tui.wait_for("open the latest or running run of that DAG", WAIT)
+        .unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
