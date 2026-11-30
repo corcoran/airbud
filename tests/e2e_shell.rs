@@ -93,6 +93,19 @@ fn shows_configured_instances() {
 }
 
 #[test]
+fn a_toast_shows_over_the_keys_box_and_keeps_the_main_title() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("alpha", WAIT).unwrap();
+    tui.send("z").unwrap();
+    tui.wait_for("Showing", WAIT).unwrap();
+    let screen = tui.screen();
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = rows.iter().position(|r| r.contains("Showing"));
+    assert_eq!(at, Some(22), "{screen}");
+    assert!(rows[3].starts_with("┌ "), "{screen}");
+}
+
+#[test]
 fn production_instance_is_red() {
     let mut tui = spawn(100, 24);
     tui.wait_for("beta", WAIT).unwrap();

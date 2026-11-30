@@ -234,6 +234,19 @@ mod tests {
         panic!("{needle:?} not on screen");
     }
     #[test]
+    fn a_toast_sits_on_the_bottom_rows_over_the_keys_box() {
+        for height in [20, 34] {
+            let mut m = model(false);
+            m.ui.toasts.push(crate::model::Toast::info("Showing UTC."));
+            let out = render_to_string(100, height, |f| render(f, &m));
+            let rows: Vec<&str> = out.lines().collect();
+            let at = rows.iter().position(|r| r.contains("Showing UTC."));
+            assert_eq!(at, Some(usize::from(height) - 2), "{out}");
+            assert!(rows[3].starts_with("┌ "), "{out}");
+        }
+    }
+
+    #[test]
     fn no_text_is_dark_gray() {
         let mut m = model(false);
         let b = render_to_buffer(120, 30, |f| render(f, &m));
