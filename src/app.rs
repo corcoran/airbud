@@ -34,6 +34,12 @@ use crate::ui;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Where answers arrive, and a sender for the app's own work to answer on.
+type Responses<'a> = (
+    &'a mpsc::UnboundedSender<Response>,
+    &'a mut mpsc::UnboundedReceiver<Response>,
+);
+
 pub fn run(
     config: Config,
     cache_dir: PathBuf,
@@ -52,7 +58,7 @@ pub fn run(
     let (responses_tx, mut responses) = mpsc::unbounded_channel();
     model.start();
     let workers = spawn_workers(&config, &mut model, &responses_tx);
-    dispatch(&mut model, &workers);
+    dispatch(&mut model, &workers, &responses_tx);
 
     install_panic_hook();
     guard_signals();
@@ -68,7 +74,7 @@ pub fn run(
     let result = run_loop(
         &mut terminal,
         &mut model,
-        &mut responses,
+        (&responses_tx, &mut responses),
         &workers,
         cache.as_ref(),
         &terminated,
@@ -137,7 +143,21 @@ fn spawn_workers(
         .collect()
 }
 
-fn dispatch(model: &mut Model, workers: &[Option<WorkerHandle>]) {
+/// Sends the model's requests to the workers, and starts highlighting the
+/// code view's lines on the blocking pool. The colors come back on `responses`.
+fn dispatch(
+    model: &mut Model,
+    workers: &[Option<WorkerHandle>],
+    responses: &mpsc::UnboundedSender<Response>,
+) {
+    if let Some(lines) = model.code.to_highlight.take() {
+        let (tx, instance) = (responses.clone(), model.selected);
+        tokio::task::spawn_blocking(move || {
+            let highlights = logic::highlight::python(&lines);
+            let body = ResponseBody::Highlighted { lines, highlights };
+            let _ = tx.send(Response { instance, body });
+        });
+    }
     for command in std::mem::take(&mut model.outbox) {
         match command {
             WorkerCommand::Send { instance, request } => {
@@ -202,7 +222,7 @@ fn install_panic_hook() {
 fn run_loop<B: ratatui::backend::Backend + Write>(
     terminal: &mut Terminal<B>,
     model: &mut Model,
-    responses: &mut mpsc::UnboundedReceiver<Response>,
+    responses: Responses,
     workers: &[Option<WorkerHandle>],
     cache: Option<&Cache>,
     terminated: &AtomicBool,
@@ -225,7 +245,7 @@ where
 fn run_loop_inner<B: ratatui::backend::Backend + Write>(
     terminal: &mut Terminal<B>,
     model: &mut Model,
-    responses: &mut mpsc::UnboundedReceiver<Response>,
+    (sender, responses): Responses,
     workers: &[Option<WorkerHandle>],
     cache: Option<&Cache>,
     saves: &mut SaveQueue,
@@ -268,7 +288,7 @@ where
                 save(cache, model, index);
             }
         }
-        dispatch(model, workers);
+        dispatch(model, workers, sender);
         model
             .ui
             .toasts
@@ -283,7 +303,7 @@ where
             if handle_key(model, key) == KeyOutcome::Quit {
                 return Ok(());
             }
-            dispatch(model, workers);
+            dispatch(model, workers, sender);
         }
     }
 }
@@ -394,6 +414,27 @@ where
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[tokio::test]
+    async fn dispatch_highlights_off_the_ui_thread_and_answers() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let lines = vec!["def f(): pass".to_string()];
+        model.code.to_highlight = Some(lines.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch(&mut model, &[], &tx);
+        assert!(model.code.to_highlight.is_none());
+        let ResponseBody::Highlighted {
+            lines: got,
+            highlights,
+        } = rx.recv().await.unwrap().body
+        else {
+            panic!("no Highlighted")
+        };
+        assert_eq!(got, lines);
+        assert_eq!(highlights, logic::highlight::python(&lines));
+    }
 
     #[test]
     fn sigint_while_a_child_runs_does_not_kill_us_or_the_child_default() {

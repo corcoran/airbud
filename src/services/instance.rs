@@ -68,6 +68,7 @@ use crate::airflow::types::{
 use crate::cache::DayCounts;
 use crate::config::InstanceConfig;
 use crate::logic::failure::{error_summary, first_failed_task};
+use crate::logic::highlight::LineRanges;
 use crate::logic::startup::CheckReport;
 use crate::logic::week::day_bounds;
 
@@ -416,6 +417,12 @@ pub enum ResponseBody {
     Run {
         dag_id: String,
         run_id: String,
+    },
+    /// Colors for the code view's `lines`, worked out off the UI thread. The
+    /// app sends this itself; the worker never does.
+    Highlighted {
+        lines: Vec<String>,
+        highlights: Vec<LineRanges>,
     },
     /// The end of the interval of the DAG's first run. `None` when it has never run.
     FirstRun {

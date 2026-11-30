@@ -276,8 +276,16 @@ fn code_view_highlights_python() {
     tui.wait_for("matches your local copy", WAIT).unwrap();
     let magenta = Some(vt100::Color::Idx(5));
     let blue = Some(vt100::Color::Idx(4));
+    // The source shows plain at once; the colors follow
+    let colored = (0..150).any(|_| {
+        let done = tui.fg_at("def extract") == magenta;
+        if !done {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        done
+    });
     let screen = tui.screen();
-    assert_eq!(tui.fg_at("def extract"), magenta, "{screen}");
+    assert!(colored, "{screen}");
     assert_eq!(tui.fg_at("extract():"), blue, "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }

@@ -10,8 +10,11 @@ use crate::logic::paths::SourceMap;
 pub struct CodeState {
     /// The deployed source, cleaned for drawing.
     pub lines: Vec<String>,
-    /// Highlighted char ranges per line of `lines`. Empty for files that are not Python.
+    /// Highlighted char ranges per line of `lines`. Empty for files that are
+    /// not Python, and until the colors are worked out.
     pub highlights: Vec<LineRanges>,
+    /// Lines waiting to be highlighted off the UI thread.
+    pub to_highlight: Option<Vec<String>>,
     pub loaded: bool,
     /// Why the load failed.
     pub error: Option<String>,
@@ -35,6 +38,7 @@ impl Default for CodeState {
         CodeState {
             lines: Vec::new(),
             highlights: Vec::new(),
+            to_highlight: None,
             loaded: false,
             error: None,
             comparison: Comparison::NoLocal,

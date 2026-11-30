@@ -59,6 +59,10 @@ pub fn apply(model: &mut Model, r: Response) {
             }
             return;
         }
+        ResponseBody::Highlighted { lines, highlights } => {
+            crate::handlers::code::apply_highlights(model, lines, highlights);
+            return;
+        }
         ResponseBody::Source { dag_id, text } => {
             if selected {
                 crate::handlers::code::apply_source(model, dag_id, text);
@@ -492,6 +496,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::FailedTask { .. }
         | ResponseBody::FailureError { .. }
         | ResponseBody::Source { .. }
+        | ResponseBody::Highlighted { .. }
         | ResponseBody::Variables(_)
         | ResponseBody::Connections(_)
         | ResponseBody::Connection(_)

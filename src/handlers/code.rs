@@ -7,7 +7,7 @@ use crossterm::event::KeyCode;
 use crate::airflow::client::ClientError;
 use crate::handlers::log::{open_in_editor, source_map};
 use crate::logic::banner::{Target, panel_banner};
-use crate::logic::highlight;
+use crate::logic::highlight::LineRanges;
 use crate::logic::imports::{compare, local_imports_from};
 use crate::logic::traceback::sanitize;
 use crate::model::{CodeState, Model, Screen, Toast, WorkerCommand};
@@ -195,11 +195,8 @@ pub fn apply_source(model: &mut Model, dag_id: &str, text: &str) {
     let code = &mut model.code;
     code.error = None;
     code.lines = text.lines().map(sanitize).collect();
-    code.highlights = if code.fileloc.ends_with(".py") {
-        highlight::python(&code.lines)
-    } else {
-        Vec::new()
-    };
+    code.highlights = Vec::new();
+    code.to_highlight = code.fileloc.ends_with(".py").then(|| code.lines.clone());
     let mapped = code
         .source_map
         .as_ref()
@@ -221,6 +218,13 @@ pub fn apply_source(model: &mut Model, dag_id: &str, text: &str) {
     code.local_dag = local_dag;
     code.dags_root = dags_root;
     code.loaded = true;
+}
+
+/// Colors worked out for `lines`. Dropped unless those are still the lines on show.
+pub fn apply_highlights(model: &mut Model, lines: &[String], highlights: &[LineRanges]) {
+    if model.code.lines == lines {
+        model.code.highlights = highlights.to_vec();
+    }
 }
 
 pub fn apply_error(model: &mut Model, dag_id: &str, error: &ClientError) {
@@ -404,16 +408,38 @@ mod tests {
         assert_eq!(m.code.lines, ["ab    c"]);
     }
 
+    fn highlighted(m: &mut Model, lines: Vec<String>) {
+        let highlights = crate::logic::highlight::python(&lines);
+        let body = ResponseBody::Highlighted { lines, highlights };
+        apply(m, Response { instance: 0, body });
+    }
+
     #[test]
-    fn python_files_are_highlighted_once_when_the_source_loads() {
+    fn python_shows_plain_at_once_and_takes_the_colors_when_they_come() {
         use crate::logic::highlight::Kind;
         let mut m = details_model();
         ch(&mut m, 'c');
         m.code.fileloc = "/dags/d.py".into();
         feed(&mut m, "def f(): pass\n# c\n");
+        assert!(m.code.highlights.is_empty());
+        let lines = m.code.to_highlight.take().expect("queued for highlighting");
+        assert_eq!(lines, m.code.lines);
+        highlighted(&mut m, lines);
         assert_eq!(m.code.highlights.len(), m.code.lines.len());
         assert_eq!(m.code.highlights[0][0], (0..3, Kind::Keyword));
         assert_eq!(m.code.highlights[1], [(0..3, Kind::Comment)]);
+    }
+
+    #[test]
+    fn colors_for_other_lines_are_dropped() {
+        let mut m = details_model();
+        ch(&mut m, 'c');
+        m.code.fileloc = "/dags/d.py".into();
+        feed(&mut m, "def f(): pass\n");
+        let old = m.code.to_highlight.take().unwrap();
+        feed(&mut m, "x = 1\n");
+        highlighted(&mut m, old);
+        assert!(m.code.highlights.is_empty());
     }
 
     #[test]
@@ -423,6 +449,7 @@ mod tests {
         m.code.fileloc = "/dags/d.yaml".into();
         feed(&mut m, "def f(): pass\n");
         assert!(m.code.highlights.is_empty());
+        assert!(m.code.to_highlight.is_none());
     }
 
     #[test]

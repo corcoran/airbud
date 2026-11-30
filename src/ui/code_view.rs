@@ -268,6 +268,12 @@ mod tests {
             text: deployed.into(),
         };
         apply(&mut m, Response { instance: 0, body });
+        // What the app's dispatch does off the UI thread
+        if let Some(lines) = m.code.to_highlight.take() {
+            let highlights = crate::logic::highlight::python(&lines);
+            let body = ResponseBody::Highlighted { lines, highlights };
+            apply(&mut m, Response { instance: 0, body });
+        }
         m
     }
 
