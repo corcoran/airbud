@@ -4,6 +4,7 @@ pub mod details;
 pub mod failure;
 pub mod keyboard;
 pub mod log;
+pub mod login;
 pub mod responses;
 pub mod switch;
 pub mod tags;

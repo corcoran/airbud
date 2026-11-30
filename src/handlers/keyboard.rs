@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
-use crate::handlers::{code, details, log, today, varconn, web, week};
+use crate::handlers::{code, details, log, login, today, varconn, web, week};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, Model, Screen, Tab, Toast};
@@ -71,6 +71,10 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     }
     if key.code == KeyCode::Char('W') {
         web::open(model);
+        return KeyOutcome::Continue;
+    }
+    if key.code == KeyCode::Char('A') {
+        login::start(model);
         return KeyOutcome::Continue;
     }
     // The startup panel covers the screen, so its keys are the panel's
@@ -826,6 +830,47 @@ mod tests {
             press(&mut m, KeyCode::Char('S'));
             assert!(m.ui.startup_forced, "S on {screen:?}");
         }
+    }
+
+    fn with_login(m: &mut Model) {
+        m.logins.insert("work".into(), "true".into());
+        m.instances[0].login = Some("work".into());
+    }
+
+    #[test]
+    fn capital_a_starts_the_login_on_every_screen() {
+        for screen in [log_screen(), code_screen()] {
+            let mut m = loaded(false);
+            with_login(&mut m);
+            m.nav.push(screen.clone());
+            press(&mut m, KeyCode::Char('A'));
+            assert!(
+                matches!(
+                    m.ui.terminal_requests.as_slice(),
+                    [crate::model::TerminalRequest::Login { .. }]
+                ),
+                "A on {screen:?}"
+            );
+        }
+        for tab in Tab::ALL {
+            let mut m = loaded(false);
+            with_login(&mut m);
+            m.open_tab(tab);
+            press(&mut m, KeyCode::Char('A'));
+            assert_eq!(m.ui.terminal_requests.len(), 1, "A on {tab:?}");
+        }
+    }
+
+    #[test]
+    fn capital_a_works_on_the_startup_panel() {
+        let mut m = loaded(false);
+        with_login(&mut m);
+        m.ui.startup_forced = true;
+        press(&mut m, KeyCode::Char('A'));
+        assert!(matches!(
+            m.ui.terminal_requests.as_slice(),
+            [crate::model::TerminalRequest::Login { .. }]
+        ));
     }
 
     #[test]

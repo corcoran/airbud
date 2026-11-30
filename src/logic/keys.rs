@@ -72,7 +72,7 @@ impl ScreenKind {
     /// The keys that work on every screen of this kind.
     pub fn everywhere(self) -> Vec<KeyHint> {
         match self {
-            ScreenKind::Startup | ScreenKind::StartupForced => vec![HELP, QUIT],
+            ScreenKind::Startup | ScreenKind::StartupForced => vec![LOGIN, HELP, QUIT],
             kind => everywhere_keys(!kind.is_drilled_in()),
         }
     }
@@ -85,6 +85,7 @@ const fn hint(keys: &'static str, label: &'static str, help: &'static str) -> Ke
 const HELP: KeyHint = hint("?", "help", "show or hide this help");
 const QUIT: KeyHint = hint("q", "quit", "quit");
 const WEB: KeyHint = hint("W", "web UI", "open this page in the Airflow web UI");
+const LOGIN: KeyHint = hint("A", "log in", "run the instance's login command");
 
 /// The keys that work everywhere, the way back first among the ones that stay.
 pub fn everywhere_keys(top_level: bool) -> Vec<KeyHint> {
@@ -239,12 +240,19 @@ pub enum HelpLine {
 }
 
 /// What `?` shows: the screen's keys, then the ones that work everywhere.
+/// `A` works everywhere but stays out of the keys box outside the startup
+/// panel, so it is added here when `everywhere` lacks it.
 pub fn help_lines(screen: &[KeyHint], everywhere: &[KeyHint]) -> Vec<HelpLine> {
     let mut lines = vec![HelpLine::Heading("On this screen")];
     lines.extend(screen.iter().copied().map(HelpLine::Key));
     lines.push(HelpLine::Blank);
     lines.push(HelpLine::Heading("Everywhere"));
-    lines.extend(everywhere.iter().copied().map(HelpLine::Key));
+    let mut all = everywhere.to_vec();
+    if !all.contains(&LOGIN) {
+        let at = all.iter().position(|k| k.keys == "?").unwrap_or(all.len());
+        all.insert(at, LOGIN);
+    }
+    lines.extend(all.into_iter().map(HelpLine::Key));
     lines
 }
 
@@ -269,8 +277,8 @@ fn protected(hint: &KeyHint) -> bool {
 
 /// The keys of the screen, a divider, then the keys that work everywhere, in
 /// `rows` rows of `width` columns. Two spaces separate keys. When it doesn't
-/// fit, `I` leaves first, then keys from the end of the screen's list, then
-/// from the end of the everywhere list. Help and the way back stay.
+/// fit, `I` leaves first, then `A`, then keys from the end of the screen's
+/// list, then from the end of the everywhere list. Help and the way back stay.
 pub fn fit(screen: &[KeyHint], everywhere: &[KeyHint], width: u16, rows: u16) -> Vec<Row> {
     let (width, rows) = (usize::from(width), usize::from(rows.max(1)));
     let mut screen_count = screen.len();
@@ -280,7 +288,11 @@ pub fn fit(screen: &[KeyHint], everywhere: &[KeyHint], width: u16, rows: u16) ->
         if laid.len() <= rows {
             return laid;
         }
-        if let Some(at) = everywhere.iter().position(|k| k.keys == "I") {
+        if let Some(at) = everywhere
+            .iter()
+            .position(|k| k.keys == "I")
+            .or_else(|| everywhere.iter().position(|k| k.keys == "A"))
+        {
             everywhere.remove(at);
         } else if screen_count > 0 {
             screen_count -= 1;
@@ -377,6 +389,46 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn login_works_everywhere() {
+        for top in [true, false] {
+            let lines = help_lines(&[], &everywhere_keys(top));
+            assert!(lines.contains(&HelpLine::Key(LOGIN)), "top level {top}");
+            assert!(
+                !everywhere_keys(top).contains(&LOGIN),
+                "keys box, top level {top}"
+            );
+        }
+        let startup = help_lines(&[], &ScreenKind::Startup.everywhere());
+        let count = startup
+            .iter()
+            .filter(|l| **l == HelpLine::Key(LOGIN))
+            .count();
+        assert_eq!(count, 1);
+        assert!(ScreenKind::Startup.everywhere().contains(&LOGIN));
+        assert!(ScreenKind::StartupForced.everywhere().contains(&LOGIN));
+        assert_eq!(LOGIN.keys, "A");
+        assert_eq!(LOGIN.label, "log in");
+    }
+
+    #[test]
+    fn login_leaves_a_full_startup_keys_box_before_the_panel_keys() {
+        let screen = screen_keys(ScreenKind::Startup, false);
+        let everywhere = ScreenKind::Startup.everywhere();
+        let all = text(&fit(&screen, &everywhere, 400, 1));
+        assert!(all.contains("A log in"), "{all}");
+        let width = all.chars().count() as u16;
+        let tight = text(&fit(&screen, &everywhere, width - 1, 1));
+        assert!(!tight.contains("A log in"), "{tight}");
+        for hint in &screen {
+            assert!(
+                tight.contains(hint.label),
+                "{} dropped: {tight}",
+                hint.label
+            );
+        }
     }
 
     #[test]

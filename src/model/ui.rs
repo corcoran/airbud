@@ -93,6 +93,8 @@ pub enum TerminalRequest {
     OpenInBackground { program: String, args: Vec<String> },
     /// Delete a temporary file once the requests before it have run
     RemoveFile(std::path::PathBuf),
+    /// Hand the terminal to `sh -c command`, the login named `name`
+    Login { name: String, command: String },
 }
 
 #[derive(Debug, Clone)]

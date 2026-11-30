@@ -348,6 +348,7 @@ where
                     handle_spawn_error(model, &program, &err);
                 }
             }
+            TerminalRequest::Login { .. } => {}
         }
     }
     Ok(())
