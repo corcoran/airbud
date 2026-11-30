@@ -244,8 +244,9 @@ fn i_moves_the_highlight_and_a_failed_instance_gets_no_refresh_banner() {
     let mut tui = spawn(100, 24);
     tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
     // The top line names the selected instance first and marks the other one.
-    let top = |tui: &mut Tui| tui.screen().lines().nth(1).unwrap_or_default().to_string();
-    assert!(top(&mut tui).contains("alpha ⚠ beta"), "{}", tui.screen());
+    tui.wait_for("alpha ⚠ beta", WAIT).unwrap();
+    let top = tui.screen().lines().nth(1).unwrap_or_default().to_string();
+    assert!(top.contains("alpha ⚠ beta"), "{}", tui.screen());
     tui.send("i").unwrap();
     tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
     assert_eq!(tui.inverse_at("beta ⚠"), Some(false));
@@ -353,7 +354,7 @@ fn keys_box_is_contextual() {
     );
     // The first row is a broken file or a DAG with an import error. The second is a DAG.
     tui.send("Down Enter").unwrap();
-    tui.wait_for("l log", Duration::from_secs(10)).unwrap();
+    tui.wait_for("L log", Duration::from_secs(10)).unwrap();
     let keys = keys_box(&tui.screen());
     assert!(!keys.contains("Tab") && !keys.contains("1-4"), "{keys}");
     assert!(
