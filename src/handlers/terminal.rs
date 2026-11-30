@@ -42,7 +42,6 @@ pub fn copy_with_command(command: &str, text: &str) -> io::Result<()> {
     }
 }
 
-/// Raises a toast when a background program failed to start.
 /// What the paused terminal says after a login command fails. A command that
 /// dies from a signal, such as Ctrl-C, has no exit code.
 pub fn login_failed_prompt(status: ExitStatus) -> String {
@@ -52,6 +51,7 @@ pub fn login_failed_prompt(status: ExitStatus) -> String {
     }
 }
 
+/// Raises a toast when a background program failed to start.
 pub fn handle_spawn_error(model: &mut Model, program: &str, err: &io::Error) {
     model
         .ui

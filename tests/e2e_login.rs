@@ -93,6 +93,25 @@ fn a_failed_login_waits_for_enter() {
 }
 
 #[test]
+fn keys_typed_during_the_login_are_dropped() {
+    let mut s = spawn(
+        "logins:\n  work:\n    command: \"false\"\n",
+        "    login: work\n",
+    );
+    s.tui.wait_for("alpha", WAIT).unwrap();
+    s.tui.send("A").unwrap();
+    s.tui.wait_for("Press Enter to go back", WAIT).unwrap();
+    s.tui.send("Enter q").unwrap();
+    s.tui.wait_for("Login command failed.", WAIT).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let screen = s.tui.screen();
+    assert!(
+        screen.contains("Login command failed."),
+        "the app quit on the q typed after Enter:\n{screen}"
+    );
+}
+
+#[test]
 fn a_without_a_login_explains() {
     let mut s = spawn("", "");
     s.tui.wait_for("alpha", WAIT).unwrap();

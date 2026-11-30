@@ -306,6 +306,11 @@ where
     let out = f();
     execute!(terminal.backend_mut(), EnterAlternateScreen)?;
     enable_raw_mode()?;
+    // Keys typed while the program ran, such as a second Enter at a prompt,
+    // would otherwise reach the app as commands. A stray `q` quits.
+    while event::poll(Duration::ZERO)? {
+        let _ = event::read()?;
+    }
     // `Terminal::clear` asks the terminal where the cursor is and fails when
     // nothing answers. Swapping twice empties both buffers, so the next frame
     // draws everything.
