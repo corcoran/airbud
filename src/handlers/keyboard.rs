@@ -362,6 +362,7 @@ fn scroll_text_dialog(model: &mut Model, code: KeyCode) {
 }
 
 fn instances_key(model: &mut Model, code: KeyCode) {
+    let vim = model.ui.vim_mode;
     let Some(Dialog::Instances { selected }) = &mut model.ui.dialog else {
         return;
     };
@@ -370,6 +371,8 @@ fn instances_key(model: &mut Model, code: KeyCode) {
         KeyCode::Esc | KeyCode::Char('q' | 'I') => model.ui.dialog = None,
         KeyCode::Up => *selected = selected.saturating_sub(1),
         KeyCode::Down => *selected = (*selected + 1).min(last),
+        KeyCode::Char('k') if vim => *selected = selected.saturating_sub(1),
+        KeyCode::Char('j') if vim => *selected = (*selected + 1).min(last),
         KeyCode::Home => *selected = 0,
         KeyCode::End => *selected = last,
         KeyCode::Enter => {
@@ -418,6 +421,7 @@ fn open_tag_list(model: &mut Model) {
 }
 
 fn tag_list_key(model: &mut Model, code: KeyCode) {
+    let vim = model.ui.vim_mode;
     let page = model.ui.page(PAGE as usize);
     let Some(Dialog::TagList { items, selected }) = &mut model.ui.dialog else {
         return;
@@ -427,6 +431,8 @@ fn tag_list_key(model: &mut Model, code: KeyCode) {
         KeyCode::Esc | KeyCode::Char('q' | '#') => model.ui.dialog = None,
         KeyCode::Up => *selected = selected.saturating_sub(1),
         KeyCode::Down => *selected = (*selected + 1).min(last),
+        KeyCode::Char('k') if vim => *selected = selected.saturating_sub(1),
+        KeyCode::Char('j') if vim => *selected = (*selected + 1).min(last),
         KeyCode::PageUp => *selected = selected.saturating_sub(page),
         KeyCode::PageDown => *selected = (*selected + page).min(last),
         KeyCode::Home => *selected = 0,
@@ -884,6 +890,41 @@ mod tests {
         press(&mut m, KeyCode::PageDown);
         ctrl(&mut m, 'u');
         assert_eq!(m.ui.help_scroll.get(), 10);
+    }
+
+    #[test]
+    fn j_and_k_move_in_the_instance_list_in_vim_mode_only() {
+        let picked = |m: &Model| match m.ui.dialog {
+            Some(Dialog::Instances { selected }) => selected,
+            ref other => panic!("{other:?}"),
+        };
+        let mut m = model(false);
+        press(&mut m, KeyCode::Char('I'));
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(picked(&m), 0);
+        let mut m = model(true);
+        press(&mut m, KeyCode::Char('I'));
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(picked(&m), 1);
+        press(&mut m, KeyCode::Char('k'));
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn j_and_k_move_in_the_tag_list_in_vim_mode_only() {
+        let picked = |m: &Model| match m.ui.dialog {
+            Some(Dialog::TagList { selected, .. }) => selected,
+            ref other => panic!("{other:?}"),
+        };
+        let mut m = tagged();
+        press(&mut m, KeyCode::Char('#'));
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(picked(&m), 0);
+        m.ui.vim_mode = true;
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(picked(&m), 1);
+        press(&mut m, KeyCode::Char('k'));
+        assert_eq!(picked(&m), 0);
     }
 
     #[test]
