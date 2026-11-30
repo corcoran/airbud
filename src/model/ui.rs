@@ -137,6 +137,9 @@ pub struct UiState {
     pub try_pick: Option<u32>,
     /// `[` (-1) or `]` (1) pressed before the tries arrived. The arrival applies it.
     pub pending_try: Option<i32>,
+    /// When the Today or Week window last moved. Its load waits until the
+    /// window has stayed put for `today::SETTLE`.
+    pub schedule_moved_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Grid moves pressed before the open DAG's runs and tasks both arrived.
     /// The later arrival applies them.
     pub pending_moves: Vec<GridMove>,
@@ -173,6 +176,7 @@ impl UiState {
             try_pick: None,
             pending_try: None,
             pending_moves: Vec::new(),
+            schedule_moved_at: None,
             revealed: HashSet::new(),
             pending_g: false,
             half_page: false,

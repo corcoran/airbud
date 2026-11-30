@@ -55,7 +55,7 @@ fn move_day(model: &mut Model, by: i64) {
     } else {
         return;
     }
-    model.request_week(true);
+    model.note_schedule_move();
 }
 
 fn go_to_today(model: &mut Model) {
@@ -226,6 +226,37 @@ mod tests {
         press(m, KeyCode::Char('2'));
         press(m, KeyCode::Tab);
         m.outbox.clear();
+    }
+
+    /// Lets the window stay put long enough for its load to go out.
+    fn settle(m: &mut Model) {
+        m.now += crate::model::today::SETTLE;
+        m.tick();
+    }
+
+    #[test]
+    fn holding_left_past_the_edge_loads_once_for_the_week_it_stops_on() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        for _ in 0..10 {
+            press(&mut m, KeyCode::Left);
+            m.now += chrono::Duration::milliseconds(30);
+            m.tick();
+        }
+        assert!(
+            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(24))
+        );
+        assert!(
+            week_loads(&sent(&mut m)).is_empty(),
+            "nothing loads while it moves"
+        );
+        settle(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!((*from, *to), (at(18, 0, 0), at(25, 0, 0)));
     }
 
     fn tick(m: &mut Model) {
@@ -497,6 +528,7 @@ mod tests {
         assert!(
             matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(27))
         );
+        settle(&mut m);
         let reqs = sent(&mut m);
         assert_eq!(count_days(&reqs), [(day(21), true)]);
         let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {

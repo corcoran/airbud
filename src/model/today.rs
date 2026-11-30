@@ -8,6 +8,9 @@ use crate::logic::today::{self, Frame, Row, Zone};
 use crate::model::{Model, Screen};
 use crate::services::instance::Request;
 
+/// How long the Today or Week window must stay put before it loads.
+pub const SETTLE: chrono::Duration = chrono::Duration::milliseconds(300);
+
 /// The runs of the Today window, per DAG.
 #[derive(Debug, Clone, Default)]
 pub struct TodayState {
@@ -106,6 +109,24 @@ impl Model {
     /// is new goes out when the data already covers the window; with
     /// `only_if_uncovered` it is skipped, so moving the window does not send
     /// a request for every key press.
+    /// Marks the Today or Week window as moved. `tick_schedule` loads it once it settles.
+    pub fn note_schedule_move(&mut self) {
+        self.ui.schedule_moved_at = Some(self.now);
+    }
+
+    /// Loads the Today or Week window once it has stayed put for `SETTLE`.
+    pub fn tick_schedule(&mut self) {
+        let Some(at) = self.ui.schedule_moved_at else {
+            return;
+        };
+        if self.now - at < SETTLE {
+            return;
+        }
+        self.ui.schedule_moved_at = None;
+        self.request_today(true);
+        self.request_week(true);
+    }
+
     pub fn request_today(&mut self, only_if_uncovered: bool) {
         self.request_today_with(only_if_uncovered, false);
     }

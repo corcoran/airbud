@@ -48,14 +48,14 @@ fn move_window(model: &mut Model, hours: i64) {
     if let Screen::Today { start, .. } = model.nav.base_mut() {
         *start += Duration::hours(hours);
     }
-    model.request_today(true);
+    model.note_schedule_move();
 }
 
 fn zoom(model: &mut Model, direction: i32) {
     if let Screen::Today { cell_minutes, .. } = model.nav.base_mut() {
         *cell_minutes = step_zoom(*cell_minutes, direction);
     }
-    model.request_today(true);
+    model.note_schedule_move();
 }
 
 fn move_row(model: &mut Model, by: isize) {
@@ -352,6 +352,53 @@ mod tests {
         assert_eq!(from, Some(at(5, 0)), "{reqs:?}");
     }
 
+    /// Lets the window stay put long enough for its load to go out.
+    fn settle(m: &mut Model) {
+        m.now += crate::model::today::SETTLE;
+        m.tick();
+    }
+
+    #[test]
+    fn holding_left_loads_once_for_the_window_it_stops_on() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        today_answer(&mut m, true, vec![]);
+        m.outbox.clear();
+        for _ in 0..5 {
+            press(&mut m, KeyCode::Left);
+            m.now += Duration::milliseconds(30);
+            m.tick();
+        }
+        assert!(
+            sent(&mut m).is_empty(),
+            "nothing loads while the window moves"
+        );
+        settle(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadToday { from, .. }] = &reqs[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(*from, at(0, 0) - Duration::hours(5));
+        settle(&mut m);
+        assert!(sent(&mut m).is_empty(), "one load per stop");
+    }
+
+    #[test]
+    fn leaving_today_before_it_settles_loads_nothing_for_it() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        today_answer(&mut m, true, vec![]);
+        press(&mut m, KeyCode::Left);
+        press(&mut m, KeyCode::Char('1'));
+        m.outbox.clear();
+        settle(&mut m);
+        assert!(
+            !sent(&mut m)
+                .iter()
+                .any(|r| matches!(r, Request::LoadToday { .. }))
+        );
+    }
+
     #[test]
     fn moving_inside_the_loaded_window_sends_nothing() {
         let mut m = model();
@@ -379,6 +426,7 @@ mod tests {
         today_answer(&mut m, true, vec![]);
         m.outbox.clear();
         press(&mut m, KeyCode::Left);
+        settle(&mut m);
         let [
             Request::LoadToday {
                 from, since: None, ..
@@ -429,6 +477,7 @@ mod tests {
         );
         press(&mut m, KeyCode::Char('+'));
         press(&mut m, KeyCode::Char('+'));
+        settle(&mut m);
         let reqs = sent(&mut m);
         let Some(Request::LoadToday {
             band_dag_ids,

@@ -146,6 +146,7 @@ impl crate::model::Model {
     pub fn tick(&mut self) {
         self.tick_web();
         self.tick_rest();
+        self.tick_schedule();
         let crate::model::Screen::TaskLog { key, .. } = self.nav.base().clone() else {
             return;
         };
