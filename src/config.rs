@@ -35,7 +35,8 @@ pub struct InstanceConfig {
     pub production: bool,
     pub read_only: bool,
     pub source: Option<SourceConfig>,
-    /// A name from `Config::logins`.
+    /// A name from `Config::logins`. With exactly one login, MWAA instances
+    /// that name none get it.
     pub login: Option<String>,
 }
 
@@ -217,7 +218,13 @@ impl Config {
             };
             logins.insert(name, LoginConfig { command });
         }
-        for instance in &instances {
+        let only_login = (logins.len() == 1)
+            .then(|| logins.keys().next().cloned())
+            .flatten();
+        for instance in &mut instances {
+            if instance.login.is_none() && matches!(instance.kind, InstanceKind::Mwaa { .. }) {
+                instance.login = only_login.clone();
+            }
             if let Some(login) = &instance.login
                 && !logins.contains_key(login)
             {
@@ -369,7 +376,7 @@ instances:                       # a list, so the order of the instance bar is y
     environment: production-example-airflow
     region: us-east-1
     aws_profile: default         # optional; otherwise the standard AWS credential chain
-    login: work                  # optional; `A` runs this login from `logins`
+    login: work                  # optional with one login, which MWAA instances get anyway
     production: true             # red instance tab; from v2, red dialogs and every change needs `y`
     source:
       dags: ~/code/airflow-dags/dags   # local folder matching Airflow's dags folder
@@ -434,6 +441,40 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         assert!(Config::from_yaml(&yaml, &no_env).is_ok());
     }
 
+    fn mwaa_and_airflow(logins: &str, login: &str) -> String {
+        format!(
+            "{logins}instances:\n  - name: prod\n    kind: mwaa\n    environment: e\n    region: us-east-1\n{login}  - name: local\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n"
+        )
+    }
+
+    #[test]
+    fn a_single_login_is_the_default_for_mwaa_instances() {
+        let yaml = mwaa_and_airflow("logins:\n  work:\n    command: \"true\"\n", "");
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        assert_eq!(config.instances[0].login.as_deref(), Some("work"));
+        assert_eq!(config.instances[1].login, None);
+    }
+
+    #[test]
+    fn several_logins_have_no_default() {
+        let yaml = mwaa_and_airflow(
+            "logins:\n  work:\n    command: \"true\"\n  home:\n    command: \"true\"\n",
+            "",
+        );
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        assert_eq!(config.instances[0].login, None);
+    }
+
+    #[test]
+    fn a_named_login_wins_over_the_default() {
+        let yaml = mwaa_and_airflow(
+            "logins:\n  work:\n    command: \"true\"\n",
+            "    login: work\n",
+        );
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        assert_eq!(config.instances[0].login.as_deref(), Some("work"));
+    }
+
     #[test]
     fn unknown_login_is_an_error() {
         let yaml = with_login(
@@ -493,7 +534,8 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         assert_eq!(production.login.as_deref(), Some("work"));
         assert_eq!(config.logins["work"].command, "aws-login-op -K");
         assert!(!config.instances[1].production);
-        assert_eq!(config.instances[1].login, None);
+        assert_eq!(config.instances[1].login.as_deref(), Some("work"));
+        assert_eq!(config.instances[2].login, None);
 
         assert_eq!(
             config.instances[2].kind,

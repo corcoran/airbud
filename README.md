@@ -72,7 +72,6 @@ instances:
     kind: mwaa
     environment: my-mwaa-env
     region: us-east-1
-    login: work
     production: true
     source:
       dags: ~/work/my-airflow-repo/dags
@@ -96,7 +95,7 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 | `open_command` | `open` or `xdg-open` | Opens a page in your browser with `W` |
 | `clipboard_command` | the terminal (OSC 52) | A command that reads text on stdin |
 | `hide_tags`, `hide_tags_matching` | none | Tags to keep out of the tag row, by name or by pattern |
-| `logins` | none | Named login commands. An instance picks one with `login:`. `A` runs it |
+| `logins` | none | Named login commands. `A` runs the instance's login. With one login, every MWAA instance uses it; with more, an instance picks one with `login:` |
 
 ### MWAA
 
