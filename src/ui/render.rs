@@ -94,14 +94,11 @@ mod tests {
             out.find(needle)
                 .unwrap_or_else(|| panic!("{needle:?}:\n{out}"))
         };
-        assert!(at("On this screen") < at("l          open the log"));
-        assert!(at("l          open the log") < at("Everywhere"));
+        assert!(at("On this screen") < at("L          open the log"));
+        assert!(at("L          open the log") < at("Everywhere"));
         assert!(at("Everywhere") < at("W          open this page"));
         assert!(!out.contains("edit this DAG's local tags"), "{out}");
         assert!(!out.contains("1-4"), "{out}");
-        m.ui.vim_mode = true;
-        let out = render_to_string(100, 40, |f| render(f, &m));
-        assert!(out.contains("L          open the log"), "{out}");
     }
 
     #[test]

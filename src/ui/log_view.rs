@@ -230,7 +230,7 @@ mod tests {
         }
         handle_key(
             &mut m,
-            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('L'), KeyModifiers::NONE),
         );
         let key = match m.nav.base() {
             Screen::TaskLog { key, .. } => key.clone(),

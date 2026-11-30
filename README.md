@@ -186,7 +186,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 
 | Key | Does |
 |---|---|
-| `l` | Log of the selected task |
+| `L` | Log of the selected task |
 | `Enter` | Show the task, or pick a mapped task's instance |
 | `←` `→` | Move between runs |
 | `↑` `↓` | Move between tasks (the top row is the run itself) |
@@ -244,7 +244,7 @@ The row under the title is `Today · Week`. `Tab` and `Shift-Tab` switch between
 
 Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value.
 
-With `vim_mode`, `h j k l` also move, and the log key in the DAG view is `L`.
+With `vim_mode`, `h j k l` also move.
 
 ## Limits
 

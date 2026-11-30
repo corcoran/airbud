@@ -441,7 +441,7 @@ mod tests {
 
     fn opened(text: &str) -> Model {
         let mut m = on_cell();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         feed(&mut m, text);
         m.outbox.clear();
         m
@@ -470,9 +470,9 @@ mod tests {
     }
 
     #[test]
-    fn l_opens_the_log_of_the_selected_try() {
+    fn capital_l_opens_the_log_of_the_selected_try() {
         let mut m = on_cell();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         assert_eq!(
             *m.nav.current(),
             Screen::TaskLog {
@@ -484,9 +484,9 @@ mod tests {
     }
 
     #[test]
-    fn l_without_a_task_instance_toasts_and_stays() {
+    fn capital_l_without_a_task_instance_toasts_and_stays() {
         let mut m = details_model();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
         assert!(toast(&m).contains("Select a task instance"));
     }
@@ -577,7 +577,7 @@ mod tests {
             tries,
         );
         m.ui.try_pick = Some(2);
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         feed_try(&mut m, 2, "a\n");
         m.outbox.clear();
         ch(&mut m, 'f');
@@ -649,7 +649,7 @@ mod tests {
         let mut m = on_cell();
         with_source(&mut m, dags);
         m.editor = Some(editor.into());
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         feed(&mut m, TRACE);
         m
     }
@@ -803,7 +803,7 @@ mod tests {
             tries,
         );
         m.ui.try_pick = Some(3);
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         m.outbox.clear();
         assert!(matches!(
             m.nav.current(),
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn a_newer_try_lets_the_tries_be_asked_for_again() {
         let mut m = on_cell();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         assert!(load_tries_sent(&m));
         feed_body(
             &mut m,
@@ -890,12 +890,12 @@ mod tests {
         );
         press(&mut m, KeyCode::Esc);
         m.outbox.clear();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         assert!(!load_tries_sent(&m), "the tries are up to date");
         press(&mut m, KeyCode::Esc);
         feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(2, "running"))));
         m.outbox.clear();
-        ch(&mut m, 'l');
+        ch(&mut m, 'L');
         assert!(load_tries_sent(&m), "try 2 is newer than the loaded tries");
     }
 

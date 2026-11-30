@@ -75,7 +75,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
     tui.send("Down Down Down").unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
 
-    tui.send("l").unwrap();
+    tui.send("L").unwrap();
     tui.wait_for("▸ try 1", WAIT).unwrap();
     tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
     assert!(!tui.screen().contains("ValueError"), "{}", tui.screen());
@@ -148,7 +148,7 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
     assert!(on_failed, "{}", tui.screen());
     tui.send("Down Down Down").unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
-    tui.send("l").unwrap();
+    tui.send("L").unwrap();
     tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
 
     let temp_files = || {
@@ -208,7 +208,7 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
     tui.send("Down Down Down").unwrap();
     tui.wait_for("· load_rows", WAIT).unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
-    tui.send("l").unwrap();
+    tui.send("L").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();
     tui.wait_for("failed after", WAIT).unwrap();
 

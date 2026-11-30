@@ -142,11 +142,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("S", "startup", "show or hide the startup check"),
         ],
         ScreenKind::DagView => vec![
-            if vim {
-                hint("L", "log", "open the log of the task")
-            } else {
-                hint("l", "log", "open the log of the task")
-            },
+            hint("L", "log", "open the log of the task"),
             hint("⏎", "open", "show the task, or pick a mapped instance"),
             hint(left_right, "run", "move between runs"),
             hint(up_down, "task", "move between tasks"),
@@ -452,13 +448,14 @@ mod tests {
                 .iter()
                 .any(|k| k.keys == "Tab" || k.keys == "T" || k.keys == "P")
         );
-        let view = |vim| screen_keys(ScreenKind::DagView, vim);
-        assert!(
-            view(false)
-                .iter()
-                .any(|k| k.keys == "l" && k.label == "log")
-        );
-        assert!(view(true).iter().any(|k| k.keys == "L" && k.label == "log"));
+    }
+
+    #[test]
+    fn the_log_key_is_capital_l_in_both_modes() {
+        for vim in [false, true] {
+            let view = screen_keys(ScreenKind::DagView, vim);
+            assert_eq!((view[0].keys, view[0].label), ("L", "log"), "vim {vim}");
+        }
     }
 
     #[test]

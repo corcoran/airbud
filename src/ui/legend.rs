@@ -179,9 +179,7 @@ mod tests {
         let mut m = model();
         m.open_details("daily".into());
         let rows = keys_box(&m, 80, 24);
-        assert!(rows[0].starts_with("l log  ⏎ open"), "{rows:?}");
-        m.ui.vim_mode = true;
-        assert!(keys_box(&m, 80, 24)[0].starts_with("L log"));
+        assert!(rows[0].starts_with("L log  ⏎ open"), "{rows:?}");
     }
 
     fn startup_model() -> Model {

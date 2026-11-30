@@ -337,7 +337,7 @@ fn i_on_the_log_screen_switches_instance_and_keeps_the_log() {
     let (mut tui, cache) = spawn_two("switch-log");
     to_failed_load_rows(&mut tui);
     tui.wait_for("Try number", WAIT).unwrap();
-    tui.send("l").unwrap();
+    tui.send("L").unwrap();
     tui.wait_for("DAGs ▸ reports_ingest ▸", WAIT).unwrap();
     tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
     assert!(!tui.screen().contains("demo2"), "{}", tui.screen());

@@ -114,7 +114,6 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         KeyCode::Char('c') if in_details => code::open(model),
         KeyCode::Char('L') if in_details => log::open(model),
-        KeyCode::Char('l') if in_details && !vim => log::open(model),
         KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
         KeyCode::Down if list_active => move_cursor(model, Move::By(1)),
         KeyCode::Char('k') if list_active && vim => move_cursor(model, Move::By(-1)),
@@ -772,15 +771,36 @@ mod tests {
         if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
             *cursor = GridCursor::Cell { task: 0, run: 0 };
         }
-        handle_key(&mut m, ctrl('l'));
+        handle_key(&mut m, ctrl('L'));
         assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
-        press(&mut m, KeyCode::Char('l'));
+        press(&mut m, KeyCode::Char('L'));
         assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
 
         let mut m = loaded(false);
         let shift = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
         handle_key(&mut m, shift);
         assert_eq!(cursor(&m), (3, Some("p".to_string())), "Shift still works");
+    }
+
+    #[test]
+    fn capital_l_opens_the_log_in_both_modes_and_small_l_never_does() {
+        for vim in [false, true] {
+            let mut m = crate::ui::testing::details_model();
+            m.ui.vim_mode = vim;
+            if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+                *cursor = GridCursor::Cell { task: 0, run: 0 };
+            }
+            press(&mut m, KeyCode::Char('l'));
+            assert!(
+                matches!(m.nav.current(), Screen::DagDetails { .. }),
+                "vim {vim}"
+            );
+            press(&mut m, KeyCode::Char('L'));
+            assert!(
+                matches!(m.nav.current(), Screen::TaskLog { .. }),
+                "vim {vim}"
+            );
+        }
     }
 
     #[test]
