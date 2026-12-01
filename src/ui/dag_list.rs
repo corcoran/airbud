@@ -1070,6 +1070,28 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_a_tab_stays_on_one_row() {
+        let mut m = named();
+        m.instances[0].dags[4].dag_display_name = Some("Geocode\taddresses".into());
+        let out = body(&m, 160, 30);
+        assert!(
+            line_with(&out, "address_geocoding").contains("Geocode addresses"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn hiding_paused_dags_keeps_the_name_column_width() {
+        // The paused DAG holds the longest name
+        let before = body(&named(), 160, 30);
+        let mut m = named();
+        press(&mut m, crossterm::event::KeyCode::Char('P'));
+        let after = body(&m, 160, 30);
+        assert!(!after.contains("weather_sync_forecast"), "{after}");
+        assert_eq!(header_of(&after), header_of(&before));
+    }
+
+    #[test]
     fn a_broken_file_shows_a_dash_for_its_name() {
         let out = body(&named(), 160, 30);
         let name = col(header_of(&out), "name");
@@ -1742,6 +1764,35 @@ mod tests {
         let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
         let (x, y) = find(&b, "Forecast sync from production into stag…");
         assert!((x..x + 41).all(|c| b[(c, y)].bg != Color::Yellow));
+    }
+
+    #[test]
+    fn name_matches_off_the_cursor_row_are_yellow_and_a_paused_one_is_dim() {
+        let mut m = named();
+        m.instances[0].dags[6].dag_display_name = Some("Copy prices to staging".into());
+        let mut m = kept(m, "prices");
+        press(&mut m, crossterm::event::KeyCode::Down);
+        press(&mut m, crossterm::event::KeyCode::Down);
+        let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "price_data_5_mins");
+        assert!(
+            b[(x + "price_".len() as u16, y)]
+                .modifier
+                .contains(Modifier::REVERSED),
+            "the cursor is on the id match"
+        );
+        for (name, paused) in [
+            ("Projected prices", false),
+            ("Copy prices to staging", true),
+        ] {
+            let (x, y) = find(&b, name);
+            let at = x + name.find("prices").unwrap() as u16;
+            for i in 0..6 {
+                assert_eq!(b[(at + i, y)].bg, Color::Yellow, "{name} at {i}");
+            }
+            assert!(!b[(x, y)].modifier.contains(Modifier::REVERSED), "{name}");
+            assert_eq!(b[(x, y)].fg == theme::GRAY, paused, "{name}");
+        }
     }
 
     #[test]
