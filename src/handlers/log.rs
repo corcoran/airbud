@@ -148,24 +148,26 @@ fn jump(model: &mut Model, forward: bool) {
 
 fn open_search(model: &mut Model) {
     model.log.search_from = model.log.cursor;
+    model.log.search_top = model.log.top.get();
     model.log.search.open();
 }
 
 /// What a key typed into the log's search box did. A change moves the cursor to the
-/// first match at or below where `/` was pressed, else the first one, else back.
+/// first match at or below where `/` was pressed, else the first one, else back. Going
+/// back puts the window back too.
 pub fn search_key(model: &mut Model, result: BoxKey) {
     let wrap = model.ui.log_wrap;
     let log = &mut model.log;
     let from = log.search_from;
-    let at = match result {
+    let found = match result {
         BoxKey::Changed => {
             log.refresh_matches();
             let below = log.matches.iter().find(|&&m| m >= from);
-            below.or(log.matches.first()).copied().unwrap_or(from)
+            below.or(log.matches.first()).copied()
         }
         BoxKey::Cancel => {
             log.refresh_matches();
-            from
+            None
         }
         // Enter on a blank box clears the text
         BoxKey::Keep if log.search.text.is_empty() => {
@@ -177,9 +179,17 @@ pub fn search_key(model: &mut Model, result: BoxKey) {
     if log.lines.is_empty() {
         return;
     }
-    let at = at.min(log.last());
-    log.cursor = at;
-    log.top.set(top_showing(log, wrap, at, at));
+    match found {
+        Some(at) => {
+            let at = at.min(log.last());
+            log.cursor = at;
+            log.top.set(top_showing(log, wrap, at, at));
+        }
+        None => {
+            log.cursor = from.min(log.last());
+            log.top.set(log.search_top);
+        }
+    }
 }
 
 /// The first line on screen after a jump to the error at `at`. A few lines of context
@@ -1171,6 +1181,43 @@ mod tests {
         type_str(&mut m, "zz");
         assert!(m.log.matches.is_empty());
         assert_eq!(m.log.cursor, 50);
+    }
+
+    /// `FAILED` with lines 40 to 59 on screen and the cursor on line 50.
+    fn mid_screen() -> Model {
+        let mut m = opened(FAILED);
+        m.log.height.set(20);
+        m.log.width.set(80);
+        m.log.top.set(40);
+        m.log.cursor = 50;
+        m
+    }
+
+    #[test]
+    fn esc_after_slash_leaves_the_window_where_it_was() {
+        let mut m = mid_screen();
+        ch(&mut m, '/');
+        press(&mut m, KeyCode::Esc);
+        assert_eq!((m.log.cursor, m.log.top.get()), (50, 40));
+        ch(&mut m, '/');
+        type_str(&mut m, "db_h");
+        assert_eq!(m.log.cursor, 101);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!((m.log.cursor, m.log.top.get()), (50, 40));
+    }
+
+    #[test]
+    fn a_key_with_no_match_leaves_the_window_where_it_was() {
+        let mut m = mid_screen();
+        ch(&mut m, '/');
+        ch(&mut m, '~');
+        assert!(m.log.matches.is_empty());
+        assert_eq!((m.log.cursor, m.log.top.get()), (50, 40));
+        ctrl(&mut m, 'u');
+        type_str(&mut m, "db_h");
+        assert_eq!(m.log.cursor, 101);
+        type_str(&mut m, "zz");
+        assert_eq!((m.log.cursor, m.log.top.get()), (50, 40));
     }
 
     #[test]

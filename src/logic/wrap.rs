@@ -4,7 +4,9 @@ use std::ops::Range;
 pub const INDENT: usize = 2;
 
 /// Char ranges of each row of `line` at `width` columns. Rows break after
-/// the last space that fits, or at the limit when none does. Never empty.
+/// the last space that fits, or at the limit when none does. A space right
+/// after that limit stays on the row, one column past the edge, so no row
+/// starts with it. Never empty.
 pub fn wrap_line(line: &str, width: usize) -> Vec<Range<usize>> {
     let chars: Vec<char> = line.chars().collect();
     let first = width.max(1);
@@ -17,11 +19,15 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<Range<usize>> {
             rows.push(pos..chars.len());
             return rows;
         }
-        let end = chars[pos..pos + limit]
-            .iter()
-            .rposition(|&c| c == ' ')
-            .map_or(pos + limit, |i| pos + i + 1);
+        let end = match chars[pos..pos + limit].iter().rposition(|&c| c == ' ') {
+            Some(i) => pos + i + 1,
+            None if chars[pos + limit] == ' ' => pos + limit + 1,
+            None => pos + limit,
+        };
         rows.push(pos..end);
+        if end == chars.len() {
+            return rows;
+        }
         pos = end;
     }
 }
@@ -98,6 +104,15 @@ mod tests {
     #[test]
     fn hard_breaks_a_word_longer_than_the_row() {
         assert_eq!(wrap_line("abcdefghij", 4), vec![0..4, 4..6, 6..8, 8..10]);
+    }
+    #[test]
+    fn a_space_after_a_hard_break_ends_the_broken_row() {
+        let url = "u".repeat(78);
+        let line = format!("{url} {}", "v".repeat(100));
+        assert_eq!(wrap_line(&line, 78), vec![0..79, 79..155, 155..179]);
+        let line = format!("{} ab cd", "a".repeat(10));
+        assert_eq!(wrap_line(&line, 10), vec![0..11, 11..16]);
+        assert_eq!(wrap_line("abcd ", 4), vec![0..5]);
     }
     #[test]
     fn multibyte_chars_count_as_one() {

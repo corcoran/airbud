@@ -7,8 +7,8 @@ Down
 Down
 Down
 Sleep 500ms
-Type "l"
+Type "L"
 Sleep 3s
-Type "e"
+Type "n"
 Sleep 1s
 Screenshot @OUT@/log.png

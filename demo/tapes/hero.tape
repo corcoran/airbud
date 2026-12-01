@@ -13,9 +13,9 @@ Down
 Sleep 700ms
 Down
 Sleep 1500ms
-Type "l"
+Type "L"
 Sleep 3s
-Type "e"
+Type "n"
 Sleep 2500ms
 Escape
 Sleep 1s

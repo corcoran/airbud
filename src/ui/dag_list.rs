@@ -411,7 +411,7 @@ fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
 /// `↳` and the display name or description the filter matched, on one line.
 fn match_detail(text: &str, positions: &[u32], width: usize) -> Line<'static> {
     const HEAD: &str = "    ↳ ";
-    // Each newline becomes one space, so the match positions still line up
+    // Each control char becomes one space, so the match positions still line up
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

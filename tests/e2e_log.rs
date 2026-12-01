@@ -246,8 +246,8 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
-/// Rows of log text on screen: between the title and the rule under the text.
-fn log_body_rows(screen: &str) -> usize {
+/// The rows of log text on screen: between the title and the rule under the text.
+fn log_body(screen: &str) -> Vec<&str> {
     let lines: Vec<&str> = screen.lines().collect();
     let title = lines
         .iter()
@@ -256,7 +256,11 @@ fn log_body_rows(screen: &str) -> usize {
     let rule = (title + 1..lines.len())
         .find(|&i| lines[i].starts_with("│ ─"))
         .unwrap();
-    rule - title - 1
+    lines[title + 1..rule].to_vec()
+}
+
+fn log_body_rows(screen: &str) -> usize {
+    log_body(screen).len()
 }
 
 #[test]
@@ -352,6 +356,21 @@ fn long_lines_wrap_and_w_cuts_them() {
     tui.send("w").unwrap();
     tui.wait_gone("attempt 1 of 1", WAIT).unwrap();
     assert!(tui.screen().contains('…'), "{}", tui.screen());
+
+    // Cut, the cursor line slides left to show its match
+    tui.send("/ attempt").unwrap();
+    tui.wait_for("/ attempt█", WAIT).unwrap();
+    let screen = tui.screen();
+    let cursor = screen
+        .lines()
+        .find(|l| l.contains("attempt") && !l.contains("/ attempt"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(
+        cursor.trim_start_matches(['│', ' ']).starts_with('…'),
+        "{screen}"
+    );
+    tui.send("Esc").unwrap();
+    tui.wait_gone("/ attempt", WAIT).unwrap();
     tui.send("w").unwrap();
     tui.wait_for("attempt 1 of 1", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
@@ -389,6 +408,20 @@ fn slash_finds_text_and_n_steps_with_a_count() {
     tui.send("L").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();
 
+    // `/` then Esc leaves the window where it was
+    tui.send("Down Down Down Down Down Down").unwrap();
+    tui.wait_for("line 7 of", WAIT).unwrap();
+    let before = tui.screen();
+    tui.send("/").unwrap();
+    tui.wait_for("⏎ keep  Esc cancel  Ctrl-u clear", WAIT)
+        .unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("⏎ keep  Esc cancel", WAIT).unwrap();
+    let after = tui.screen();
+    assert_eq!(log_body(&after), log_body(&before), "{after}");
+    tui.send("Home").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+
     tui.send("/ attempt").unwrap();
     tui.wait_for("/ attempt█", WAIT).unwrap();
     tui.wait_for("⏎ keep  Esc cancel  Ctrl-u clear", WAIT)
@@ -397,6 +430,12 @@ fn slash_finds_text_and_n_steps_with_a_count() {
         tui.fg_at("attempt"),
         Some(vt100::Color::Idx(0)),
         "the match is highlighted:\n{}",
+        tui.screen()
+    );
+    assert_eq!(
+        tui.inverse_at("attempt"),
+        Some(false),
+        "the match on the cursor line is not reversed:\n{}",
         tui.screen()
     );
     tui.send("Enter").unwrap();

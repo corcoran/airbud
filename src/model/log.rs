@@ -44,6 +44,8 @@ pub struct LogState {
     pub matches: Vec<usize>,
     /// The cursor when `/` opened the box. Esc and a text with no match go back to it.
     pub search_from: usize,
+    /// `top` when `/` opened the box, put back with `search_from`.
+    pub search_top: usize,
     /// Length and hash of the text last scanned.
     fingerprint: Option<(usize, u64)>,
 }

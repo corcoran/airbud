@@ -68,10 +68,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             if out.len() >= rows {
                 break;
             }
-            out.extend(self::rows(log, i, width, wrap));
+            out.extend(screen_rows(log, i, width, wrap, rows - out.len()));
             started += 1;
         }
-        out.truncate(rows);
         out
     };
     log.shown.set(started);
@@ -182,21 +181,30 @@ fn line_style(log: &LogState, index: usize) -> Style {
     }
 }
 
-/// The screen rows of one log line. Wrapped, continuation rows start with `INDENT`
-/// spaces. Cut, the line is one row with `…` where text was lost. The cursor line,
-/// cut, starts at its first match when that would be past the edge. The line's
+/// The first `room` screen rows of one log line. Wrapped, continuation rows start with
+/// `INDENT` spaces. Cut, the line is one row with `…` where text was lost. The cursor
+/// line, cut, starts at its first match when that would be past the edge. The line's
 /// style, underlines, matches and cursor reversal apply to every row.
-fn rows(log: &LogState, index: usize, width: usize, wrap: bool) -> Vec<Line<'static>> {
+fn screen_rows(
+    log: &LogState,
+    index: usize,
+    width: usize,
+    wrap: bool,
+    room: usize,
+) -> Vec<Line<'static>> {
     let line = &log.lines[index];
+    let base = line_style(log, index);
     let matched = find_in_line(line, &log.search.text);
     if wrap && width > 0 {
+        let chars: Vec<char> = line.chars().collect();
         return wrap_line(line, width)
             .into_iter()
+            .take(room)
             .enumerate()
             .map(|(n, range)| {
-                let chars: Vec<char> = line.chars().skip(range.start).take(range.len()).collect();
                 let indent = if n == 0 { 0 } else { INDENT.min(width) };
-                segment(log, index, &chars, range.start, indent, width, &matched)
+                let row = &chars[range.clone()];
+                segment(log, index, base, row, range.start, indent, width, &matched)
             })
             .collect();
     }
@@ -215,27 +223,34 @@ fn rows(log: &LogState, index: usize, width: usize, wrap: bool) -> Vec<Line<'sta
         chars.truncate(width.saturating_sub(1));
         chars.push('…');
     }
-    vec![segment(log, index, &chars, start, 0, width, &matched)]
+    vec![segment(log, index, base, &chars, start, 0, width, &matched)]
 }
 
-/// One row: `indent` spaces, then `chars`, which begin at char `start` of the line.
-/// `matched` holds the char ranges of the whole line's matches.
+/// One row in the line's `base` style: `indent` spaces, then `chars`, which begin at
+/// char `start` of the line. `matched` holds the char ranges of the whole line's matches.
+#[allow(clippy::too_many_arguments)]
 fn segment(
     log: &LogState,
     index: usize,
+    base: Style,
     chars: &[char],
     start: usize,
     indent: usize,
     width: usize,
     matched: &[Range<usize>],
 ) -> Line<'static> {
-    let base = line_style(log, index);
     let end = start + chars.len();
     let in_row = |r: &Range<usize>| {
         let r = r.start.max(start)..r.end.min(end);
         (r.start < r.end).then(|| r.start - start..r.end - start)
     };
-    let mut styles = vec![base; chars.len()];
+    let cursor = index == log.cursor;
+    let plain = if cursor {
+        base.add_modifier(Modifier::REVERSED)
+    } else {
+        base
+    };
+    let mut styles = vec![plain; chars.len()];
     let underlined = log
         .refs_on(index)
         .filter(|(_, local)| local.is_some())
@@ -245,14 +260,17 @@ fn segment(
             *style = style.add_modifier(Modifier::UNDERLINED);
         }
     }
+    // Matches are not reversed, so they read black on yellow on the cursor line too
     for range in matched.iter().filter_map(in_row) {
         for style in &mut styles[range] {
-            *style = style.patch(theme::MATCH);
+            *style = style
+                .patch(theme::MATCH)
+                .remove_modifier(Modifier::REVERSED);
         }
     }
     let mut spans = Vec::new();
     if indent > 0 {
-        spans.push(Span::styled(" ".repeat(indent), base));
+        spans.push(Span::styled(" ".repeat(indent), plain));
     }
     let mut at = 0;
     while at < chars.len() {
@@ -261,13 +279,11 @@ fn segment(
         spans.push(Span::styled(text(&chars[at..at + run]), style));
         at += run;
     }
-    if index == log.cursor {
-        spans.push(Span::raw(
+    if cursor {
+        spans.push(Span::styled(
             " ".repeat(width.saturating_sub(indent + chars.len())),
+            Style::new().add_modifier(Modifier::REVERSED),
         ));
-        let reversed =
-            |s: Span<'static>| Span::styled(s.content, s.style.add_modifier(Modifier::REVERSED));
-        return Line::from(spans.into_iter().map(reversed).collect::<Vec<_>>());
     }
     Line::from(spans)
 }
@@ -454,6 +470,16 @@ mod tests {
     }
 
     #[test]
+    fn a_space_after_a_hard_break_does_not_start_the_next_row() {
+        let mut m = opened(&format!("h\nr\n{} ab\n", "x".repeat(38)));
+        m.log.cursor = 2;
+        let out = draw(&m, 40, 10);
+        let rows: Vec<&str> = out.lines().collect();
+        assert_eq!(rows[2], format!(" {}", "x".repeat(38)), "{out}");
+        assert_eq!(rows[3], "   ab", "{out}");
+    }
+
+    #[test]
     fn errors_are_red_on_every_row() {
         let m = with_long();
         let buf = render_to_buffer(40, 14, |f| render(f, f.area(), &m));
@@ -485,6 +511,29 @@ mod tests {
         let out = draw(&m, 80, 20);
         assert!(out.contains("line 150000"), "{out}");
         assert!(started.elapsed().as_millis() < 500);
+    }
+
+    #[test]
+    fn a_huge_line_draws_its_first_rows_quickly() {
+        let mut line: String = ('a'..='z').cycle().take(300_000).collect();
+        line.push_str(" WARNING end");
+        let mut m = opened(&format!("h\nr\n{line}\nafter\n"));
+        type_keys(&mut m, "/xyz");
+        enter(&mut m);
+        assert_eq!(m.log.cursor, 2);
+        let started = std::time::Instant::now();
+        let buf = render_to_buffer(80, 24, |f| render(f, f.area(), &m));
+        let elapsed = started.elapsed();
+        let row = |y: u16| (1..79).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!(row(0), line[..78]);
+        for y in 1..22 {
+            let from = 78 + (usize::from(y) - 1) * 76;
+            assert_eq!(row(y), format!("  {}", &line[from..from + 76]), "row {y}");
+        }
+        assert_eq!(buf[(1, 21)].fg, Color::Yellow, "the warning style");
+        assert_eq!(buf[(24, 0)].bg, Color::Yellow, "the first match");
+        assert_ne!(buf[(23, 0)].bg, Color::Yellow);
+        assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
     }
 
     #[test]
@@ -564,6 +613,20 @@ mod tests {
         }
         assert_eq!(buf[(3, 7)].fg, Color::Black);
         assert!(!lit(6, 4));
+    }
+
+    #[test]
+    fn a_match_on_the_cursor_line_stays_black_on_yellow() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/File");
+        enter(&mut m);
+        assert_eq!(m.log.cursor, 5);
+        let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
+        let lit = &buf[(3, 5)];
+        assert_eq!((lit.fg, lit.bg), (Color::Black, Color::Yellow));
+        assert!(!lit.modifier.contains(Modifier::REVERSED));
+        assert!(buf[(2, 5)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(7, 5)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

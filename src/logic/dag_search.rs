@@ -13,7 +13,9 @@ pub enum MatchField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowMatch {
     pub field: MatchField,
-    /// Char positions of the matched letters in that field, sorted, no repeats.
+    /// Positions of the matched letters in that field, sorted, no repeats. They count
+    /// grapheme clusters, which equal chars in ASCII text. In other text a highlight
+    /// drifts after a cluster of several chars, such as `e` and a combining accent.
     pub positions: Vec<u32>,
 }
 
@@ -123,6 +125,13 @@ mod tests {
     fn case_is_smart() {
         assert!(rank("Price", vec![dag("price_x", None, None)]).is_empty());
         assert_eq!(rank("price", vec![dag("Price_X", None, None)]).len(), 1);
+    }
+
+    #[test]
+    fn accented_letters_match_their_plain_forms() {
+        let found = rank("cafe", vec![dag("menu", None, Some("café"))]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.field, MatchField::Description);
     }
 
     #[test]

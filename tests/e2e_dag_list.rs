@@ -226,10 +226,29 @@ fn slash_filters_and_ranks_dags() {
     tui.send("/ backup").unwrap();
     tui.wait_for("match \"backup\"", WAIT).unwrap();
     tui.wait_for("/ backup█", WAIT).unwrap();
+    tui.wait_for("⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear", WAIT)
+        .unwrap();
+    assert_eq!(
+        tui.fg_at("backup_nightly"),
+        Some(vt100::Color::Idx(0)),
+        "the matched letters are highlighted:\n{}",
+        tui.screen()
+    );
+    assert_ne!(
+        tui.fg_at("_nightly"),
+        Some(vt100::Color::Idx(0)),
+        "{}",
+        tui.screen()
+    );
     let screen = tui.screen();
     assert!(screen.contains("backup_nightly"), "{screen}");
     assert!(!screen.contains("reports_ingest"), "{screen}");
     assert!(!screen.contains("failing now"), "{screen}");
+    tui.send("C-u zzz").unwrap();
+    tui.wait_for("No DAG matches \"zzz\".", WAIT).unwrap();
+    tui.send("C-u backup").unwrap();
+    tui.wait_for("/ backup█", WAIT).unwrap();
+    tui.wait_for("backup_nightly", WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_gone("/ backup█", WAIT).unwrap();
     assert!(
@@ -240,6 +259,14 @@ fn slash_filters_and_ranks_dags() {
     tui.send("Esc").unwrap();
     tui.wait_for("reports_ingest", WAIT).unwrap();
     tui.wait_gone("match \"backup\"", WAIT).unwrap();
+
+    // The first tag is `ops`, which holds no backup DAG
+    tui.send("Tab").unwrap();
+    tui.wait_gone("reports_ingest", WAIT).unwrap();
+    tui.send("/ backup").unwrap();
+    tui.wait_for("No DAG matches \"backup\".", WAIT).unwrap();
+    tui.wait_for("1 hidden DAG matches. Tab to \"all\" or press P.", WAIT)
+        .unwrap();
 }
 
 /// Needs the demo Airflow to read `demo/dags` from this checkout.
