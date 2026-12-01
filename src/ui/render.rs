@@ -100,7 +100,10 @@ mod tests {
         assert!(at("On this screen") < at("L          open the log"));
         assert!(at("L          open the log") < at("Everywhere"));
         assert!(at("Everywhere") < at("W          open this page"));
-        assert!(!out.contains("edit this DAG's local tags"), "{out}");
+        assert!(
+            !out.contains("add or remove this DAG's local tags"),
+            "{out}"
+        );
         assert!(!out.contains("1-4"), "{out}");
     }
 
@@ -111,7 +114,7 @@ mod tests {
         let out = render_to_string(100, 40, |f| render(f, &m));
         for text in [
             "On this screen",
-            "T          edit this DAG's local tags",
+            "T          add or remove this DAG's local tags (kept in tags.yaml",
             "Everywhere",
             "1-4",
         ] {

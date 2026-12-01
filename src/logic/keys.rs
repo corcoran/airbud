@@ -153,7 +153,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
                 "filter to the next tag in the tag row (Shift-Tab: the previous one)",
             ),
             hint("#", "tags", "list every tag"),
-            hint("T", "edit tags", "edit this DAG's local tags"),
+            hint(
+                "T",
+                "local tags",
+                "add or remove this DAG's local tags (kept in tags.yaml on this computer, shown in magenta)",
+            ),
             hint("P", "paused", "hide or show paused DAGs"),
             hint("r", "recheck", "check the selected instance again"),
             hint("S", "startup", "show or hide the startup check"),
@@ -576,6 +580,22 @@ mod tests {
                 assert_eq!(keys.get(at + 1), Some(&copy), "{kind:?} vim {vim}");
             }
         }
+    }
+
+    #[test]
+    fn t_is_local_tags_in_the_keys_box() {
+        let t = screen_keys(ScreenKind::DagList, false)
+            .into_iter()
+            .find(|k| k.keys == "T")
+            .unwrap();
+        assert_eq!(
+            t,
+            hint(
+                "T",
+                "local tags",
+                "add or remove this DAG's local tags (kept in tags.yaml on this computer, shown in magenta)",
+            )
+        );
     }
 
     #[test]

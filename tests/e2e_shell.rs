@@ -487,5 +487,8 @@ fn keys_box_is_contextual() {
     tui.wait_for("On this screen", WAIT).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("open the log of the task"), "{screen}");
-    assert!(!screen.contains("edit this DAG's local tags"), "{screen}");
+    assert!(
+        !screen.contains("add or remove this DAG's local tags"),
+        "{screen}"
+    );
 }

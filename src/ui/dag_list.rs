@@ -1688,7 +1688,7 @@ mod tests {
     fn the_legend_names_the_tag_keys() {
         let out = draw(&loaded(), 160, 30);
         let legend = crate::ui::testing::keys_box_rows(&out).join(" ");
-        for key in ["Tab next tag", "# tags", "T edit tags"] {
+        for key in ["Tab next tag", "# tags", "T local tags"] {
             assert!(legend.contains(key), "{legend}");
         }
     }

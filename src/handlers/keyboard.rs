@@ -530,8 +530,10 @@ fn open_tag_editor(model: &mut Model) {
         return;
     };
     let tags = model.tags.local.exact(&dag_id);
+    let from_dag = model.tag_index().airflow_tags_for(&dag_id);
     model.ui.dialog = Some(Dialog::TagEdit {
         dag_id,
+        from_dag,
         tags,
         selected: 0,
         input: None,
@@ -544,6 +546,7 @@ fn tag_edit_key(model: &mut Model, code: KeyCode) {
         tags,
         selected,
         input,
+        ..
     }) = &mut model.ui.dialog
     else {
         return;
@@ -1953,6 +1956,18 @@ mod tests {
         press(&mut m, KeyCode::Esc);
         assert!(m.ui.dialog.is_none());
         assert_eq!(m.tags.filter.as_deref(), Some("prices"));
+    }
+
+    #[test]
+    fn t_opens_the_editor_with_the_dag_files_tags() {
+        let mut m = tagged();
+        m.tags.local.set_exact("a1", vec!["mine".into()]);
+        press(&mut m, KeyCode::Char('T'));
+        let Some(Dialog::TagEdit { from_dag, tags, .. }) = &m.ui.dialog else {
+            panic!("{:?}", m.ui.dialog);
+        };
+        assert_eq!(from_dag, &["reports"]);
+        assert_eq!(tags, &["mine"]);
     }
 
     #[test]

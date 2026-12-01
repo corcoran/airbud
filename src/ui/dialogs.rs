@@ -10,6 +10,7 @@ use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
 use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, screen_keys};
 use crate::model::{Dialog, Model};
+use crate::ui::frame::fit_spans;
 use crate::ui::theme;
 
 pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
@@ -45,10 +46,11 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
         Dialog::TagList { items, selected } => render_tag_list(f, area, items, *selected),
         Dialog::TagEdit {
             dag_id,
+            from_dag,
             tags,
             selected,
             input,
-        } => render_tag_edit(f, area, dag_id, tags, *selected, input.as_deref()),
+        } => render_tag_edit(f, area, dag_id, from_dag, tags, *selected, input.as_deref()),
     }
 }
 
@@ -88,17 +90,20 @@ fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize, bool)], s
         .map(|(l, ..)| l.chars().count())
         .max()
         .unwrap_or(0);
-    let width = u16::try_from(label + 12)
+    const EMPTY: &str = " No tags yet. Press T on a DAG to add a local tag. ";
+    let inner = if items.is_empty() {
+        EMPTY.chars().count()
+    } else {
+        label + 10
+    };
+    let width = u16::try_from(inner + 2)
         .unwrap_or(u16::MAX)
         .clamp(34, 60)
         .min(area.width);
     let rect = centered(area, width, items.len().max(1) + 2);
     let room = usize::from(rect.height.saturating_sub(2));
     let lines: Vec<Line> = if items.is_empty() {
-        vec![Line::styled(
-            "No tags yet. Press T on a DAG to add one.",
-            theme::SECONDARY,
-        )]
+        vec![Line::styled(EMPTY, theme::SECONDARY)]
     } else {
         window(items.len(), selected, room)
             .map(|i| {
@@ -193,11 +198,19 @@ fn render_tag_edit(
     f: &mut Frame,
     area: Rect,
     dag_id: &str,
+    from_dag: &[String],
     tags: &[String],
     selected: usize,
     input: Option<&str>,
 ) {
-    let mut lines: Vec<Line> = if tags.is_empty() {
+    let from_line = if from_dag.is_empty() {
+        " No tags in the DAG file.".to_string()
+    } else {
+        format!(" From the DAG file: {}", from_dag.join(", "))
+    };
+    let from_width = from_line.chars().count() + 3;
+    let mut lines = vec![Line::default(), Line::default()];
+    lines.extend(if tags.is_empty() {
         vec![Line::styled(" No local tags.", theme::SECONDARY)]
     } else {
         tags.iter()
@@ -210,7 +223,7 @@ fn render_tag_edit(
                 }
             })
             .collect()
-    };
+    });
     if let Some(text) = input {
         lines.push(Line::default());
         lines.push(Line::from(format!(" New tag: {text}█")));
@@ -220,10 +233,12 @@ fn render_tag_edit(
     } else {
         " a add  d remove  ↑↓ move  Esc saves "
     };
-    let width = u16::try_from(dag_id.chars().count() + 24)
+    let width = u16::try_from((dag_id.chars().count() + 24).max(from_width))
         .unwrap_or(u16::MAX)
         .clamp(40, 80)
         .min(area.width);
+    let inner = usize::from(width.saturating_sub(2));
+    lines[0] = fit_spans(vec![Span::styled(from_line, theme::SECONDARY)], inner);
     let rect = centered(area, width, lines.len() + 2);
     f.render_widget(Clear, rect);
     f.render_widget(
@@ -357,9 +372,87 @@ mod tests {
     }
 
     #[test]
+    fn the_tag_editor_shows_the_dag_files_tags() {
+        let dialog = Dialog::TagEdit {
+            dag_id: "daily_raw".into(),
+            from_dag: vec!["ops".into(), "reports".into()],
+            tags: vec!["mine".into()],
+            selected: 0,
+            input: None,
+        };
+        let out = render_to_string(80, 14, |f| render_dialog(f, f.area(), &dialog));
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("│ From the DAG file: ops, reports"))
+            .unwrap_or_else(|| panic!("{out}"));
+        let blank = lines[at + 1].replace('│', "");
+        assert!(blank.trim().is_empty(), "{out}");
+        assert!(lines[at + 2].contains("│ mine"), "{out}");
+        let b = render_to_buffer(80, 14, |f| render_dialog(f, f.area(), &dialog));
+        let (x, y) = find(&b, "From the DAG file");
+        assert_eq!(b[(x, y)].fg, crate::ui::theme::GRAY);
+    }
+
+    #[test]
+    fn a_long_dag_file_line_ends_with_an_ellipsis() {
+        let from_dag: Vec<String> = [
+            "team:data-eng",
+            "domain:finance",
+            "tier:1",
+            "source:salesforce",
+            "schedule:daily",
+            "pii",
+        ]
+        .map(String::from)
+        .to_vec();
+        let dialog = Dialog::TagEdit {
+            dag_id: "daily_raw".into(),
+            from_dag,
+            tags: Vec::new(),
+            selected: 0,
+            input: None,
+        };
+        let out = render_to_string(120, 14, |f| render_dialog(f, f.area(), &dialog));
+        let line = out
+            .lines()
+            .find(|l| l.contains("From the DAG file:"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(line.trim_end().ends_with("…│"), "{line}");
+    }
+
+    #[test]
+    fn the_tag_editor_says_when_the_dag_file_has_no_tags() {
+        let dialog = Dialog::TagEdit {
+            dag_id: "daily_raw".into(),
+            from_dag: Vec::new(),
+            tags: Vec::new(),
+            selected: 0,
+            input: None,
+        };
+        let out = render_to_string(80, 14, |f| render_dialog(f, f.area(), &dialog));
+        assert!(out.contains("│ No tags in the DAG file."), "{out}");
+        assert!(out.contains("│ No local tags."), "{out}");
+    }
+
+    #[test]
+    fn an_empty_tag_list_says_t_adds_a_local_tag() {
+        let dialog = Dialog::TagList {
+            items: Vec::new(),
+            selected: 0,
+        };
+        let out = render_to_string(80, 14, |f| render_dialog(f, f.area(), &dialog));
+        assert!(
+            out.contains("No tags yet. Press T on a DAG to add a local tag."),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn tag_editor_shows_the_name_field_while_typing() {
         let dialog = Dialog::TagEdit {
             dag_id: "daily_raw".into(),
+            from_dag: Vec::new(),
             tags: vec!["mine".into()],
             selected: 0,
             input: Some("ab".into()),
@@ -379,6 +472,7 @@ mod tests {
             },
             Dialog::TagEdit {
                 dag_id: "x".into(),
+                from_dag: Vec::new(),
                 tags: Vec::new(),
                 selected: 0,
                 input: None,

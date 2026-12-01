@@ -64,6 +64,8 @@ pub enum Dialog {
     /// The local tags of one DAG. `input` is the name being typed after `a`.
     TagEdit {
         dag_id: String,
+        /// The DAG's tags from its own file, fixed while the dialog is open.
+        from_dag: Vec<String>,
         tags: Vec<String>,
         selected: usize,
         input: Option<String>,
