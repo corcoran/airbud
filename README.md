@@ -181,6 +181,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `Tab` / `Shift-Tab` | Filter to the next or previous tag. "all" is the first stop |
 | `#` | List every tag, and pick one with `Enter` |
+| `Y` | Copy a summary of the DAG, or the import error, for an LLM |
 | `T` | Edit this DAG's local tags |
 | `P` | Hide or show paused DAGs |
 | `r` | Check the selected instance again |
@@ -195,6 +196,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `←` `→` | Move between runs |
 | `↑` `↓` | Move between tasks (the top row is the run itself) |
 | `c` | Deployed source code |
+| `Y` | Copy a summary of this DAG for an LLM |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
 | `Tab` | Pick a mapped task's instance from the list in the panel (`Tab` or `Esc` goes back) |
@@ -253,6 +255,21 @@ Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden val
 `Ctrl-d` and `Ctrl-u` move half as far as `PgDn` and `PgUp`, wherever those work.
 
 With `vim_mode`, `h j k l` also move.
+
+## Copy for an LLM
+
+`Y` on a DAG, a broken file or the DAG details page copies a short Markdown summary and shows `Copied N KB about NAME`. Paste it into an LLM chat. The copy goes through `clipboard_command`, or the terminal when that is not set. Terminal.app ignores the terminal's copy request, so set `clipboard_command: pbcopy` there.
+
+The summary has:
+
+- the DAG's schedule, tags, tasks and recent runs, with the failed task of each failed run, and the error of the newest failure and of up to 5 other failed runs
+- the newest failure: its log cut down to the error block, with traceback frames from libraries left out
+- the DAG file's full path (your home folder is written `~`), and the local modules it imports
+- the variables and connections your local DAG files read, each marked found or not, with the file and line of its first read
+- the latest events
+- for a broken file, its import error
+
+It never has the text of your DAG files or the modules they import. It names them, so the LLM can open them. A traceback keeps the one line of code each of its frames points at. It never lists values from Airflow's variable or connection lists, and never reads XCom. Rendered templates and logs can still show values they used, as the Airflow UI does. Passwords, tokens and keys that match common patterns are replaced in logs, errors, rendered fields, run configuration and event details. Other secrets in free text are not caught, so read the summary before you paste it. The summary stays under 32 KB.
 
 ## Limits
 
