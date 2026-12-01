@@ -15,6 +15,13 @@ const PAGE: usize = 10;
 /// Enter opens the run in the cell, or the DAG's details for a row of counts.
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     let vim = model.ui.vim_mode;
+    let moves_row = matches!(
+        code,
+        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+    ) || (vim && matches!(code, KeyCode::Char('j' | 'k')));
+    if !moves_row {
+        model.ui.week_shown.take();
+    }
     match code {
         KeyCode::Left => move_day(model, -1),
         KeyCode::Right => move_day(model, 1),
@@ -68,7 +75,7 @@ fn go_to_today(model: &mut Model) {
 }
 
 fn move_row(model: &mut Model, by: isize) {
-    let rows = model.week_rows();
+    let rows = model.shown_week_rows().unwrap_or_else(|| model.week_rows());
     let Some(last) = rows.len().checked_sub(1) else {
         return;
     };
@@ -1078,5 +1085,84 @@ mod tests {
             })
             .collect();
         assert_eq!(to, [1]);
+    }
+
+    fn draw(m: &Model) {
+        crate::ui::testing::render_to_buffer(120, 30, |f| crate::ui::render(f, m));
+    }
+
+    fn on_week() -> Model {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        m
+    }
+
+    #[test]
+    fn the_cursor_moves_over_the_rows_on_screen() {
+        let mut m = on_week();
+        draw(&m);
+        let shown = m.week_rows();
+        // A DAG the frame on screen does not show yet
+        m.instances[0].dags.push(dag("early", Some("0 1 * * *")));
+        let fresh = m.week_rows();
+        assert_ne!(fresh[1].dag_id, shown[1].dag_id);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(
+            m.ui.week_selected.as_deref(),
+            Some(shown[1].dag_id.as_str())
+        );
+    }
+
+    #[test]
+    fn a_response_drops_the_rows_on_screen() {
+        let mut m = on_week();
+        draw(&m);
+        let mut dags = m.instances[0].dags.clone();
+        dags.push(dag("early", Some("0 1 * * *")));
+        feed(
+            &mut m,
+            ResponseBody::DagList {
+                dags,
+                import_errors: vec![],
+            },
+        );
+        let fresh = m.week_rows();
+        press(&mut m, KeyCode::Down);
+        assert_eq!(
+            m.ui.week_selected.as_deref(),
+            Some(fresh[1].dag_id.as_str())
+        );
+    }
+
+    #[test]
+    fn only_a_row_move_keeps_the_rows_on_screen() {
+        let mut m = on_week();
+        draw(&m);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::PageUp);
+        assert!(m.shown_week_rows().is_some());
+        press(&mut m, KeyCode::Char('t'));
+        assert!(m.shown_week_rows().is_none());
+    }
+
+    #[test]
+    fn rows_drawn_for_another_zone_week_or_instance_are_not_reused() {
+        let mut m = on_week();
+        draw(&m);
+        assert!(m.shown_week_rows().is_some());
+        m.tz = chrono_tz::America::Toronto;
+        assert!(m.shown_week_rows().is_none());
+        m.tz = Tz::UTC;
+        if let Screen::Week { end_day, .. } = m.nav.base_mut() {
+            *end_day = day(21);
+        }
+        assert!(m.shown_week_rows().is_none());
+        if let Screen::Week { end_day, .. } = m.nav.base_mut() {
+            *end_day = day(28);
+        }
+        assert!(m.shown_week_rows().is_some());
+        m.selected = 1;
+        assert!(m.shown_week_rows().is_none());
     }
 }

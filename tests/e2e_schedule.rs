@@ -280,6 +280,29 @@ fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
 
 #[test]
 #[ignore]
+fn a_burst_of_down_keys_on_week_lands_on_the_right_row() {
+    let (mut tui, cache) = spawn("week-burst");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+    let names = settled_names(&tui, 8);
+    for _ in 0..5 {
+        tui.send("Down").unwrap();
+    }
+    let deadline = std::time::Instant::now() + WAIT;
+    while tui.inverse_at(&names[5]) != Some(true) {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(tui.inverse_at(&names[4]), Some(false), "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
 fn today_at_80_by_24_keeps_off_the_right_border() {
     let cache = std::env::temp_dir().join(format!("airbud-e2e-today-80-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();

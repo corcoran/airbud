@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -126,6 +126,8 @@ pub struct UiState {
     pub week_offset: Cell<usize>,
     /// The DAG the Week cursor is on.
     pub week_selected: Option<String>,
+    /// The Week rows the last frame drew. See `Model::shown_week_rows`.
+    pub week_shown: RefCell<Option<ShownWeek>>,
     /// A run to put the details cursor on once it has loaded: `(dag id, run id)`.
     pub pending_run: Option<(String, String)>,
     /// Terminal width in columns. The main loop sets it; the details grid
@@ -177,6 +179,7 @@ impl UiState {
             today_selected: None,
             week_offset: Cell::new(0),
             week_selected: None,
+            week_shown: RefCell::new(None),
             pending_run: None,
             width: 120,
             overlay: None,
@@ -218,6 +221,15 @@ impl UiState {
         self.overlay_scroll.set(0);
         self.revealed.clear();
     }
+}
+
+/// Week rows as a frame drew them, and what they were drawn for.
+#[derive(Debug, Clone)]
+pub struct ShownWeek {
+    pub instance: usize,
+    pub end_day: chrono::NaiveDate,
+    pub tz: chrono_tz::Tz,
+    pub rows: Vec<crate::logic::week::WeekRow>,
 }
 
 #[cfg(test)]

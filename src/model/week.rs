@@ -285,6 +285,19 @@ impl Model {
         )
     }
 
+    /// The rows the last frame drew, while they are for this instance, week
+    /// and zone. A response drops them.
+    pub fn shown_week_rows(&self) -> Option<Vec<WeekRow>> {
+        let Screen::Week { end_day, .. } = self.nav.base() else {
+            return None;
+        };
+        let shown = self.ui.week_shown.borrow();
+        shown
+            .as_ref()
+            .filter(|s| s.instance == self.selected && s.end_day == *end_day && s.tz == self.tz)
+            .map(|s| s.rows.clone())
+    }
+
     /// The row under the cursor: the selected DAG's, or the remembered
     /// position when that DAG is not in the rows.
     pub fn week_cursor(&self, rows: &[WeekRow]) -> usize {

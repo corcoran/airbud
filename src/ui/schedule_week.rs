@@ -25,6 +25,15 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let (name_width, pitch) = layout(area.width);
     let cell_width = pitch - 1;
     let rows = model.week_rows();
+    model
+        .ui
+        .week_shown
+        .replace(Some(crate::model::ui::ShownWeek {
+            instance: model.selected,
+            end_day,
+            tz: model.tz,
+            rows: rows.clone(),
+        }));
     let height = usize::from(area.height.saturating_sub(CHROME_ROWS));
     let cursor = model.week_cursor(&rows);
     let mut offset = model.ui.week_offset.get();

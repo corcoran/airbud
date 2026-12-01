@@ -22,6 +22,7 @@ const RUNS_KEPT: usize = 10;
 /// asks again for the newest runs; arriving runs ask for the task instances
 /// of the runs on screen.
 pub fn apply(model: &mut Model, r: Response) {
+    model.ui.week_shown.take();
     let (r, background) = match r.body {
         ResponseBody::BackgroundError { request, error } => (
             Response {
