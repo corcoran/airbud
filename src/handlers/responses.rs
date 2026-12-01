@@ -39,6 +39,9 @@ pub fn apply(model: &mut Model, r: Response) {
         ),
     };
     let selected = r.instance == model.selected;
+    if let ResponseBody::Error { request, error } = &r.body {
+        crate::handlers::errors::note_failure(model, r.instance, request, error, background);
+    }
     match &r.body {
         ResponseBody::Log {
             key,

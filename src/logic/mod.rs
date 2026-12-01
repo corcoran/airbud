@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod dag_list;
 pub mod details;
 pub mod discover;
+pub mod errors;
 pub mod failing;
 pub mod failure;
 pub mod format;

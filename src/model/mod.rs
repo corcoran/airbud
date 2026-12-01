@@ -1,4 +1,5 @@
 pub mod code;
+pub mod errors;
 pub mod log;
 pub mod nav;
 pub mod prefetch;
@@ -30,6 +31,7 @@ use crate::logic::tags::{LocalTags, TagIndex};
 use crate::services::instance::{Request, RequestKey};
 
 pub use code::CodeState;
+pub use errors::{ErrorEntry, ErrorLog};
 pub use log::LogState;
 pub use nav::{GridCursor, GridMove, Nav, Resume, RunCheck, Screen, Tab};
 pub use today::{TodayLoad, TodayState};
@@ -39,6 +41,7 @@ pub use web::WebState;
 pub use week::{DayEntry, WeekState};
 
 pub struct Model {
+    pub errors: ErrorLog,
     pub instances: Vec<InstanceState>,
     pub selected: usize,
     pub nav: Nav,
@@ -380,6 +383,7 @@ impl Model {
             config.timezone.parse::<Tz>().unwrap_or(Tz::UTC)
         };
         Model {
+            errors: ErrorLog::default(),
             instances: config
                 .instances
                 .iter()

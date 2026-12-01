@@ -1,0 +1,226 @@
+//! Records every failed request and decides whether it earns a toast.
+
+use chrono::Duration;
+
+use crate::airflow::client::ClientError;
+use crate::logic::errors::{describe, reason, transient};
+use crate::model::{Model, Toast};
+use crate::services::instance::RequestKey;
+
+/// The same toast is not raised again within this time.
+pub const TOAST_AGAIN_AFTER: Duration = Duration::minutes(5);
+
+/// Records a failed request and raises a toast when it earns one. Call it
+/// before the response is applied: the refresh rule reads `stale` as it was
+/// before this failure.
+pub fn note_failure(
+    model: &mut Model,
+    instance: usize,
+    request: &RequestKey,
+    error: &ClientError,
+    background: bool,
+) {
+    let what = describe(request);
+    let why = reason(error);
+    let name = model
+        .instances
+        .get(instance)
+        .map(|i| i.name.clone())
+        .unwrap_or_default();
+    crate::debug_log(&format!("failed: {name}: {}: {why}", what.text));
+    let now = model.now;
+    let text = what.text.clone();
+    let entry = model
+        .errors
+        .record(now, instance, what, why.clone(), transient(error));
+    let recently =
+        |t: Option<chrono::DateTime<chrono::Utc>>| t.is_some_and(|t| now - t < TOAST_AGAIN_AFTER);
+    let toast = match request {
+        // The startup panel, the details line and these
+        // handlers already say it.
+        RequestKey::Check
+        | RequestKey::DagDetails(_)
+        | RequestKey::WebLogin
+        | RequestKey::Run { .. } => return,
+        RequestKey::RefreshDagList => {
+            let starts_failing = model
+                .instances
+                .get(instance)
+                .is_some_and(|i| i.last_refreshed.is_some() && !i.stale);
+            if !starts_failing {
+                return;
+            }
+            entry.toasted_at = Some(now);
+            Toast::error(format!("Couldn't load {text}: {why}."))
+        }
+        _ if background => {
+            if recently(model.errors.last_background_toast) {
+                return;
+            }
+            model.errors.last_background_toast = Some(now);
+            model.ui.toasts.push(Toast::info(
+                "Some background loads failed. Press ! to see them.",
+            ));
+            return;
+        }
+        _ => {
+            if recently(entry.toasted_at) {
+                return;
+            }
+            entry.toasted_at = Some(now);
+            let place = if instance == model.selected {
+                String::new()
+            } else {
+                format!(" on {name}")
+            };
+            Toast::error(format!("Couldn't load {text}{place}: {why}."))
+        }
+    };
+    model.ui.toasts.push(toast);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airflow::client::ClientError;
+    use crate::config::Config;
+    use crate::handlers::responses::apply;
+    use crate::model::{Model, ToastKind};
+    use crate::services::instance::{RequestKey, Response, ResponseBody};
+    use chrono::{DateTime, Duration, Utc};
+
+    const YAML: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
+
+    fn model() -> Model {
+        let mut m = Model::from_config(
+            &Config::from_yaml(YAML, &|_| None).unwrap(),
+            chrono_tz::Tz::UTC,
+        );
+        m.now = DateTime::parse_from_rfc3339("2026-11-30T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        m
+    }
+
+    fn fail(m: &mut Model, instance: usize, request: RequestKey, background: bool) {
+        let error = ClientError::Timeout;
+        let body = if background {
+            ResponseBody::BackgroundError { request, error }
+        } else {
+            ResponseBody::Error { request, error }
+        };
+        apply(m, Response { instance, body });
+    }
+
+    fn loaded(m: &mut Model, instance: usize) {
+        apply(
+            m,
+            Response {
+                instance,
+                body: ResponseBody::DagList {
+                    dags: vec![],
+                    import_errors: vec![],
+                },
+            },
+        );
+    }
+
+    fn event_log() -> RequestKey {
+        RequestKey::EventLog("d".into())
+    }
+
+    #[test]
+    fn a_failed_event_log_toasts_what_and_why() {
+        let mut m = model();
+        fail(&mut m, 0, event_log(), false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the event log of d: timed out after 30 s."
+        );
+        assert_eq!(m.ui.toasts[0].kind, ToastKind::Error);
+        assert_eq!(m.errors.entries().len(), 1);
+    }
+
+    #[test]
+    fn the_same_error_again_within_five_minutes_only_counts() {
+        let mut m = model();
+        fail(&mut m, 0, event_log(), false);
+        m.now += Duration::minutes(4);
+        fail(&mut m, 0, event_log(), false);
+        assert_eq!(m.errors.entries()[0].count, 2);
+        assert_eq!(m.ui.toasts.len(), 1);
+        m.now += TOAST_AGAIN_AFTER;
+        fail(&mut m, 0, event_log(), false);
+        assert_eq!(m.errors.entries()[0].count, 3);
+        assert_eq!(m.ui.toasts.len(), 2);
+    }
+
+    #[test]
+    fn background_failures_toast_once_every_five_minutes() {
+        let mut m = model();
+        fail(&mut m, 0, event_log(), true);
+        fail(&mut m, 0, RequestKey::Variables, true);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Some background loads failed. Press ! to see them."
+        );
+        assert_eq!(m.ui.toasts[0].kind, ToastKind::Info);
+        assert_eq!(m.errors.entries().len(), 2);
+        m.now += TOAST_AGAIN_AFTER;
+        fail(&mut m, 0, event_log(), true);
+        assert_eq!(m.ui.toasts.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_refresh_toasts_once_when_it_starts_failing() {
+        let mut m = model();
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the DAG list: timed out after 30 s."
+        );
+        m.now += TOAST_AGAIN_AFTER;
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(m.errors.entries()[0].count, 2);
+    }
+
+    #[test]
+    fn an_error_on_another_instance_names_it() {
+        let mut m = model();
+        fail(&mut m, 1, event_log(), false);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the event log of d on b: timed out after 30 s."
+        );
+        assert_eq!(m.errors.entries()[0].instance, 1);
+    }
+
+    #[test]
+    fn a_failed_today_load_toasts() {
+        let mut m = model();
+        let request = RequestKey::Today {
+            from: m.now,
+            band_dag_ids: vec![],
+            full: true,
+        };
+        fail(&mut m, 0, request, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load Today: timed out after 30 s."
+        );
+    }
+
+    #[test]
+    fn a_failed_check_is_recorded_but_not_toasted() {
+        let mut m = model();
+        fail(&mut m, 0, RequestKey::Check, false);
+        assert!(m.ui.toasts.is_empty());
+        assert_eq!(m.errors.entries().len(), 1);
+    }
+}
