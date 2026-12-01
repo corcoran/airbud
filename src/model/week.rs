@@ -15,6 +15,10 @@ use crate::model::today::zone_of;
 use crate::model::{Model, Screen};
 use crate::services::instance::Request;
 
+/// How far before the last sync a changes request starts, for clock skew
+/// between this machine and Airflow. Overlapping runs merge by id.
+pub const SYNC_OVERLAP: chrono::Duration = chrono::Duration::minutes(5);
+
 /// What the Week tab has loaded, per instance.
 #[derive(Debug, Clone, Default)]
 pub struct WeekState {
@@ -24,6 +28,11 @@ pub struct WeekState {
     pub covered: Vec<Window>,
     /// When `runs` last arrived.
     pub loaded_at: Option<DateTime<Utc>>,
+    /// The fetch time from which changes must be asked for to keep every loaded
+    /// run current. A window answer moves it back to its own fetch time; a
+    /// changes answer moves it forward only when its `since` reaches back to it.
+    /// `None` until the first answer.
+    pub synced_at: Option<DateTime<Utc>>,
     /// A DAG's counts for a day, in the zone the day was cut in.
     pub counts: HashMap<(String, Tz, NaiveDate), DayEntry>,
     /// What is known of each DAG's first run. A DAG is asked about once,
@@ -47,8 +56,16 @@ pub struct DayEntry {
     pub finished: bool,
 }
 
+fn runs_by_dag(runs: Vec<DagRun>) -> HashMap<String, Vec<DagRun>> {
+    let mut by_dag: HashMap<String, Vec<DagRun>> = HashMap::new();
+    for run in runs {
+        by_dag.entry(run.dag_id.clone()).or_default().push(run);
+    }
+    by_dag
+}
+
 impl WeekState {
-    /// Adds the runs of `from..to`, replacing older copies by `dag_run_id`.
+    /// Adds the runs of `from..to` fetched at `at`, replacing other copies by `dag_run_id`.
     pub fn apply_runs(
         &mut self,
         from: DateTime<Utc>,
@@ -56,15 +73,25 @@ impl WeekState {
         at: DateTime<Utc>,
         runs: Vec<DagRun>,
     ) {
-        let mut by_dag: HashMap<String, Vec<DagRun>> = HashMap::new();
-        for run in runs {
-            by_dag.entry(run.dag_id.clone()).or_default().push(run);
+        self.merge(runs_by_dag(runs));
+        add_covered(&mut self.covered, (from, to));
+        self.loaded_at = self.loaded_at.max(Some(at));
+        self.synced_at = Some(self.synced_at.map_or(at, |s| s.min(at)));
+    }
+
+    /// Adds runs that changed since `since`, fetched at `at`, wherever their days fall.
+    pub fn apply_changes(&mut self, since: DateTime<Utc>, at: DateTime<Utc>, runs: Vec<DagRun>) {
+        self.merge(runs_by_dag(runs));
+        self.loaded_at = self.loaded_at.max(Some(at));
+        if self.synced_at.is_none_or(|s| since <= s) {
+            self.synced_at = Some(at);
         }
+    }
+
+    fn merge(&mut self, by_dag: HashMap<String, Vec<DagRun>>) {
         for (dag_id, incoming) in by_dag {
             merge_runs(self.runs.entry(dag_id).or_default(), incoming);
         }
-        add_covered(&mut self.covered, (from, to));
-        self.loaded_at = Some(at);
     }
 
     pub fn covers(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
@@ -87,6 +114,7 @@ impl WeekState {
     pub fn reset_runs(&mut self) {
         self.runs.clear();
         self.covered.clear();
+        self.synced_at = None;
     }
 }
 
@@ -128,18 +156,27 @@ impl Model {
         let (counted, listed): (Vec<_>, Vec<_>) =
             instance.dags.iter().partition(|d| week::is_frequent(d));
         let mut requests = Vec::new();
-        let windows = if only_if_uncovered {
+        // Once synced, a refresh asks only for what changed, plus any gap
+        let since = (!only_if_uncovered)
+            .then_some(instance.week.synced_at)
+            .flatten()
+            .map(|t| t - SYNC_OVERLAP);
+        let windows = if only_if_uncovered || since.is_some() {
             gaps(&instance.week.covered, window)
         } else {
             vec![window]
         };
         if !listed.is_empty() {
+            let dag_ids: Vec<String> = listed.iter().map(|d| d.dag_id.clone()).collect();
             for (from, to) in windows {
                 requests.push(Request::LoadWeekRuns {
-                    dag_ids: listed.iter().map(|d| d.dag_id.clone()).collect(),
+                    dag_ids: dag_ids.clone(),
                     from,
                     to,
                 });
+            }
+            if let Some(since) = since {
+                requests.push(Request::LoadWeekChanges { dag_ids, since });
             }
         }
         for dag in counted {

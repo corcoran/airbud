@@ -42,9 +42,11 @@
 //!   (failed and running runs since `from`), and for the others one call, or
 //!   two when it has `since` (ended since, plus queued or running).
 //! - `LoadWeekRuns` answers with one `WeekRuns`: one batch call bounded by the
-//!   given DAG ids and the runs' start window, plus one for their queued runs. `LoadDayCounts` answers with one
-//!   `DayCounts`: two `limit=1` run calls whose `total_entries` are the counts.
-//!   Neither refreshes by itself.
+//!   given DAG ids and the runs' start window, plus one for their queued runs.
+//!   `LoadWeekChanges` answers with one `WeekChanges`: three batch calls bounded
+//!   by the DAG ids, for runs started since, runs ended since, and queued runs.
+//!   `LoadDayCounts` answers with one `DayCounts`: two `limit=1` run calls whose
+//!   `total_entries` are the counts. None refreshes by itself.
 //! - `LoadVariables`, `LoadConnections` and `LoadConnection` answer one
 //!   request each, like the other loads. They never refresh by themselves.
 //! - `MintWebLogin` answers one `WebLogin` and never refreshes by itself.
@@ -154,6 +156,12 @@ pub enum Request {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     },
+    /// The runs of the given DAGs that started or ended since `since`, and the
+    /// queued ones, for the Week tab's refresh.
+    LoadWeekChanges {
+        dag_ids: Vec<String>,
+        since: DateTime<Utc>,
+    },
     LoadVariables,
     LoadConnections,
     /// One connection by id. The list leaves out `extra`; this has it.
@@ -226,6 +234,7 @@ pub enum RequestKey {
         band_dag_ids: Vec<String>,
         full: bool,
     },
+    WeekChanges,
     WeekRuns {
         dag_ids: Vec<String>,
         from: DateTime<Utc>,
@@ -294,6 +303,7 @@ impl Request {
                 band_dag_ids: band_dag_ids.clone(),
                 full: since.is_none(),
             },
+            Request::LoadWeekChanges { .. } => RequestKey::WeekChanges,
             Request::LoadWeekRuns {
                 dag_ids, from, to, ..
             } => RequestKey::WeekRuns {
@@ -403,10 +413,19 @@ pub enum ResponseBody {
         band_dag_ids: Vec<String>,
         runs: Vec<DagRun>,
     },
-    /// The runs asked for by `LoadWeekRuns`, with the window they cover.
+    /// The runs asked for by `LoadWeekRuns`, with the window they cover and
+    /// the time the worker started fetching them.
     WeekRuns {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
+        at: DateTime<Utc>,
+        runs: Vec<DagRun>,
+    },
+    /// The runs asked for by `LoadWeekChanges`, with its `since` and the time
+    /// the worker started fetching them. They add to no window.
+    WeekChanges {
+        since: DateTime<Utc>,
+        at: DateTime<Utc>,
         runs: Vec<DagRun>,
     },
     DayCounts {
@@ -996,6 +1015,9 @@ fn spawn_request(
             Request::LoadWeekRuns { dag_ids, from, to } => {
                 or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
             }
+            Request::LoadWeekChanges { dag_ids, since } => {
+                or_error(key, load_week_changes(&ctx, dag_ids, since).await)
+            }
             Request::LoadVariables => or_error(
                 key,
                 ctx.gated(ctx.client.list_variables())
@@ -1232,6 +1254,7 @@ async fn load_week_runs(
 ) -> Result<ResponseBody, ClientError> {
     // A run starts at or after the end of its interval, so a start filter finds
     // the runs of every interval ending in the window, however long the interval
+    let at = (ctx.now)();
     let query = BatchRunQuery {
         dag_ids,
         start_date_gte: Some(from),
@@ -1258,7 +1281,45 @@ async fn load_week_runs(
             .into_iter()
             .filter(|r| !seen.contains(&(r.dag_id.clone(), r.dag_run_id.clone()))),
     );
-    Ok(ResponseBody::WeekRuns { from, to, runs })
+    Ok(ResponseBody::WeekRuns { from, to, at, runs })
+}
+
+/// A run that changed since `since` either started or ended since then; a
+/// cleared run is queued until it starts again.
+async fn load_week_changes(
+    ctx: &Ctx,
+    dag_ids: Vec<String>,
+    since: DateTime<Utc>,
+) -> Result<ResponseBody, ClientError> {
+    let at = (ctx.now)();
+    let started = BatchRunQuery {
+        dag_ids: dag_ids.clone(),
+        start_date_gte: Some(since),
+        ..Default::default()
+    };
+    let ended = BatchRunQuery {
+        dag_ids: dag_ids.clone(),
+        end_date_gte: Some(since),
+        ..Default::default()
+    };
+    let queued = BatchRunQuery {
+        dag_ids,
+        states: vec!["queued".into()],
+        ..Default::default()
+    };
+    let (started, ended, queued) = tokio::join!(
+        ctx.gated(ctx.client.list_dag_runs_batch(&started)),
+        ctx.gated(ctx.client.list_dag_runs_batch(&ended)),
+        ctx.gated(ctx.client.list_dag_runs_batch(&queued))
+    );
+    let mut seen = HashSet::new();
+    let runs = started?
+        .into_iter()
+        .chain(ended?)
+        .chain(queued?)
+        .filter(|r| seen.insert((r.dag_id.clone(), r.dag_run_id.clone())))
+        .collect();
+    Ok(ResponseBody::WeekChanges { since, at, runs })
 }
 
 async fn load_day_counts(
@@ -1791,10 +1852,11 @@ mod tests {
         f.set_list_dag_runs_batch(Ok(vec![run("a")]));
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send(week_runs());
-        let ResponseBody::WeekRuns { from, to, runs } = rx.recv().await.unwrap().body else {
+        let ResponseBody::WeekRuns { from, to, at, runs } = rx.recv().await.unwrap().body else {
             panic!("no WeekRuns")
         };
         assert_eq!((from, to), (now() - chrono::Duration::days(6), now()));
+        assert_eq!(at, now(), "stamped when the fetch starts");
         // Both calls return the same canned run: one run id, kept once
         assert_eq!(runs.len(), 1);
         let q = f.batch_queries();
@@ -1811,6 +1873,43 @@ mod tests {
         assert_eq!(queued.start_date_gte, None);
         assert_eq!(queued.start_date_lte, None);
         assert_eq!(queued.execution_date_gte, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn week_changes_ask_for_runs_started_or_ended_since_and_queued_runs() {
+        let f = fake(0);
+        f.set_list_dag_runs_batch(Ok(vec![run("a")]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let since = now() - chrono::Duration::minutes(20);
+        h.send(Request::LoadWeekChanges {
+            dag_ids: ids(&["a", "b"]),
+            since,
+        });
+        let ResponseBody::WeekChanges {
+            since: answered_since,
+            at,
+            runs,
+        } = rx.recv().await.unwrap().body
+        else {
+            panic!("no WeekChanges")
+        };
+        assert_eq!((answered_since, at), (since, now()));
+        assert_eq!(runs.len(), 1, "one run id, kept once");
+        let q = f.batch_queries();
+        assert_eq!(q.len(), 3, "{q:?}");
+        assert!(q.iter().all(|q| q.dag_ids == ["a", "b"]), "{q:?}");
+        let started = |q: &&BatchRunQuery| {
+            q.start_date_gte == Some(since) && q.end_date_gte.is_none() && q.states.is_empty()
+        };
+        let ended = |q: &&BatchRunQuery| {
+            q.end_date_gte == Some(since) && q.start_date_gte.is_none() && q.states.is_empty()
+        };
+        let queued = |q: &&BatchRunQuery| {
+            q.states == ["queued"] && q.start_date_gte.is_none() && q.end_date_gte.is_none()
+        };
+        assert_eq!(q.iter().filter(started).count(), 1, "{q:?}");
+        assert_eq!(q.iter().filter(ended).count(), 1, "{q:?}");
+        assert_eq!(q.iter().filter(queued).count(), 1, "{q:?}");
     }
 
     #[tokio::test(start_paused = true)]

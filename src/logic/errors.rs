@@ -58,6 +58,7 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::Source { dag_id: d, .. } => of_dag(d, format!("the source of {d}")),
         RequestKey::Today { .. } => plain("Today"),
         RequestKey::WeekRuns { .. } => plain("the week"),
+        RequestKey::WeekChanges => plain("the week's latest runs"),
         RequestKey::DayCounts { dag_id: d, .. } => of_dag(d, format!("the day counts of {d}")),
         RequestKey::Variables => plain("the variables"),
         RequestKey::Connections => plain("the connections"),

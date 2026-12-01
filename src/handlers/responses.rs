@@ -211,7 +211,9 @@ pub fn apply(model: &mut Model, r: Response) {
     let week_arrived = selected
         && matches!(
             r.body,
-            ResponseBody::WeekRuns { .. } | ResponseBody::DayCounts { .. }
+            ResponseBody::WeekRuns { .. }
+                | ResponseBody::WeekChanges { .. }
+                | ResponseBody::DayCounts { .. }
         );
     let older_page = update_instance(model, r, background);
     if let Some((id, state)) = ti_seen {
@@ -494,8 +496,11 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             band_dag_ids,
             runs,
         } => instance.today.apply(from, at, full, band_dag_ids, runs),
-        ResponseBody::WeekRuns { from, to, runs } => {
-            instance.week.apply_runs(from, to, now, runs);
+        ResponseBody::WeekRuns { from, to, at, runs } => {
+            instance.week.apply_runs(from, to, at, runs);
+        }
+        ResponseBody::WeekChanges { since, at, runs } => {
+            instance.week.apply_changes(since, at, runs)
         }
         ResponseBody::DayCounts {
             dag_id,

@@ -288,11 +288,13 @@ mod tests {
     }
 
     fn week_answer(m: &mut Model, runs: Vec<crate::airflow::types::DagRun>) {
+        let now = m.now;
         feed(
             m,
             ResponseBody::WeekRuns {
                 from: at(22, 0, 0),
                 to: at(29, 0, 0),
+                at: now,
                 runs,
             },
         );
@@ -536,11 +538,13 @@ mod tests {
             panic!("{reqs:?}")
         };
         assert_eq!((*from, *to), (at(21, 0, 0), at(22, 0, 0)));
+        let now = m.now;
         feed(
             &mut m,
             ResponseBody::WeekRuns {
                 from: at(21, 0, 0),
-                to: at(28, 0, 0),
+                to: at(22, 0, 0),
+                at: now,
                 runs: vec![],
             },
         );
@@ -572,11 +576,18 @@ mod tests {
             panic!("{reqs:?}")
         };
         assert_eq!((*from, *to), (at(21, 0, 0), at(22, 0, 0)));
+        assert_eq!(
+            changes_since(&reqs),
+            None,
+            "a key press asks for no changes"
+        );
+        let now = m.now;
         feed(
             &mut m,
             ResponseBody::WeekRuns {
                 from: at(21, 0, 0),
                 to: at(22, 0, 0),
+                at: now,
                 runs: vec![],
             },
         );
@@ -598,11 +609,13 @@ mod tests {
             &mut m,
             vec![run("daily", "2026-11-27T06:00:00Z", "running")],
         );
+        let now = m.now;
         feed(
             &mut m,
             ResponseBody::WeekRuns {
                 from: at(15, 0, 0),
                 to: at(22, 0, 0),
+                at: now,
                 runs: vec![],
             },
         );
@@ -614,6 +627,244 @@ mod tests {
         let runs = &m.instances[0].week.runs["daily"];
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert_eq!(runs[0].state, crate::airflow::types::RunState::Success);
+    }
+
+    #[test]
+    fn once_synced_a_refresh_asks_only_for_changes() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        let synced = m.now;
+        m.now += chrono::Duration::seconds(15);
+        tick(&mut m);
+        let reqs = sent(&mut m);
+        assert!(week_loads(&reqs).is_empty(), "{reqs:?}");
+        let changes: Vec<_> = reqs
+            .iter()
+            .filter_map(|r| match r {
+                Request::LoadWeekChanges { dag_ids, since } => Some((*since, dag_ids.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes.len(), 1, "{reqs:?}");
+        assert_eq!(changes[0].0, synced - crate::model::week::SYNC_OVERLAP);
+        assert!(changes[0].1.contains(&"daily".to_string()));
+    }
+
+    fn changes_since(reqs: &[Request]) -> Option<DateTime<Utc>> {
+        reqs.iter().find_map(|r| match r {
+            Request::LoadWeekChanges { since, .. } => Some(*since),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn before_any_answer_a_refresh_loads_the_window_and_no_changes() {
+        let mut m = model();
+        open_week(&mut m);
+        tick(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!((*from, *to), (at(22, 0, 0), at(29, 0, 0)));
+        assert_eq!(changes_since(&reqs), None);
+    }
+
+    #[test]
+    fn a_refresh_fills_gaps_and_asks_for_changes_since_the_oldest_fetch() {
+        let mut m = model();
+        open_week(&mut m);
+        let fetched = m.now - chrono::Duration::minutes(1);
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(8, 0, 0),
+                to: at(15, 0, 0),
+                at: fetched,
+                runs: vec![],
+            },
+        );
+        tick(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!((*from, *to), (at(22, 0, 0), at(29, 0, 0)));
+        assert_eq!(
+            changes_since(&reqs),
+            Some(fetched - crate::model::week::SYNC_OVERLAP)
+        );
+    }
+
+    #[test]
+    fn an_answer_that_lands_late_keeps_the_sync_point_at_its_fetch_time() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(
+            &mut m,
+            vec![run("daily", "2026-11-28T06:00:00Z", "running")],
+        );
+        m.now += chrono::Duration::seconds(15);
+        tick(&mut m);
+        let since = changes_since(&sent(&mut m)).unwrap();
+        let fetched = m.now;
+        // The lid closed: the answer lands at 09:30
+        m.now = at(28, 9, 30);
+        feed(
+            &mut m,
+            ResponseBody::WeekChanges {
+                since,
+                at: fetched,
+                runs: vec![run("daily", "2026-11-28T06:00:00Z", "running")],
+            },
+        );
+        m.now += chrono::Duration::seconds(15);
+        tick(&mut m);
+        assert_eq!(
+            changes_since(&sent(&mut m)),
+            Some(fetched - crate::model::week::SYNC_OVERLAP)
+        );
+    }
+
+    #[test]
+    fn a_late_older_copy_pulls_the_sync_point_back_so_the_next_sync_fetches_it_again() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        let since = m.now - crate::model::week::SYNC_OVERLAP;
+        let gap_fetched = m.now + chrono::Duration::seconds(10);
+        let sync_fetched = m.now + chrono::Duration::seconds(20);
+        m.now += chrono::Duration::seconds(30);
+        feed(
+            &mut m,
+            ResponseBody::WeekChanges {
+                since,
+                at: sync_fetched,
+                runs: vec![run("daily", "2026-11-21T06:00:00Z", "success")],
+            },
+        );
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(21, 0, 0),
+                to: at(22, 0, 0),
+                at: gap_fetched,
+                runs: vec![run("daily", "2026-11-21T06:00:00Z", "running")],
+            },
+        );
+        assert_eq!(m.instances[0].week.synced_at, Some(gap_fetched));
+        m.now += chrono::Duration::seconds(15);
+        tick(&mut m);
+        assert_eq!(
+            changes_since(&sent(&mut m)),
+            Some(gap_fetched - crate::model::week::SYNC_OVERLAP)
+        );
+    }
+
+    #[test]
+    fn a_window_that_reaches_now_never_moves_the_sync_point_forward() {
+        let mut m = model();
+        m.now = at(28, 23, 40);
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        m.now = at(29, 0, 5);
+        press(&mut m, KeyCode::Char('t'));
+        let _ = sent(&mut m);
+        let now = m.now;
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(29, 0, 0),
+                to: at(30, 0, 0),
+                at: now,
+                runs: vec![],
+            },
+        );
+        tick(&mut m);
+        assert_eq!(
+            changes_since(&sent(&mut m)),
+            Some(at(28, 23, 40) - crate::model::week::SYNC_OVERLAP)
+        );
+    }
+
+    #[test]
+    fn a_change_replaces_the_run_on_its_old_day_and_moves_the_sync_point() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![run("daily", "2026-11-26T06:00:00Z", "failed")]);
+        let since = m.now - crate::model::week::SYNC_OVERLAP;
+        m.now += chrono::Duration::minutes(1);
+        let now = m.now;
+        feed(
+            &mut m,
+            ResponseBody::WeekChanges {
+                since,
+                at: now,
+                runs: vec![run("daily", "2026-11-26T06:00:00Z", "success")],
+            },
+        );
+        let week = &m.instances[0].week;
+        assert_eq!(week.runs["daily"].len(), 1);
+        assert_eq!(
+            week.runs["daily"][0].state,
+            crate::airflow::types::RunState::Success
+        );
+        assert_eq!(week.synced_at, Some(m.now));
+        assert_eq!(
+            week.covered,
+            [(at(22, 0, 0), at(29, 0, 0))],
+            "changes add no coverage"
+        );
+    }
+
+    #[test]
+    fn a_rerun_in_an_old_week_changes_that_days_cell() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        // Six steps to the edge, seven more back: the week of the 15th to the 21st
+        for _ in 0..13 {
+            press(&mut m, KeyCode::Left);
+        }
+        settle(&mut m);
+        let _ = sent(&mut m);
+        let now = m.now;
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(15, 0, 0),
+                to: at(22, 0, 0),
+                at: now,
+                runs: vec![run("daily", "2026-11-18T06:00:00Z", "failed")],
+            },
+        );
+        let cell = |m: &Model| {
+            let rows = m.week_rows();
+            let row = rows.iter().find(|r| r.dag_id == "daily").unwrap();
+            row.cells[3].clone()
+        };
+        assert!(
+            matches!(cell(&m), crate::logic::week::Cell::Failed(_)),
+            "{:?}",
+            cell(&m)
+        );
+        let since = m.instances[0].week.synced_at.unwrap() - crate::model::week::SYNC_OVERLAP;
+        m.now += chrono::Duration::minutes(2);
+        let now = m.now;
+        feed(
+            &mut m,
+            ResponseBody::WeekChanges {
+                since,
+                at: now,
+                runs: vec![run("daily", "2026-11-18T06:00:00Z", "success")],
+            },
+        );
+        assert!(
+            matches!(cell(&m), crate::logic::week::Cell::OnTime(_)),
+            "{:?}",
+            cell(&m)
+        );
     }
 
     #[test]
@@ -695,11 +946,13 @@ mod tests {
     fn an_answer_for_another_window_is_kept_and_merged() {
         let mut m = model();
         open_week(&mut m);
+        let now = m.now;
         feed(
             &mut m,
             ResponseBody::WeekRuns {
                 from: at(20, 0, 0),
                 to: at(27, 0, 0),
+                at: now,
                 runs: vec![run("daily", "2026-11-26T06:00:00Z", "success")],
             },
         );
