@@ -239,3 +239,93 @@ fn a_broken_tags_file_does_not_stop_the_app_and_is_never_overwritten() {
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore]
+fn local_tags_stand_apart_from_airflow_tags() {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("airbud-e2e-localtags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tags = dir.join("tags.yaml");
+    // `reports` is also an Airflow tag of reports_ingest; `mine` is only local
+    std::fs::write(&tags, "all:\n  reports_ingest: [mine, reports]\n").unwrap();
+    let (tags_arg, cache_arg) = (
+        tags.to_string_lossy().into_owned(),
+        dir.join("cache").to_string_lossy().into_owned(),
+    );
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            CONFIG,
+            "--tags",
+            &tags_arg,
+            "--cache-dir",
+            &cache_arg,
+        ],
+        160,
+        40,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+
+    tui.wait_for("mine 1", WAIT).unwrap();
+    tui.wait_for("reports_ingest", WAIT).unwrap();
+    assert_eq!(tui.fg_at("mine 1"), Some(vt100::Color::Idx(5)));
+    assert_eq!(tui.fg_at("reports 3"), Some(vt100::Color::Default));
+    assert!(tui.screen().contains("T local tags"), "{}", tui.screen());
+
+    // The list reorders once the runs arrive
+    tui.wait_for_runs(WAIT).unwrap();
+    // The tags column, checked before the cursor bar covers the row
+    assert_eq!(tui.fg_at("mine reports"), Some(vt100::Color::Idx(5)));
+    assert_eq!(tui.fg_at("reports_publish"), Some(vt100::Color::Default));
+
+    tui.send("?").unwrap();
+    tui.wait_for("add or remove this DAG's local tags", SHORT)
+        .unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("add or remove this DAG's local tags", SHORT)
+        .unwrap();
+
+    tui.send("#").unwrap();
+    tui.wait_for("Esc closes", SHORT).unwrap();
+    // Only the list pads a name with two spaces; the tag row puts its count after one
+    assert_eq!(tui.fg_at("mine  "), Some(vt100::Color::Idx(5)));
+    assert_eq!(tui.fg_at("reports  "), Some(vt100::Color::Default));
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Esc closes", SHORT).unwrap();
+
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert_eq!(
+        tui.inverse_at("reports_ingest"),
+        Some(true),
+        "{}",
+        tui.screen()
+    );
+    tui.send("T").unwrap();
+    tui.wait_for("From the DAG file:", SHORT).unwrap();
+    let screen = tui.screen();
+    let line = screen
+        .lines()
+        .find(|l| l.contains("From the DAG file:"))
+        .unwrap();
+    assert!(line.contains("reports") && !line.contains("mine"), "{line}");
+    assert!(!line.contains("DEMO"), "{line}");
+    tui.send("Esc").unwrap();
+    tui.wait_gone("From the DAG file:", SHORT).unwrap();
+
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("tags mine", WAIT).unwrap();
+    assert_eq!(tui.fg_at("mine re"), Some(vt100::Color::Idx(5)));
+    assert_eq!(tui.fg_at("tags mine"), Some(vt100::Color::Idx(244)));
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
