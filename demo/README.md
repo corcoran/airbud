@@ -89,7 +89,7 @@ Compare `demo/.run/shots/before.png` and `after.png` for the intended change and
 
 ## Seeded data
 
-The demo has 18 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
+The demo has 21 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
 
 | DAG | What it shows |
 |---|---|
@@ -104,6 +104,9 @@ The demo has 18 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of his
 | `cleanup_daily`, `digest_weekly`, `billing_monthly` | A `timedelta` schedule, a weekly and a monthly DAG |
 | `pacific_prices` | Daily at 13:30 in `America/Los_Angeles`, set through `start_date`. Airflow reports its zone as UTC, so the DAG view shows `UTC (runs as America/Los_Angeles)` |
 | `paused_legacy` | Paused. It stays paused after `up.sh` |
+| `write_pause` | Manual only, one task. For testing pause and unpause |
+| `write_clear` | Manual only. `extract`, then `load` (always fails), then `publish`. For testing clears |
+| `write_trigger` | Manual only, with a typed param, a plain param, and a task that reads one undeclared `conf` key. For testing trigger |
 | `broken_dag` | Not a DAG. It fails to import, which gives the `broken_dag.py` row at the top of "failing now" |
 
 Tags are a mix of cases (`prices` and `Prices`, `reports` and `REPORTS`) and Jira-like ids (`DEMO-101`). `airbud.yaml` hides the Jira-like ones with `hide_tags_matching`.

@@ -25,7 +25,7 @@ fn demo_checks_ok() {
     .unwrap();
     let wait = Duration::from_secs(20);
     tui.wait_for("✓ demo", wait).unwrap();
-    tui.wait_for("18 DAGs", wait).unwrap();
+    tui.wait_for("21 DAGs", wait).unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(&cache);
 }
