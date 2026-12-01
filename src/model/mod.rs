@@ -1,5 +1,6 @@
 pub mod code;
 pub mod errors;
+pub mod llm;
 pub mod log;
 pub mod nav;
 pub mod prefetch;

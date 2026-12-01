@@ -1,5 +1,7 @@
 //! Where a screen lives in the Airflow web UI.
 
+use url::Url;
+
 use crate::model::Screen;
 
 /// The web UI path of a screen, with a leading slash. Help has no page of its own.
@@ -27,6 +29,24 @@ pub fn path_for(screen: &Screen) -> String {
         | Screen::Week { .. }
         | Screen::Help
         | Screen::Errors => "/home".into(),
+    }
+}
+
+/// `url` with no user name or password in it. A URL without them, or that
+/// doesn't parse, comes back as it is.
+pub fn without_userinfo(url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return url.to_string();
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    let out = parsed.to_string();
+    match out.strip_suffix('/') {
+        Some(bare) if !url.ends_with('/') => bare.to_string(),
+        _ => out,
     }
 }
 
@@ -87,5 +107,17 @@ mod tests {
         };
         assert_eq!(path_for(&today), "/home");
         assert_eq!(path_for(&Screen::Help), "/home");
+    }
+
+    #[test]
+    fn a_user_and_password_are_left_out() {
+        assert_eq!(without_userinfo("https://user:pass@host"), "https://host");
+        assert_eq!(
+            without_userinfo("http://u:p%40ss@host:8080/airflow"),
+            "http://host:8080/airflow"
+        );
+        assert_eq!(without_userinfo("http://user@host/"), "http://host/");
+        assert_eq!(without_userinfo("http://Host:8080"), "http://Host:8080");
+        assert_eq!(without_userinfo("not a url"), "not a url");
     }
 }

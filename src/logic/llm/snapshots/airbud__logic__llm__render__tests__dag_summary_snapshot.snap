@@ -1,0 +1,61 @@
+---
+source: src/logic/llm/render.rs
+expression: text(&bundle())
+---
+# reports_ingest · demo · Airflow 2.10.1
+airbud read this data from Airflow at 11-30 09:12 UTC and changed nothing. It has no source files. To see the code, open the paths below or ask the user.
+Paths: local ~/Peak/airbud/demo/dags/, deployed /opt/airflow/dags/
+
+## DAG
+web: http://127.0.0.1:18080/dags/reports_ingest/grid
+file: ~/Peak/airbud/demo/dags/reports_ingest.py (local differs from deployed) · parsed 11-30 08:58
+schedule: 0 6 * * * UTC (At 06:00) · active · catchup off · max runs 1 · timeout 2h00m
+owner: data-eng · tags: reports
+params: run_date=null
+
+## Tasks (upstream first)
+extract PythonOperator mapped → load_rows
+load_rows PythonOperator trigger all_done → report
+report PythonOperator
+
+## Runs (3 newest)
+last success 11-29 06:00 · failing since 11-30 06:00
+| run | state | took | failed task | error |
+|---|---|---|---|---|
+| 11-30 06:00 | failed | 17m | load_rows | ValueError: duplicate key value violates unique constraint |
+| 11-29 06:00 | success | 21m | | |
+| 11-28 06:00 | failed | 41m | load_rows | same |
+durations: min 17m · median 21m · max 41m
+
+## Failure: 11-30 06:00 · load_rows
+run: data 11-29 06:00 → 11-30 06:00
+task: try 3 of 3 · 3m04s (usual 2m) · host ip-10-0-1-23
+tries: 1 failed 3m01s ValueError… · 2 failed 3m02s same · 3 failed 3m04s same
+upstream failed or skipped: report
+rendered: sql="INSERT INTO reports (id) VALUES (1)"
+log, try 3 (107 lines → 9):
+```
+04:23:03 ERROR Task failed with exception
+Traceback (most recent call last):
+  … 7 library frames
+  reports_ingest.py:13 in load_rows
+    insert_rows([{"id": 1}, {"id": 1}])
+  lib/db_helpers.py:2 in insert_rows
+    raise ValueError("duplicate key value violates unique constraint")
+ValueError: duplicate key value violates unique constraint
+04:23:03 INFO Marking task as FAILED. dag_id=reports_ingest, task_id=load_rows, run_id=scheduled__2026-11-27T06:00:00+00:00, execution_date=20261127T060000, start_date=20261129T042303, end_date=20261129T042303
+```
+
+## Needs
+airbud scanned 3 files for the variables and connections that the code reads.
+"not found" means that the name is not in Airflow's list. It may still be in a secrets backend.
+"unreadable" means that airbud could not tell which name the code uses.
+var environment: not found, default "staging" (reports_ingest.py:5)
+var reports_bucket: not found (reports_ingest.py:6)
+var slack_api_token: found (lib/alerts.py:3)
+unreadable: Variable.get(name) (lib/db_helpers.py:7)
+conn reports_db: found (lib/db_helpers.py:4)
+
+## Events (2 newest)
+11-30 07:12 clear load_rows by jsmith
+11-29 14:02 trigger by jsmith

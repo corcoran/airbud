@@ -1,6 +1,5 @@
 //! The frame every screen shares: a top box, a main box and a keys box.
 
-use chrono_tz::Tz;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -9,7 +8,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-use crate::logic::format::short_duration;
+use crate::logic::format::{short_duration, zone_label};
 use crate::model::{Model, Screen, Tab};
 use crate::ui::{
     code_view, connections, dag_details, dag_list, legend, log_view, startup, theme, variables,
@@ -18,16 +17,6 @@ use crate::ui::{
 /// Below this width the tab line shows only the numbers. It also does when the
 /// full labels and the instance name don't fit side by side.
 const NARROW: u16 = 60;
-
-pub fn zone_label(model: &Model) -> String {
-    if model.tz == Tz::UTC {
-        "UTC".to_string()
-    } else if model.tz == model.local_tz {
-        model.now.with_timezone(&model.tz).format("%Z").to_string()
-    } else {
-        model.tz.name().to_string()
-    }
-}
 
 /// The top box (3 rows, 4 with a banner), the main box and the keys box
 /// (`key_rows` plus its borders).
@@ -201,7 +190,7 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
         marks.push(Span::styled(" ⚠ ", theme::WARNING));
         marks.push(Span::styled(instance.name.clone(), dimmed));
     }
-    let zone = zone_label(model);
+    let zone = zone_label(model.tz, model.local_tz, model.now);
     let age = model
         .selected_instance()
         .and_then(|i| i.last_refreshed.map(|at| (i, at)))

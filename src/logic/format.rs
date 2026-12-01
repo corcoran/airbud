@@ -24,6 +24,18 @@ pub fn clock(dt: DateTime<Utc>, tz: Tz) -> String {
     dt.with_timezone(&tz).format("%H:%M").to_string()
 }
 
+/// The name of the zone times are shown in: `UTC`, the abbreviation of `local_tz`
+/// at `now` (like `CET`), or the zone's IANA name.
+pub fn zone_label(tz: Tz, local_tz: Tz, now: DateTime<Utc>) -> String {
+    if tz == Tz::UTC {
+        "UTC".to_string()
+    } else if tz == local_tz {
+        now.with_timezone(&tz).format("%Z").to_string()
+    } else {
+        tz.name().to_string()
+    }
+}
+
 /// Weekday and day of month, like `Sat 28`.
 pub fn day_label(date: NaiveDate) -> String {
     date.format("%a %-d").to_string()
@@ -259,6 +271,18 @@ mod tests {
         let dt = Utc.with_ymd_and_hms(2026, 11, 28, 6, 0, 0).unwrap();
         assert_eq!(clock(dt, Tz::UTC), "06:00");
         assert_eq!(clock(dt, Tz::Europe__Berlin), "07:00");
+    }
+
+    #[test]
+    fn zone_label_names_utc_the_local_abbreviation_or_the_zone() {
+        let winter = Utc.with_ymd_and_hms(2026, 11, 28, 6, 0, 0).unwrap();
+        let berlin = Tz::Europe__Berlin;
+        assert_eq!(zone_label(Tz::UTC, berlin, winter), "UTC");
+        assert_eq!(zone_label(berlin, berlin, winter), "CET");
+        assert_eq!(
+            zone_label(berlin, Tz::America__New_York, winter),
+            "Europe/Berlin"
+        );
     }
 
     #[test]
