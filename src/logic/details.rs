@@ -10,17 +10,21 @@ use crate::airflow::types::{
 };
 use crate::logic::format::{schedule_short, short_duration};
 use crate::logic::grid::{overall_state, run_duration};
+use crate::logic::schedule::parse_zone;
 use crate::logic::secrets::should_hide;
+use crate::logic::today::Zone;
 
 pub type Fields = Vec<(String, String)>;
 
 /// Shown where Airflow's UI has a value the REST API does not return.
 pub const NOT_IN_API: &str = "— (not available from the API)";
 
+/// `zone` is the zone the DAG fires in, from `zone_of`.
 pub fn dag_fields(
     d: &DagDetails,
     runs: &[DagRun],
     tasks: &[Task],
+    zone: &Zone,
     tz: Tz,
     now: DateTime<Utc>,
 ) -> Fields {
@@ -68,7 +72,7 @@ pub fn dag_fields(
             when(dag.next_dagrun_data_interval_end, tz)
         ),
     );
-    add("Timezone", text(d.timezone.as_deref()));
+    add("Timezone", timezone(d, zone));
     add("Catchup", yes_no(d.catchup));
     add("Start date", when(d.start_date, tz));
     add("End date", when(d.end_date, tz));
@@ -467,6 +471,20 @@ fn when(t: Option<DateTime<Utc>>, tz: Tz) -> String {
     )
 }
 
+/// The reported zone, and the zone the DAG runs in when that differs.
+fn timezone(d: &DagDetails, zone: &Zone) -> String {
+    let reported = text(d.timezone.as_deref());
+    let is_reported = |name: &str| {
+        parse_zone(d.timezone.as_deref().unwrap_or("UTC")).is_some_and(|tz| tz.name() == name)
+    };
+    match zone {
+        Zone::Known(name) if is_reported(name) => reported,
+        Zone::Known(name) => format!("{reported} (runs as {name})"),
+        Zone::Unmatched => format!("{reported} (no zone fits its next run)"),
+        Zone::Loading | Zone::Failed => reported,
+    }
+}
+
 fn text(s: Option<&str>) -> String {
     s.filter(|s| !s.is_empty()).unwrap_or("—").to_string()
 }
@@ -551,6 +569,10 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap()
     }
 
+    fn utc_zone() -> Zone {
+        Zone::Known("UTC".into())
+    }
+
     fn details() -> DagDetails {
         serde_json::from_value(serde_json::json!({
             "dag_id": "reports_ingest", "is_paused": false, "fileloc": "/r.py",
@@ -614,7 +636,7 @@ mod tests {
                 Some("2026-11-28T06:40:00Z"),
             ),
         ];
-        let f = dag_fields(&details(), &runs, &[task("t")], Tz::UTC, now());
+        let f = dag_fields(&details(), &runs, &[task("t")], &utc_zone(), Tz::UTC, now());
         let labels: Vec<&str> = f.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels[0], "Runs shown");
         for want in [
@@ -641,9 +663,38 @@ mod tests {
         assert_eq!(value(&f, "Tasks by operator"), "PythonOperator 1");
     }
 
+    fn timezone_line(reported: Option<&str>, zone: Zone) -> String {
+        let mut d = details();
+        d.timezone = reported.map(str::to_string);
+        let f = dag_fields(&d, &[], &[], &zone, Tz::UTC, now());
+        value(&f, "Timezone").to_string()
+    }
+
+    #[test]
+    fn the_timezone_names_the_zone_a_dag_runs_in_when_it_differs() {
+        let line = timezone_line(Some("UTC"), Zone::Known("America/Los_Angeles".into()));
+        assert_eq!(line, "UTC (runs as America/Los_Angeles)");
+    }
+
+    #[test]
+    fn the_timezone_says_when_no_zone_fits() {
+        let line = timezone_line(Some("UTC"), Zone::Unmatched);
+        assert_eq!(line, "UTC (no zone fits its next run)");
+    }
+
+    #[test]
+    fn the_timezone_is_plain_when_the_reported_zone_is_the_one() {
+        assert_eq!(timezone_line(Some("UTC"), Zone::Known("UTC".into())), "UTC");
+        assert_eq!(timezone_line(None, Zone::Known("UTC".into())), "—");
+        assert_eq!(
+            timezone_line(Some("Timezone('UTC')"), Zone::Known("UTC".into())),
+            "Timezone('UTC')"
+        );
+    }
+
     #[test]
     fn dag_fields_without_runs_say_so() {
-        let f = dag_fields(&details(), &[], &[], Tz::UTC, now());
+        let f = dag_fields(&details(), &[], &[], &utc_zone(), Tz::UTC, now());
         assert_eq!(value(&f, "Runs shown"), "0");
         assert_eq!(value(&f, "Max / Mean / Min run duration"), "—");
     }
@@ -764,7 +815,7 @@ mod tests {
 
         let mut d = details();
         d.params = conf.as_object().unwrap().clone();
-        let f = dag_fields(&d, &[], &[], Tz::UTC, now());
+        let f = dag_fields(&d, &[], &[], &utc_zone(), Tz::UTC, now());
         assert!(!value(&f, "Params").contains(r#""y""#));
         assert!(value(&f, "Params").contains("*** hidden"));
 

@@ -449,7 +449,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                         None => Cell::NotLoaded,
                     };
                     (cell, None)
-                } else if zone_unknown && !dag.is_paused {
+                } else if zone_unknown && !dag.is_paused && zone != Zone::Unmatched {
                     let cell = if zone == Zone::Failed {
                         Cell::ZoneUnknown
                     } else {
@@ -517,7 +517,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                     ),
                     match &zone {
                         _ if !zone_unknown || dag.is_paused => "",
-                        Zone::Failed => "?",
+                        Zone::Failed | Zone::Unmatched => "?",
                         _ => "~",
                     }
                 ),
@@ -715,6 +715,45 @@ mod tests {
         assert!(build_week_rows(&inp, &[dag(false)])[0].red);
         let rows = build_week_rows(&inp, &[dag(true)]);
         assert!(rows[0].paused && !rows[0].red);
+    }
+
+    #[test]
+    fn a_dag_no_zone_fits_shows_its_runs_and_expects_nothing() {
+        let dag: Dag = serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            "schedule_interval": {"__type": "CronExpression", "value": "0 6 * * *"},
+        }))
+        .unwrap();
+        let days: [NaiveDate; DAYS] =
+            std::array::from_fn(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap());
+        let runs = HashMap::from([(
+            "d".to_string(),
+            vec![run(utc(25, 6, 0), utc(25, 6, 0), "failed")],
+        )]);
+        let zone = |_: &str| Zone::Unmatched;
+        let counts = |_: &str, _: NaiveDate| None;
+        let inp = Inputs {
+            days,
+            tz: Tz::UTC,
+            now: utc(28, 9, 0),
+            late_after_minutes: 10,
+            covered: &[(utc(22, 0, 0), utc(28, 9, 0))],
+            zone: &zone,
+            runs: &runs,
+            counts: &counts,
+            first_run: &|_| None,
+        };
+        let row = &build_week_rows(&inp, &[dag])[0];
+        assert_eq!(row.schedule, "06:00?");
+        assert_eq!(row.cells[3], Cell::Failed("06:00".into()));
+        assert!(row.red);
+        assert!(
+            row.cells
+                .iter()
+                .all(|c| !matches!(c, Cell::Missed | Cell::ZoneUnknown)),
+            "{:?}",
+            row.cells
+        );
     }
 
     #[test]

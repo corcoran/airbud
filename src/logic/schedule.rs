@@ -1,9 +1,9 @@
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use croner::parser::{CronParser, Seconds};
 use croner::{Cron, Direction};
 
-use crate::airflow::types::{Dag, DagRun, RunState, ScheduleInterval};
+use crate::airflow::types::{Dag, DagDetails, DagRun, RunState, ScheduleInterval};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Schedule {
@@ -37,7 +37,7 @@ pub fn parse_schedule(
             if parse_cron(expr).is_none() {
                 return Schedule::Manual;
             }
-            let tz = tz.and_then(|n| n.parse::<Tz>().ok()).unwrap_or(Tz::UTC);
+            let tz = tz.and_then(parse_zone).unwrap_or(Tz::UTC);
             Schedule::Cron {
                 expr: expr.clone(),
                 tz,
@@ -133,6 +133,163 @@ fn cron_intervals(
         prev = Some(end);
     }
     out
+}
+
+/// Tried after the reported and display zones and before every other zone, so a
+/// fit gets the name people use rather than an alias that sorts first. Of two
+/// zones that fit the same times, the one listed first wins.
+const COMMON_ZONES: &[Tz] = &[
+    Tz::UTC,
+    chrono_tz::America::New_York,
+    chrono_tz::America::Chicago,
+    chrono_tz::America::Denver,
+    chrono_tz::America::Los_Angeles,
+    chrono_tz::America::Phoenix,
+    chrono_tz::America::Anchorage,
+    chrono_tz::Pacific::Honolulu,
+    chrono_tz::America::Halifax,
+    chrono_tz::America::Mexico_City,
+    chrono_tz::America::Sao_Paulo,
+    chrono_tz::Europe::London,
+    chrono_tz::Europe::Paris,
+    chrono_tz::Europe::Helsinki,
+    chrono_tz::Europe::Moscow,
+    chrono_tz::Africa::Johannesburg,
+    chrono_tz::Asia::Dubai,
+    chrono_tz::Asia::Kolkata,
+    chrono_tz::Asia::Shanghai,
+    chrono_tz::Asia::Tokyo,
+    chrono_tz::Australia::Sydney,
+    chrono_tz::Pacific::Auckland,
+];
+
+/// The full search covers these. It skips aliases such as `Etc/GMT+5` or `Cuba`,
+/// and Antarctic stations, which sort before the cities that share their clock.
+const REGIONS: &[&str] = &[
+    "Africa/",
+    "America/",
+    "Asia/",
+    "Atlantic/",
+    "Australia/",
+    "Europe/",
+    "Indian/",
+    "Pacific/",
+];
+
+/// An IANA name, also in pendulum's `Timezone('…')` form.
+pub fn parse_zone(name: &str) -> Option<Tz> {
+    name.strip_prefix("Timezone('")
+        .and_then(|n| n.strip_suffix("')"))
+        .unwrap_or(name)
+        .parse()
+        .ok()
+}
+
+/// The zone `expr` fires in, by Airflow's clock rules. `end`, the end of the
+/// DAG's next data interval, must be a fire time there. Of the zones that fit,
+/// the one that also fits the most of `extra` wins, then the earliest
+/// candidate: `reported`, `display`, `COMMON_ZONES`, then every zone in
+/// `REGIONS`. A reported zone other than UTC, or a UTC alias, that fits `end` wins outright:
+/// Airflow 2.10 reports a zone set only through `start_date` as its default,
+/// UTC. With no `end`, `reported`, or UTC. `None` when no zone fits.
+pub fn running_zone(
+    expr: &str,
+    reported: Option<&str>,
+    display: Tz,
+    end: Option<DateTime<Utc>>,
+    extra: &[DateTime<Utc>],
+) -> Option<Tz> {
+    let reported = reported.and_then(parse_zone);
+    let Some(end) = end else {
+        return Some(reported.unwrap_or(Tz::UTC));
+    };
+    let cron = parse_cron(expr)?;
+    if let Some(tz) = reported.filter(|tz| !is_utc(*tz, end) && airflow_fires_at(&cron, *tz, end)) {
+        return Some(tz);
+    }
+    let everywhere = chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .filter(|tz| REGIONS.iter().any(|r| tz.name().starts_with(r)));
+    let candidates = reported
+        .into_iter()
+        .chain([display])
+        .chain(COMMON_ZONES.iter().copied())
+        .chain(everywhere)
+        .filter(|tz| airflow_fires_at(&cron, *tz, end));
+    let mut best: Option<(Tz, usize)> = None;
+    for tz in candidates {
+        let score = extra
+            .iter()
+            .filter(|at| airflow_fires_at(&cron, tz, **at))
+            .count();
+        if score == extra.len() {
+            return Some(tz);
+        }
+        if best.is_none_or(|(_, top)| score > top) {
+            best = Some((tz, score));
+        }
+    }
+    best.map(|(tz, _)| tz)
+}
+
+/// No offset at `at` or half a year before: UTC under any name.
+fn is_utc(tz: Tz, at: DateTime<Utc>) -> bool {
+    [at, at - Duration::days(182)]
+        .iter()
+        .all(|t| t.with_timezone(&tz).offset().fix().local_minus_utc() == 0)
+}
+
+/// The zone `d` fires in (see `running_zone`), with its next interval's start
+/// and its scheduled `runs` to break ties. A DAG that isn't cron keeps its
+/// reported zone, or UTC. `None` when no zone fits.
+pub fn dag_zone(d: &DagDetails, display: Tz, runs: &[&DagRun]) -> Option<String> {
+    let reported = d.timezone.as_deref();
+    let dag = &d.dag;
+    match parse_schedule(
+        dag.schedule_interval.as_ref(),
+        dag.timetable_description.as_deref(),
+        reported,
+    ) {
+        Schedule::Cron { expr, .. } => {
+            let scheduled = runs
+                .iter()
+                .filter(|r| r.run_type == "scheduled")
+                .flat_map(|r| [r.data_interval_start, r.data_interval_end]);
+            let extra: Vec<DateTime<Utc>> = [dag.next_dagrun_data_interval_start]
+                .into_iter()
+                .chain(scheduled)
+                .flatten()
+                .collect();
+            running_zone(
+                &expr,
+                reported,
+                display,
+                dag.next_dagrun_data_interval_end,
+                &extra,
+            )
+            .map(|tz| tz.name().to_string())
+        }
+        _ => Some(reported.unwrap_or("UTC").to_string()),
+    }
+}
+
+/// `at` is a fire time of `cron` in `tz` as Airflow places it: the wall clock
+/// matches, on either pass of a repeated hour, or a wall-clock time in a
+/// spring-forward gap matches and Airflow moved it forward by the gap.
+fn airflow_fires_at(cron: &Cron, tz: Tz, at: DateTime<Utc>) -> bool {
+    let local = at.with_timezone(&tz).naive_local();
+    if cron.is_time_matching(&local).unwrap_or(false) {
+        return true;
+    }
+    let offset = |t: DateTime<Utc>| t.with_timezone(&tz).offset().fix().local_minus_utc();
+    let gap = offset(at) - offset(at - Duration::days(1));
+    if gap <= 0 {
+        return false;
+    }
+    let moved_from = local - Duration::seconds(i64::from(gap));
+    tz.from_local_datetime(&moved_from).earliest().is_none()
+        && cron.is_time_matching(&moved_from).unwrap_or(false)
 }
 
 fn every_intervals(
@@ -664,5 +821,289 @@ mod tests {
         runs.reverse();
         assert_eq!(median_duration(&runs), Some(7.5));
         assert_eq!(median_duration(&runs[..1]), None);
+    }
+
+    mod zone_fit {
+        use super::*;
+        use chrono_tz::{America, Asia, Europe};
+
+        const TORONTO: Tz = America::Toronto;
+
+        fn zone(
+            expr: &str,
+            reported: Option<&str>,
+            display: Tz,
+            end: DateTime<Utc>,
+            extra: &[DateTime<Utc>],
+        ) -> Option<Tz> {
+            running_zone(expr, reported, display, Some(end), extra)
+        }
+
+        #[test]
+        fn the_reported_zone_wins_when_it_fits() {
+            let end = utc(2026, 11, 30, 6, 0);
+            assert_eq!(
+                zone("0 6 * * *", Some("UTC"), TORONTO, end, &[]),
+                Some(Tz::UTC)
+            );
+        }
+
+        #[test]
+        fn a_pacific_dag_reported_as_utc_runs_in_pacific() {
+            let (start, end) = (utc(2026, 11, 29, 21, 30), utc(2026, 11, 30, 21, 30));
+            assert_eq!(
+                zone("30 13 * * *", Some("UTC"), TORONTO, end, &[start]),
+                Some(America::Los_Angeles)
+            );
+        }
+
+        #[test]
+        fn a_pacific_dag_is_pacific_in_summer_too() {
+            let (start, end) = (utc(2026, 7, 14, 20, 30), utc(2026, 7, 15, 20, 30));
+            assert_eq!(
+                zone("30 13 * * *", Some("UTC"), Tz::UTC, end, &[start]),
+                Some(America::Los_Angeles)
+            );
+        }
+
+        #[test]
+        fn recent_runs_pick_between_zones_that_fit_the_next_run() {
+            // London after the October change fits UTC, but last week's runs were at 05:00 UTC
+            let end = utc(2026, 10, 27, 6, 0);
+            let before: Vec<DateTime<Utc>> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
+            assert_eq!(
+                zone("0 6 * * *", Some("UTC"), Tz::UTC, end, &before),
+                Some(Europe::London)
+            );
+        }
+
+        #[test]
+        fn a_utc_alias_is_weighed_like_utc() {
+            let end = utc(2026, 10, 27, 6, 0);
+            let before: Vec<DateTime<Utc>> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
+            assert_eq!(
+                zone("0 6 * * *", Some("Etc/UTC"), Tz::UTC, end, &before),
+                Some(Europe::London)
+            );
+        }
+
+        #[test]
+        fn the_full_list_skips_antarctic_stations() {
+            let end = utc(2026, 11, 30, 2, 0);
+            assert_eq!(
+                zone("0 9 * * *", Some("UTC"), TORONTO, end, &[]),
+                Some(Asia::Bangkok)
+            );
+        }
+
+        #[test]
+        fn the_display_zone_comes_before_other_zones_that_fit() {
+            let end = utc(2026, 11, 30, 11, 0);
+            let extra = [utc(2026, 11, 30, 5, 0)];
+            assert_eq!(
+                zone("0 */6 * * *", Some("UTC"), TORONTO, end, &extra),
+                Some(TORONTO)
+            );
+        }
+
+        #[test]
+        fn a_common_zone_comes_before_the_rest() {
+            let end = utc(2026, 11, 30, 11, 0);
+            let extra = [utc(2026, 11, 30, 5, 0)];
+            assert_eq!(
+                zone("0 */6 * * *", Some("UTC"), Tz::UTC, end, &extra),
+                Some(America::New_York)
+            );
+        }
+
+        #[test]
+        fn an_uncommon_zone_is_found_in_the_full_list() {
+            let end = utc(2026, 11, 30, 3, 15);
+            assert_eq!(
+                zone("0 9 * * *", Some("UTC"), TORONTO, end, &[]),
+                Some(Asia::Kathmandu)
+            );
+        }
+
+        // Intervals below are what Airflow 2.10.1 computes for America/Toronto.
+
+        #[test]
+        fn a_time_in_the_spring_gap_fires_after_it() {
+            // 02:00 and 02:30 do not exist on March 8; Airflow moves them forward an hour
+            let cases = [
+                ("0 2 * * *", utc(2026, 3, 7, 7, 0), utc(2026, 3, 8, 7, 0)),
+                ("0 2 * * *", utc(2026, 3, 8, 7, 0), utc(2026, 3, 9, 6, 0)),
+                ("30 2 * * *", utc(2026, 3, 8, 7, 30), utc(2026, 3, 9, 6, 30)),
+            ];
+            for (expr, start, end) in cases {
+                assert_eq!(
+                    zone(expr, Some("America/Toronto"), Tz::UTC, end, &[start]),
+                    Some(TORONTO),
+                    "{expr} {start} → {end}"
+                );
+                assert_eq!(
+                    zone(expr, Some("UTC"), TORONTO, end, &[start]),
+                    Some(TORONTO),
+                    "{expr} {start} → {end}, reported UTC"
+                );
+            }
+        }
+
+        #[test]
+        fn a_repeated_time_in_the_fall_fires_on_either_pass() {
+            let cases = [
+                (utc(2026, 10, 31, 5, 30), utc(2026, 11, 1, 6, 30)),
+                (utc(2026, 11, 1, 6, 30), utc(2026, 11, 2, 6, 30)),
+            ];
+            for (start, end) in cases {
+                assert_eq!(
+                    zone(
+                        "30 1 * * *",
+                        Some("America/Toronto"),
+                        Tz::UTC,
+                        end,
+                        &[start]
+                    ),
+                    Some(TORONTO),
+                    "{start} → {end}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_cron_trigger_interval_start_is_not_required_to_fit() {
+            // CronTriggerTimetable("0 6 * * *", interval=1h): the start is an hour before the fire
+            let (start, end) = (utc(2026, 11, 30, 10, 0), utc(2026, 11, 30, 11, 0));
+            assert_eq!(
+                zone("0 6 * * *", Some("America/Toronto"), Tz::UTC, end, &[start]),
+                Some(TORONTO)
+            );
+            assert_eq!(
+                zone("0 6 * * *", Some("UTC"), Tz::UTC, end, &[start]),
+                Some(America::New_York)
+            );
+        }
+
+        #[test]
+        fn a_reported_zone_that_does_not_fit_is_not_kept() {
+            let end = utc(2026, 11, 30, 21, 30);
+            assert_eq!(
+                zone("30 13 * * *", Some("Asia/Tokyo"), Tz::UTC, end, &[]),
+                Some(America::Los_Angeles)
+            );
+        }
+
+        #[test]
+        fn a_reported_zone_in_pendulum_form_is_read() {
+            let end = utc(2026, 11, 30, 11, 0);
+            assert_eq!(
+                zone(
+                    "0 6 * * *",
+                    Some("Timezone('America/Toronto')"),
+                    Tz::UTC,
+                    end,
+                    &[]
+                ),
+                Some(TORONTO)
+            );
+        }
+
+        #[test]
+        fn nothing_seen_keeps_the_reported_zone_or_utc() {
+            let none = |r| running_zone("0 6 * * *", r, TORONTO, None, &[]);
+            assert_eq!(none(Some("Asia/Tokyo")), Some(Asia::Tokyo));
+            assert_eq!(none(None), Some(Tz::UTC));
+            assert_eq!(none(Some("nowhere")), Some(Tz::UTC));
+        }
+
+        #[test]
+        fn no_zone_fits_a_time_off_the_schedule() {
+            let end = utc(2026, 11, 30, 6, 7);
+            assert_eq!(zone("0 6 * * *", Some("UTC"), TORONTO, end, &[]), None);
+        }
+
+        #[test]
+        fn a_cron_that_does_not_parse_fits_no_zone() {
+            let end = utc(2026, 11, 30, 6, 0);
+            assert_eq!(zone("not cron", Some("UTC"), TORONTO, end, &[]), None);
+        }
+
+        fn details(v: serde_json::Value) -> crate::airflow::types::DagDetails {
+            let mut base = serde_json::json!({
+                "dag_id": "d", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            serde_json::from_value(base).unwrap()
+        }
+
+        fn scheduled(start: &str, end: &str) -> DagRun {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "dag_run_id": format!("scheduled__{end}"),
+                "run_type": "scheduled", "state": "success",
+                "data_interval_start": start, "data_interval_end": end,
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn a_dag_reported_as_utc_gets_the_zone_its_next_interval_fits() {
+            let d = details(serde_json::json!({
+                "timezone": "UTC",
+                "schedule_interval": {"__type": "CronExpression", "value": "30 13 * * *"},
+                "next_dagrun_data_interval_start": "2026-11-29T21:30:00+00:00",
+                "next_dagrun_data_interval_end": "2026-11-30T21:30:00+00:00",
+            }));
+            assert_eq!(
+                dag_zone(&d, TORONTO, &[]).as_deref(),
+                Some("America/Los_Angeles")
+            );
+        }
+
+        #[test]
+        fn a_dag_uses_its_scheduled_runs_to_break_a_tie() {
+            // Phoenix, the display zone here, fits the interval after the March change, but the
+            // runs before it were at 13:30 PST
+            let d = details(serde_json::json!({
+                "timezone": "UTC",
+                "schedule_interval": {"__type": "CronExpression", "value": "30 13 * * *"},
+                "next_dagrun_data_interval_start": "2026-03-09T20:30:00+00:00",
+                "next_dagrun_data_interval_end": "2026-03-10T20:30:00+00:00",
+            }));
+            let runs = [scheduled(
+                "2026-03-06T21:30:00+00:00",
+                "2026-03-07T21:30:00+00:00",
+            )];
+            assert_eq!(
+                dag_zone(&d, America::Phoenix, &runs.iter().collect::<Vec<_>>()).as_deref(),
+                Some("America/Los_Angeles")
+            );
+        }
+
+        #[test]
+        fn a_dag_whose_next_interval_fits_no_zone_has_none() {
+            let d = details(serde_json::json!({
+                "timezone": "UTC",
+                "schedule_interval": {"__type": "CronExpression", "value": "0 6 * * *"},
+                "next_dagrun_data_interval_start": "2026-11-29T06:00:00+00:00",
+                "next_dagrun_data_interval_end": "2026-11-30T06:07:00+00:00",
+            }));
+            assert_eq!(dag_zone(&d, TORONTO, &[]), None);
+        }
+
+        #[test]
+        fn a_dag_that_is_not_cron_keeps_its_reported_zone() {
+            let every = serde_json::json!(
+                {"__type": "TimeDelta", "days": 1, "seconds": 0, "microseconds": 0}
+            );
+            let d = details(serde_json::json!({
+                "timezone": "Asia/Tokyo", "schedule_interval": every.clone(),
+                "next_dagrun_data_interval_end": "2026-11-30T06:07:00+00:00",
+            }));
+            assert_eq!(dag_zone(&d, TORONTO, &[]).as_deref(), Some("Asia/Tokyo"));
+            let d = details(serde_json::json!({"schedule_interval": every}));
+            assert_eq!(dag_zone(&d, TORONTO, &[]).as_deref(), Some("UTC"));
+        }
     }
 }

@@ -271,6 +271,8 @@ pub enum Zone {
     Loading,
     /// Loading it failed every time it was tried.
     Failed,
+    /// Loaded, but no zone fits when the DAG fires.
+    Unmatched,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,7 +363,7 @@ pub fn build_rows(
                     ),
                     match &zone {
                         _ if !zone_unknown || dag.is_paused => "",
-                        Zone::Failed => "?",
+                        Zone::Failed | Zone::Unmatched => "?",
                         _ => "~",
                     }
                 ),
@@ -813,6 +815,16 @@ mod tests {
         );
         assert_eq!(failed[0].schedule, "13:00?");
         assert!(!failed[0].cells.contains(&Cell::Expected));
+        let unmatched = build_rows(
+            &frame(utc(9, 10)),
+            &dags,
+            &|_| Zone::Unmatched,
+            &none,
+            &none,
+            Tz::UTC,
+        );
+        assert_eq!(unmatched[0].schedule, "13:00?");
+        assert!(!unmatched[0].cells.contains(&Cell::Expected));
         let known = build_rows(
             &frame(utc(9, 10)),
             &dags,

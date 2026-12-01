@@ -939,6 +939,136 @@ mod tests {
         assert!(after.contains("13:00") && !after.contains('~'), "{after}");
     }
 
+    fn daily_details(m: &mut Model, start: &str, end: &str) {
+        feed(
+            m,
+            ResponseBody::DagDetails {
+                details: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "daily", "is_paused": false, "fileloc": "/x.py",
+                        "file_token": "t", "timezone": "UTC",
+                        "schedule_interval": {"__type": "CronExpression", "value": "0 13 * * *"},
+                        "next_dagrun_data_interval_start": start,
+                        "next_dagrun_data_interval_end": end,
+                    }))
+                    .unwrap(),
+                ),
+                tasks: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn a_dag_reported_as_utc_uses_the_zone_its_next_interval_fits() {
+        use crate::logic::today::Zone;
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        daily_details(
+            &mut m,
+            "2026-11-29T18:00:00+00:00",
+            "2026-11-30T18:00:00+00:00",
+        );
+        assert_eq!(
+            crate::model::today::zone_of(&m.instances[0], "daily", m.tz),
+            Zone::Known("America/New_York".into())
+        );
+    }
+
+    #[test]
+    fn the_runs_loaded_for_the_week_break_a_zone_tie() {
+        use crate::airflow::types::DagRun;
+        use crate::logic::today::Zone;
+        let run = |start: &str, end: &str| -> DagRun {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "daily", "dag_run_id": format!("scheduled__{start}"),
+                "run_type": "scheduled", "state": "success",
+                "data_interval_start": start, "data_interval_end": end,
+            }))
+            .unwrap()
+        };
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "daily", "is_paused": false, "fileloc": "/x.py",
+                        "file_token": "t", "timezone": "UTC",
+                        "schedule_interval": {"__type": "CronExpression", "value": "0 */2 * * *"},
+                        "next_dagrun_data_interval_start": "2026-11-04T16:00:00+00:00",
+                        "next_dagrun_data_interval_end": "2026-11-04T18:00:00+00:00",
+                    }))
+                    .unwrap(),
+                ),
+                tasks: vec![],
+            },
+        );
+        // Every two hours in Los Angeles: even UTC hours since November 1, odd ones before
+        let recent: Vec<DagRun> = (0..10)
+            .map(|h| {
+                let at = |k: i64| {
+                    (utc_at(2026, 11, 4, 14) - chrono::Duration::hours(2 * (h + k))).to_rfc3339()
+                };
+                run(&at(1), &at(0))
+            })
+            .collect();
+        let instance = &mut m.instances[0];
+        instance.recent_runs.insert("daily".into(), recent);
+        instance.week.runs.insert(
+            "daily".into(),
+            vec![run(
+                "2026-10-30T15:00:00+00:00",
+                "2026-10-30T17:00:00+00:00",
+            )],
+        );
+        // UTC fits every run since the change; Chicago and Los Angeles fit them all
+        let la = chrono_tz::America::Los_Angeles;
+        assert_eq!(
+            crate::model::today::zone_of(&m.instances[0], "daily", la),
+            Zone::Known("America/Los_Angeles".into())
+        );
+    }
+
+    fn utc_at(y: i32, mo: u32, d: u32, h: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_dag_whose_next_interval_fits_no_zone_is_unmatched() {
+        use crate::logic::today::Zone;
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        daily_details(
+            &mut m,
+            "2026-11-29T18:00:00+00:00",
+            "2026-11-30T18:07:00+00:00",
+        );
+        assert_eq!(
+            crate::model::today::zone_of(&m.instances[0], "daily", m.tz),
+            Zone::Unmatched
+        );
+    }
+
+    #[test]
+    fn a_dag_whose_next_interval_fits_no_zone_is_not_looked_up_again() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        daily_details(
+            &mut m,
+            "2026-11-29T18:00:00+00:00",
+            "2026-11-30T18:07:00+00:00",
+        );
+        m.outbox.clear();
+        m.send_zone_lookups(true);
+        let asked = m.outbox.iter().any(|c| {
+            matches!(c, WorkerCommand::Background {
+                request: Request::LoadDagDetails { dag_id, .. }, ..
+            } if dag_id == "daily")
+        });
+        assert!(!asked);
+    }
+
     fn tick(m: &mut Model) {
         let dags = m.instances[0].dags.clone();
         feed(

@@ -264,7 +264,7 @@ impl Model {
                 .get(&(dag.to_string(), tz, day))
                 .map(|e| e.counts)
         };
-        let zone = |id: &str| -> Zone { zone_of(instance, id) };
+        let zone = |id: &str| -> Zone { zone_of(instance, id, self.tz) };
         let first_run = |id: &str| match instance.week.first_runs.get(id) {
             Some(FirstRun::Since(t)) => Some(*t),
             _ => None,

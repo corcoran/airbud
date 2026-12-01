@@ -2,8 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
-use crate::airflow::types::{DagRun, ScheduleInterval};
+use chrono_tz::Tz;
+
+use crate::airflow::types::{DagDetails, DagRun, ScheduleInterval};
 use crate::logic::runs::merge_runs;
+use crate::logic::schedule::dag_zone;
 use crate::logic::today::{self, Frame, Row, Zone};
 use crate::model::{Model, Screen};
 use crate::services::instance::Request;
@@ -166,9 +169,14 @@ impl Model {
         if instance.dags.is_empty() {
             return None;
         }
-        let (band, other): (Vec<_>, Vec<_>) = instance.dags.iter().partition(|d| {
-            today::is_band_dag(d, known_zone(instance, &d.dag_id).as_deref(), cell_minutes)
-        });
+        let zone = |id: &str| match zone_of(instance, id, self.tz) {
+            Zone::Known(name) => Some(name),
+            _ => None,
+        };
+        let (band, other): (Vec<_>, Vec<_>) = instance
+            .dags
+            .iter()
+            .partition(|d| today::is_band_dag(d, zone(&d.dag_id).as_deref(), cell_minutes));
         let mut band: Vec<String> = band.into_iter().map(|d| d.dag_id.clone()).collect();
         band.sort();
         let other: Vec<String> = other.into_iter().map(|d| d.dag_id.clone()).collect();
@@ -199,7 +207,7 @@ impl Model {
                 let today = &instance.today;
                 !d.is_paused
                     && matches!(d.schedule_interval, Some(ScheduleInterval::Cron(_)))
-                    && !matches!(zone_of(instance, &d.dag_id), Zone::Known(_))
+                    && loaded_details(instance, &d.dag_id).is_none()
                     && !today.zone_pending.contains(&d.dag_id)
                     && match today.zone_asked.get(&d.dag_id).copied().unwrap_or(0) {
                         0 => true,
@@ -266,7 +274,7 @@ impl Model {
         today::build_rows(
             frame,
             &instance.dags,
-            &|id| zone_of(instance, id),
+            &|id| zone_of(instance, id, self.tz),
             &instance.today.runs,
             &instance.recent_runs,
             self.tz,
@@ -290,17 +298,37 @@ impl Model {
     }
 }
 
-/// The DAG's own zone, known once its details have loaded. A DAG with no zone
-/// of its own runs in UTC.
-fn known_zone(instance: &crate::model::InstanceState, dag_id: &str) -> Option<String> {
-    let details = instance.details.get(dag_id)?.details.as_ref()?;
-    Some(details.timezone.clone().unwrap_or_else(|| "UTC".into()))
+fn loaded_details<'a>(
+    instance: &'a crate::model::InstanceState,
+    dag_id: &str,
+) -> Option<&'a DagDetails> {
+    instance.details.get(dag_id)?.details.as_ref()
 }
 
-pub(crate) fn zone_of(instance: &crate::model::InstanceState, dag_id: &str) -> Zone {
+/// How many runs of each list `zone_of` weighs: an even spread, so a long list
+/// costs no more than a short one and still reaches back past a clock change.
+const ZONE_RUNS_PER_LIST: usize = 16;
+
+/// An even spread of up to `ZONE_RUNS_PER_LIST` of `runs`.
+fn spread(runs: Option<&Vec<DagRun>>) -> impl Iterator<Item = &DagRun> {
+    let runs = runs.map_or(&[][..], Vec::as_slice);
+    runs.iter()
+        .step_by(runs.len().div_ceil(ZONE_RUNS_PER_LIST).max(1))
+}
+
+/// The zone the DAG fires in, known once its details have loaded. Its latest
+/// runs, the runs loaded for Today and Week, and `display` break ties between
+/// zones that fit (see `dag_zone`).
+pub(crate) fn zone_of(instance: &crate::model::InstanceState, dag_id: &str, display: Tz) -> Zone {
     let today = &instance.today;
-    match known_zone(instance, dag_id) {
-        Some(name) => Zone::Known(name),
+    match loaded_details(instance, dag_id) {
+        Some(details) => {
+            let runs: Vec<&DagRun> = spread(instance.recent_runs.get(dag_id))
+                .chain(spread(instance.today.runs.get(dag_id)))
+                .chain(spread(instance.week.runs.get(dag_id)))
+                .collect();
+            dag_zone(details, display, &runs).map_or(Zone::Unmatched, Zone::Known)
+        }
         None if !today.zone_pending.contains(dag_id)
             && today.zone_asked.get(dag_id).copied().unwrap_or(0) >= ZONE_ATTEMPTS =>
         {

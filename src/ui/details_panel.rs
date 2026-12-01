@@ -12,6 +12,8 @@ use ratatui::{
 use crate::airflow::types::{DagRun, Task, TiState};
 use crate::logic::details::{Fields, dag_fields, mapped_fields, run_fields, ti_fields, wrap};
 use crate::logic::states::ti_symbol;
+use crate::logic::today::Zone;
+use crate::model::today::zone_of;
 use crate::model::{GridCursor, Model, Screen, TiId};
 use crate::ui::theme;
 
@@ -84,6 +86,12 @@ struct Content {
     notes: Vec<String>,
 }
 
+fn zone_here(model: &Model, dag_id: &str) -> Zone {
+    model
+        .selected_instance()
+        .map_or(Zone::Loading, |i| zone_of(i, dag_id, model.tz))
+}
+
 fn content(model: &Model) -> Content {
     let Screen::DagDetails { dag_id, cursor, .. } = model.nav.base() else {
         return empty("Details");
@@ -97,7 +105,14 @@ fn content(model: &Model) -> Content {
             match &state.details {
                 Some(d) => Content {
                     title,
-                    fields: dag_fields(d, &state.runs, &state.tasks, model.tz, model.now),
+                    fields: dag_fields(
+                        d,
+                        &state.runs,
+                        &state.tasks,
+                        &zone_here(model, dag_id),
+                        model.tz,
+                        model.now,
+                    ),
                     status_row: String::new(),
                     notes: Vec::new(),
                 },
