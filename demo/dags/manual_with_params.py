@@ -5,6 +5,7 @@ from lib.common import START, work
 
 with DAG(
     "manual_with_params",
+    dag_display_name="Run by hand with params",
     schedule=None,
     start_date=START,
     catchup=False,

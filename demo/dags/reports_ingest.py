@@ -13,7 +13,14 @@ def load_rows():
     insert_rows([{"id": 1}, {"id": 1}])
 
 
-with DAG("reports_ingest", schedule="0 6 * * *", start_date=START, catchup=False, tags=["reports", "DEMO-101"]) as dag:
+with DAG(
+    "reports_ingest",
+    dag_display_name="Ingest vendor reports",
+    schedule="0 6 * * *",
+    start_date=START,
+    catchup=False,
+    tags=["reports", "DEMO-101"],
+) as dag:
     PythonOperator(task_id="extract", python_callable=extract) >> PythonOperator(
         task_id="load_rows", python_callable=load_rows
     )

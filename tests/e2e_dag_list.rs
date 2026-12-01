@@ -56,6 +56,18 @@ fn row_of(screen: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{screen}"))
 }
 
+/// The character column where `needle` starts on the first line that holds it.
+fn col_of(screen: &str, line: &str, needle: &str) -> usize {
+    let line = screen
+        .lines()
+        .find(|l| l.contains(line))
+        .unwrap_or_else(|| panic!("{line:?} not on screen:\n{screen}"));
+    let at = line
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} not in {line:?}"));
+    line[..at].chars().count()
+}
+
 #[test]
 #[ignore]
 fn demo_lists_failing_first() {
@@ -267,6 +279,33 @@ fn slash_filters_and_ranks_dags() {
     tui.wait_for("No DAG matches \"backup\".", WAIT).unwrap();
     tui.wait_for("1 hidden DAG matches. Tab to \"all\" or press P.", WAIT)
         .unwrap();
+}
+
+/// Needs the demo Airflow to read `demo/dags` from this checkout.
+#[test]
+#[ignore]
+fn display_names_show_in_their_own_column() {
+    let mut tui = spawn("names", 180, 40);
+    tui.wait_for("Ingest vendor reports", WAIT).unwrap();
+    let screen = tui.screen();
+    let name = col_of(&screen, "last 10", "name");
+    assert!(name < col_of(&screen, "last 10", "tags"), "{screen}");
+    assert_eq!(
+        col_of(&screen, "reports_ingest", "Ingest vendor reports"),
+        name,
+        "{screen}"
+    );
+
+    tui.send("/ vendor").unwrap();
+    tui.wait_for("match \"vendor\"", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("↳ Ingest vendor reports"), "{screen}");
+    assert_eq!(
+        tui.fg_at("vendor reports"),
+        Some(vt100::Color::Idx(0)),
+        "the matched letters are highlighted:\n{screen}"
+    );
+    assert_ne!(tui.fg_at("Ingest vendor"), Some(vt100::Color::Idx(0)));
 }
 
 /// Needs the demo Airflow to read `demo/dags` from this checkout.
