@@ -73,6 +73,9 @@ pub struct LogScan {
     pub errors: Vec<usize>,
     /// By line; on a line, traceback paths before name-only ones, then by place.
     pub file_refs: Vec<FileRef>,
+    /// A `*** Could not read served logs` line: Airflow could not reach the
+    /// worker for the live log of a running task.
+    pub live_log_unreachable: bool,
 }
 
 pub fn scan(lines: &[String]) -> LogScan {
@@ -86,7 +89,12 @@ pub fn scan_with(lines: &[String], dag_file: Option<&str>) -> LogScan {
     let file_ref = regex::Regex::new(r#"File "([^"]+)", line (\d+)"#).expect("valid pattern");
     let name_ref =
         regex::Regex::new(r"^\[[^\]]*\] \{([^{}:/\s]+\.py):(\d+)\}").expect("valid pattern");
-    let mut out = LogScan::default();
+    let mut out = LogScan {
+        live_log_unreachable: lines
+            .iter()
+            .any(|l| l.starts_with("*** Could not read served logs")),
+        ..LogScan::default()
+    };
     let mut names = Vec::new();
     let mut in_traceback = false;
     for (index, line) in lines.iter().enumerate().skip(HEADER_LINES) {
@@ -282,6 +290,26 @@ mod tests {
             .take(r.span.len())
             .collect();
         assert_eq!(shown, "\"/a/é.py\", line 7");
+    }
+
+    #[test]
+    fn a_live_log_airflow_could_not_reach_is_found_under_the_host_line() {
+        let lines = vec![
+            "ip-10-0-0-1.ec2.internal".to_string(),
+            "*** Could not read served logs: HTTPConnectionPool(host='ip-10-0-0-1', port=8793)"
+                .into(),
+        ];
+        assert!(scan(&lines).live_log_unreachable);
+    }
+
+    #[test]
+    fn a_log_without_that_line_is_reachable() {
+        let lines = vec![
+            "host".to_string(),
+            "*** Reading remote log from Cloudwatch".into(),
+            "[t] {x.py:1} INFO - Could not read served logs".into(),
+        ];
+        assert!(!scan(&lines).live_log_unreachable);
     }
 
     #[test]

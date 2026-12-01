@@ -88,7 +88,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         _ if search.typing => search_box::line(search, room),
         (Some(error), true) => fit_spans(vec![Span::styled(error.clone(), theme::WARNING)], room),
         _ if search.is_kept() => search_box::line(search, room),
-        _ => fit_spans(vec![Span::styled(map_hint(model), theme::SECONDARY)], room),
+        _ => fit_spans(vec![Span::styled(hint_text(model), theme::SECONDARY)], room),
     };
     f.render_widget(Paragraph::new(left), hint);
     if let Some(at) = at {
@@ -157,6 +157,24 @@ fn status(model: &Model, key: &crate::airflow::client::TiKey) -> String {
     } else {
         format!("{} ", parts.join(" · "))
     }
+}
+
+/// What Enter does on the cursor line, else why a running task's log is not live.
+fn hint_text(model: &Model) -> String {
+    let file = map_hint(model);
+    if !file.is_empty() {
+        return file;
+    }
+    let running = model.log.ti_state.as_ref().is_some_and(writes_log);
+    if !(running && model.log.scan.live_log_unreachable) {
+        return String::new();
+    }
+    let then = if model.log.follow {
+        "It loads when the task ends."
+    } else {
+        "Press f and it loads when the task ends."
+    };
+    format!("Airflow cannot reach the live log. {then}")
 }
 
 /// What Enter does on the cursor line. Blank when the line holds no file.
@@ -635,6 +653,67 @@ mod tests {
         assert!(draw(&m, 80, 10).contains("Loading the log…"));
         m.log.error = Some("Couldn't load the log: Airflow does not have that.".into());
         assert!(draw(&m, 80, 10).contains("Airflow does not have that"));
+    }
+
+    const UNREACHABLE: &str = "ip-10-0-0-1.ec2.internal\n*** Could not read served logs: HTTPConnectionPool(host='ip-10-0-0-1', port=8793): Max retries exceeded\n";
+
+    fn running(text: &str) -> Model {
+        let mut m = opened(text);
+        m.log.ti_state = Some(crate::airflow::types::TiState::Running);
+        m
+    }
+
+    fn bottom_line(m: &Model) -> String {
+        let out = draw(m, 120, 12);
+        out.lines().last().unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_live_log_out_of_reach_says_f_loads_it_when_the_task_ends() {
+        let m = running(UNREACHABLE);
+        let line = bottom_line(&m);
+        assert!(
+            line.starts_with(
+                "Airflow cannot reach the live log. Press f and it loads when the task ends. "
+            ),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_live_log_out_of_reach_while_following_says_it_loads_when_the_task_ends() {
+        let mut m = running(UNREACHABLE);
+        m.log.follow = true;
+        let line = bottom_line(&m);
+        assert!(
+            line.starts_with("Airflow cannot reach the live log. It loads when the task ends. "),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_finished_task_gives_no_live_log_hint() {
+        let mut m = running(UNREACHABLE);
+        m.log.ti_state = Some(crate::airflow::types::TiState::Failed);
+        assert_eq!(bottom_line(&m), "line 1 of 2");
+    }
+
+    #[test]
+    fn a_running_task_with_a_reachable_log_gives_no_live_log_hint() {
+        let m = running(TRACE);
+        assert_eq!(bottom_line(&m), "line 1 of 9");
+    }
+
+    #[test]
+    fn the_file_hint_wins_over_the_live_log_hint() {
+        let text = format!("{UNREACHABLE}  File \"/usr/lib/other.py\", line 7, in g\n");
+        let mut m = running(&text);
+        m.log.cursor = 2;
+        assert!(
+            bottom_line(&m).starts_with("Set source.dags to open other.py"),
+            "{}",
+            bottom_line(&m)
+        );
     }
 
     #[test]
