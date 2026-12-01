@@ -190,12 +190,19 @@ pub fn title(model: &Model, dag_id: &str) -> Line<'static> {
         }
     }
     // Last, so a narrow title loses the tags first
-    let tags = model.tag_index().tags_for(dag_id);
+    let index = model.tag_index();
+    let tags = index.tags_for(dag_id);
     if !tags.is_empty() {
-        parts.push(Span::styled(
-            format!("   tags {}", tags.join(" ")),
-            theme::SECONDARY,
-        ));
+        parts.push(Span::styled("   tags", theme::SECONDARY));
+        for tag in tags {
+            let style = if index.is_local_on(dag_id, &tag) {
+                theme::LOCAL_TAG
+            } else {
+                theme::SECONDARY
+            };
+            parts.push(Span::styled(" ", theme::SECONDARY));
+            parts.push(Span::styled(tag, style));
+        }
     }
     Line::from(parts)
 }
@@ -759,6 +766,25 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_header_draws_local_tags_magenta() {
+        use ratatui::style::Color;
+        let mut m = reports_ingest();
+        m.tags
+            .local
+            .set_exact("reports_ingest", vec!["mine".into()]);
+        let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
+        let y = 3;
+        let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+        let at = |needle: &str| row[..row.find(needle).unwrap()].chars().count() as u16;
+        // The header cuts `reports` short at this width
+        assert!(row.contains("tags mine re"), "{row}");
+        let x = at("tags mine");
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert_eq!(b[(x + 5, y)].fg, Color::Magenta);
+        assert_eq!(b[(x + 10, y)].fg, theme::GRAY);
     }
 
     #[test]

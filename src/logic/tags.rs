@@ -138,6 +138,8 @@ fn scalar(s: &str) -> String {
 pub struct TagIndex {
     /// Lowercase tags of each DAG.
     by_dag: HashMap<String, Vec<String>>,
+    /// The lowercase tags each DAG has from its own file, sorted.
+    airflow_by_dag: HashMap<String, Vec<String>>,
     /// Lowercase tag to the spelling shown.
     labels: HashMap<String, String>,
     counts: HashMap<String, usize>,
@@ -169,8 +171,11 @@ impl TagIndex {
         };
 
         let mut by_dag = HashMap::new();
+        let mut airflow_by_dag = HashMap::new();
         let mut spellings: HashMap<String, HashMap<String, usize>> = HashMap::new();
         for dag in dags {
+            // Airflow's names come first, so `keys` holds them before any local one
+            let from_file = dag.tags.len();
             let names = dag
                 .tags
                 .iter()
@@ -181,9 +186,11 @@ impl TagIndex {
                         .filter(|(rule, _)| rule.matches(&dag.dag_id))
                         .flat_map(|(_, tags)| tags.iter().map(String::as_str)),
                 )
-                .filter(|name| !name.is_empty() && !hidden(name));
+                .enumerate()
+                .filter(|(_, name)| !name.is_empty() && !hidden(name));
             let mut keys: Vec<String> = Vec::new();
-            for name in names {
+            let mut airflow: Vec<String> = Vec::new();
+            for (at, name) in names {
                 let key = name.to_lowercase();
                 if keys.contains(&key) {
                     continue;
@@ -193,10 +200,15 @@ impl TagIndex {
                     .or_default()
                     .entry(name.to_string())
                     .or_default() += 1;
+                if at < from_file {
+                    airflow.push(key.clone());
+                }
                 keys.push(key);
             }
             keys.sort();
+            airflow.sort();
             by_dag.insert(dag.dag_id.clone(), keys);
+            airflow_by_dag.insert(dag.dag_id.clone(), airflow);
         }
 
         let mut labels = HashMap::new();
@@ -213,9 +225,36 @@ impl TagIndex {
         }
         TagIndex {
             by_dag,
+            airflow_by_dag,
             labels,
             counts,
         }
+    }
+
+    /// The tag exists and no DAG has it from its own file.
+    pub fn is_local(&self, label: &str) -> bool {
+        let key = label.to_lowercase();
+        self.labels.contains_key(&key) && !self.airflow_by_dag.values().any(|t| t.contains(&key))
+    }
+
+    /// The DAG has the tag, and not from its own file.
+    pub fn is_local_on(&self, dag_id: &str, label: &str) -> bool {
+        let key = label.to_lowercase();
+        self.has(dag_id, &key)
+            && !self
+                .airflow_by_dag
+                .get(dag_id)
+                .is_some_and(|t| t.contains(&key))
+    }
+
+    /// The labels of the tags the DAG has from its own file, hidden ones left out.
+    pub fn airflow_tags_for(&self, dag_id: &str) -> Vec<String> {
+        self.airflow_by_dag
+            .get(dag_id)
+            .into_iter()
+            .flatten()
+            .map(|key| self.labels[key].clone())
+            .collect()
     }
 
     /// The labels of one DAG's tags, in alphabetical order.
@@ -415,6 +454,61 @@ mod tests {
         };
         let idx = index(&[dag("a", &["isle"])], &local, &[], None);
         assert_eq!(idx.row(&[]), [("isle".to_string(), 1)]);
+    }
+
+    fn all(items: &[(&str, &[&str])]) -> LocalTags {
+        LocalTags {
+            all: entries(items),
+            per_instance: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tag_only_tags_yaml_gives_is_local() {
+        let dags = [dag("a", &["ops"]), dag("b", &[])];
+        let local = all(&[("a", &["mine"]), ("b", &["ops"])]);
+        let idx = index(&dags, &local, &[], None);
+        assert!(idx.is_local("mine"));
+        assert!(idx.is_local("MINE"));
+        // Airflow has it on a
+        assert!(!idx.is_local("ops"));
+        assert!(!idx.is_local("nothing"));
+        assert!(idx.is_local_on("a", "mine"));
+        assert!(!idx.is_local_on("a", "ops"));
+        // Local on b, though Airflow's on a
+        assert!(idx.is_local_on("b", "ops"));
+        assert!(!idx.is_local_on("b", "mine"));
+    }
+
+    #[test]
+    fn a_local_tag_the_dag_file_also_has_is_not_local_on_that_dag() {
+        let idx = index(&[dag("a", &["mine"])], &all(&[("a", &["Mine"])]), &[], None);
+        assert!(!idx.is_local("mine"));
+        assert!(!idx.is_local_on("a", "Mine"));
+    }
+
+    #[test]
+    fn glob_rules_make_local_tags() {
+        let idx = index(
+            &[dag("isle_load", &[])],
+            &all(&[("isle_*", &["isle"])]),
+            &[],
+            None,
+        );
+        assert!(idx.is_local_on("isle_load", "isle"));
+    }
+
+    #[test]
+    fn airflow_tags_for_leaves_out_local_and_hidden_tags() {
+        let dags = [dag("a", &["reports", "ops", "production", "DEMO-1"])];
+        let idx = index(
+            &dags,
+            &all(&[("a", &["mine"])]),
+            &["production"],
+            Some(r"^DEMO-\d+$"),
+        );
+        assert_eq!(idx.airflow_tags_for("a"), ["ops", "reports"]);
+        assert!(idx.airflow_tags_for("missing").is_empty());
     }
 
     #[test]

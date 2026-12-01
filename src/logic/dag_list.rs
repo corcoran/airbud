@@ -33,6 +33,8 @@ pub struct DagRow {
     pub recent: Vec<RunState>,
     pub next_run: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
+    /// The labels in `tags` that are local on this DAG. Empty until the model fills it.
+    pub local_tags: Vec<String>,
     pub failures_24h: u32,
     pub import_error: bool,
 }
@@ -227,6 +229,7 @@ fn row(
             dag.next_dagrun_create_after
         },
         tags: dag.tags.iter().map(|t| t.name.clone()).collect(),
+        local_tags: Vec::new(),
         failures_24h,
         import_error: dag.has_import_errors == Some(true) || files.contains(dag.fileloc.as_str()),
     }

@@ -480,7 +480,15 @@ fn filter_to(model: &mut Model, tag: Option<String>, remember: bool) {
 }
 
 fn open_tag_list(model: &mut Model) {
-    let items = model.tag_index().row(&[]);
+    let index = model.tag_index();
+    let items = index
+        .row(&[])
+        .into_iter()
+        .map(|(label, count)| {
+            let local = index.is_local(&label);
+            (label, count, local)
+        })
+        .collect();
     model.ui.dialog = Some(Dialog::TagList { items, selected: 0 });
 }
 
@@ -502,7 +510,7 @@ fn tag_list_key(model: &mut Model, code: KeyCode) {
         KeyCode::Home => *selected = 0,
         KeyCode::End => *selected = last,
         KeyCode::Enter => {
-            let tag = items.get(*selected).map(|(label, _)| label.clone());
+            let tag = items.get(*selected).map(|(label, ..)| label.clone());
             model.ui.dialog = None;
             if tag.is_some() {
                 set_tag_filter(model, tag);

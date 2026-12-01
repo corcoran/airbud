@@ -93,6 +93,7 @@ mod tests {
             recent: Vec::new(),
             next_run: None,
             tags: Vec::new(),
+            local_tags: Vec::new(),
             failures_24h: 0,
             import_error: false,
         })

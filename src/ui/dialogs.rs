@@ -2,7 +2,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
@@ -82,10 +82,10 @@ fn window(len: usize, selected: usize, room: usize) -> std::ops::Range<usize> {
     start..(start + room).min(len)
 }
 
-fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize)], selected: usize) {
+fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize, bool)], selected: usize) {
     let label = items
         .iter()
-        .map(|(l, _)| l.chars().count())
+        .map(|(l, ..)| l.chars().count())
         .max()
         .unwrap_or(0);
     let width = u16::try_from(label + 12)
@@ -102,13 +102,23 @@ fn render_tag_list(f: &mut Frame, area: Rect, items: &[(String, usize)], selecte
     } else {
         window(items.len(), selected, room)
             .map(|i| {
-                let (name, count) = &items[i];
-                let text = format!(" {name:<label$}  {count:>4} ");
+                let (name, count, local) = &items[i];
+                let name_part = format!(" {name:<label$}");
+                let rest = format!("  {count:>4} ");
+                let name_style = if *local {
+                    theme::LOCAL_TAG
+                } else {
+                    Style::new()
+                };
                 if i == selected {
                     let inner = usize::from(rect.width.saturating_sub(2));
-                    Line::styled(format!("{text:<inner$}"), theme::SELECTED)
+                    let pad = inner.saturating_sub(name_part.chars().count());
+                    Line::from(vec![
+                        Span::styled(name_part, name_style.patch(theme::SELECTED)),
+                        Span::styled(format!("{rest:<pad$}"), theme::SELECTED),
+                    ])
                 } else {
-                    Line::from(text)
+                    Line::from(vec![Span::styled(name_part, name_style), Span::raw(rest)])
                 }
             })
             .collect()
@@ -274,12 +284,23 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::testing::render_to_string;
+    use crate::ui::testing::{render_to_buffer, render_to_string};
+    use ratatui::style::{Color, Modifier};
+
+    fn find(b: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+        (0..b.area.height)
+            .find_map(|y| {
+                let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                row.find(needle)
+                    .map(|at| (row[..at].chars().count() as u16, y))
+            })
+            .unwrap_or_else(|| panic!("{needle:?} not drawn"))
+    }
 
     #[test]
     fn tag_list_shows_names_and_counts_and_marks_the_selection() {
         let dialog = Dialog::TagList {
-            items: vec![("prices".into(), 12), ("reports".into(), 3)],
+            items: vec![("prices".into(), 12, false), ("reports".into(), 3, false)],
             selected: 1,
         };
         let out = render_to_string(60, 12, |f| render_dialog(f, f.area(), &dialog));
@@ -288,8 +309,33 @@ mod tests {
     }
 
     #[test]
+    fn the_tag_list_draws_local_tags_magenta() {
+        let dialog = Dialog::TagList {
+            items: vec![("ops".into(), 3, false), ("mine".into(), 1, true)],
+            selected: 0,
+        };
+        let b = render_to_buffer(60, 12, |f| render_dialog(f, f.area(), &dialog));
+        let (x, y) = find(&b, "mine");
+        assert_eq!(b[(x, y)].fg, Color::Magenta);
+        let (x, y) = find(&b, "ops");
+        assert_ne!(b[(x, y)].fg, Color::Magenta);
+    }
+
+    #[test]
+    fn a_selected_local_tag_in_the_list_stays_magenta_and_reversed() {
+        let dialog = Dialog::TagList {
+            items: vec![("mine".into(), 1, true)],
+            selected: 0,
+        };
+        let b = render_to_buffer(60, 12, |f| render_dialog(f, f.area(), &dialog));
+        let (x, y) = find(&b, "mine");
+        assert_eq!(b[(x, y)].fg, Color::Magenta);
+        assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
     fn a_long_tag_list_scrolls_to_keep_the_selection_visible() {
-        let items: Vec<_> = (0..40).map(|i| (format!("tag{i:02}"), 1)).collect();
+        let items: Vec<_> = (0..40).map(|i| (format!("tag{i:02}"), 1, false)).collect();
         let dialog = Dialog::TagList {
             items,
             selected: 35,

@@ -53,9 +53,10 @@ pub enum Dialog {
         lines: Vec<String>,
         scroll: usize,
     },
-    /// Every visible tag with its DAG count. Enter filters to the selected one.
+    /// Every visible tag with its DAG count, and whether it is local. Enter
+    /// filters to the selected one.
     TagList {
-        items: Vec<(String, usize)>,
+        items: Vec<(String, usize, bool)>,
         selected: usize,
     },
     /// Every instance with its status. Enter switches to `selected`.

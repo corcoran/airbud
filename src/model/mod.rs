@@ -683,6 +683,12 @@ impl Model {
         for row in groups.iter_mut().flat_map(|(_, rows)| rows) {
             if let ListRow::Dag(row) = row {
                 row.tags = index.tags_for(&row.dag_id);
+                row.local_tags = row
+                    .tags
+                    .iter()
+                    .filter(|t| index.is_local_on(&row.dag_id, t))
+                    .cloned()
+                    .collect();
             }
         }
         groups

@@ -9,6 +9,8 @@ pub const WARNING: Style = Style::new().fg(Color::Yellow);
 pub const OK: Style = Style::new().fg(Color::Green);
 pub const GRAY: Color = Color::Indexed(244);
 pub const SECONDARY: Style = Style::new().fg(GRAY);
+/// A tag from `tags.yaml` that no DAG file gives.
+pub const LOCAL_TAG: Style = Style::new().fg(Color::Magenta);
 pub const BORDER: Style = Style::new().fg(GRAY);
 pub const FOCUS: Style = Style::new().fg(Color::Cyan);
 pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);

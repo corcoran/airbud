@@ -14,6 +14,7 @@ use crate::logic::failure::{FailureLine, newest_failed_run};
 use crate::logic::format::{next_run_label, run_time_label, short_duration};
 use crate::logic::states::{StateColor, run_symbol};
 use crate::model::Model;
+use crate::ui::frame::fit_spans;
 use crate::ui::{search_box, theme};
 
 const MARK: usize = 2;
@@ -381,13 +382,16 @@ fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
     let (window, more_left, more_right) =
         crate::logic::tags::row_window(&texts, selected, width.saturating_sub(4));
 
+    let index = model.tag_index();
     let mut spans = vec![Span::styled("tags", theme::SECONDARY)];
     if more_left {
         spans.push(Span::styled(" ‹", theme::SECONDARY));
     }
     for i in window {
+        let (label, count) = &items[i];
+        let local = count.is_some() && index.is_local(label);
         spans.push(Span::raw("  "));
-        spans.extend(item(&items[i].0, items[i].1, i == selected));
+        spans.extend(item(label, *count, i == selected, local));
     }
     if more_right {
         spans.push(Span::styled(" ›", theme::SECONDARY));
@@ -395,15 +399,24 @@ fn tag_row_line(model: &Model, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn item(label: &str, count: Option<usize>, picked: bool) -> Vec<Span<'static>> {
-    let mut parts = vec![(label.to_string(), Style::new())];
+/// A local tag's label stays magenta when picked, under the reverse.
+fn item(label: &str, count: Option<usize>, picked: bool, local: bool) -> Vec<Span<'static>> {
+    let label_style = match (local, picked) {
+        (true, true) => theme::LOCAL_TAG.patch(theme::SELECTED),
+        (true, false) => theme::LOCAL_TAG,
+        (false, true) => theme::SELECTED,
+        (false, false) => Style::new(),
+    };
+    let mut spans = vec![Span::styled(label.to_string(), label_style)];
     if let Some(count) = count {
-        parts.push((format!(" {count}"), theme::SECONDARY));
+        let style = if picked {
+            theme::SELECTED
+        } else {
+            theme::SECONDARY
+        };
+        spans.push(Span::styled(format!(" {count}"), style));
     }
-    parts
-        .into_iter()
-        .map(|(text, style)| Span::styled(text, if picked { theme::SELECTED } else { style }))
-        .collect()
+    spans
 }
 
 fn group_title(group: DagGroup) -> &'static str {
@@ -669,13 +682,20 @@ fn row_line<'a>(
                 dim(theme::WARNING),
             ));
         }
-        let tags = row.tags.join(" ");
-        let room = width.saturating_sub(spans_width(&spans));
-        if tags.chars().count() > room {
-            spans.push(Span::styled(fit(&tags, room), theme::SECONDARY));
-        } else {
-            spans.push(Span::styled(tags, theme::SECONDARY));
+        let mut tags = Vec::new();
+        for (i, tag) in row.tags.iter().enumerate() {
+            if i > 0 {
+                tags.push(Span::styled(" ", theme::SECONDARY));
+            }
+            let style = if row.local_tags.contains(tag) {
+                theme::LOCAL_TAG
+            } else {
+                theme::SECONDARY
+            };
+            tags.push(Span::styled(tag.clone(), style));
         }
+        let room = width.saturating_sub(spans_width(&spans));
+        spans.extend(fit_spans(tags, room).spans);
     }
     if selected {
         return selected_bar(&spans, width, &bar_marks);
@@ -1557,6 +1577,66 @@ mod tests {
         assert!(line.ends_with("mine"), "{line}");
         let row = out.lines().find(|l| l.contains("tags  all")).unwrap();
         assert!(!row.contains("pricing") && row.contains("mine 1"), "{row}");
+    }
+
+    /// Where the last `needle` starts on the row that holds `row_has`.
+    fn last_in_row(b: &ratatui::buffer::Buffer, row_has: &str, needle: &str) -> (u16, u16) {
+        let (_, y) = find(b, row_has);
+        let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+        let at = row
+            .rfind(needle)
+            .unwrap_or_else(|| panic!("{needle:?} not in {row}"));
+        (row[..at].chars().count() as u16, y)
+    }
+
+    #[test]
+    fn local_tags_are_magenta_in_the_tag_row() {
+        let mut m = loaded();
+        m.tags.local.set_exact("never_run", vec!["mine".into()]);
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "mine 1");
+        assert_eq!(b[(x, y)].fg, Color::Magenta);
+        assert_eq!(b[(x + 5, y)].fg, theme::GRAY);
+        let (x, y) = find(&b, "weather 2");
+        assert_eq!(b[(x, y)].fg, Color::Reset);
+    }
+
+    #[test]
+    fn a_selected_local_tag_stays_magenta_and_reversed() {
+        let mut m = loaded();
+        m.tags.local.set_exact("never_run", vec!["mine".into()]);
+        m.tags.pick("mine");
+        m.sync_list_selection();
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "mine 1");
+        assert_eq!(b[(x, y)].fg, Color::Magenta);
+        assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn local_tags_are_magenta_in_the_tags_column() {
+        let mut m = loaded();
+        m.tags
+            .local
+            .set_exact("address_geocoding", vec!["mine".into()]);
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = last_in_row(&b, "address_geocoding", "geo mine");
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert_eq!(b[(x + 4, y)].fg, Color::Magenta);
+    }
+
+    #[test]
+    fn a_cut_tags_column_keeps_colors_up_to_the_cut() {
+        let mut m = loaded();
+        let many: Vec<String> = (1..=12).map(|i| format!("team-{i}")).collect();
+        m.tags.local.set_exact("address_geocoding", many);
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = last_in_row(&b, "address_geocoding", "geo team-1 ");
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert_eq!(b[(x + 4, y)].fg, Color::Magenta);
+        let (end, _) = last_in_row(&b, "address_geocoding", "…");
+        assert_eq!(b[(end, y)].fg, theme::GRAY);
+        assert_eq!(b[(end - 1, y)].fg, Color::Magenta);
     }
 
     #[test]
