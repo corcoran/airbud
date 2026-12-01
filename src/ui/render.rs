@@ -166,10 +166,37 @@ mod tests {
         let mut m = loaded(false);
         m.nav.push(Screen::Help);
         let out = render_to_string(80, 60, |f| render(f, &m));
-        for line in out.lines().filter(|l| l.matches('│').count() == 2) {
-            let inside = line.rsplit_once('│').unwrap().0;
-            assert!(inside.ends_with(' '), "cut: {line}");
+        let rows: Vec<&str> = out
+            .lines()
+            .filter(|l| l.matches('│').count() == 4)
+            .filter_map(|l| l.split('│').nth(2))
+            .collect();
+        assert!(rows.len() > 10, "{out}");
+        for row in rows {
+            assert!(row.ends_with(' '), "cut: {row}");
         }
+    }
+
+    #[test]
+    fn a_long_help_sentence_wraps_under_its_description_at_80_columns() {
+        let mut m = loaded(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(80, 60, |f| render(f, &m));
+        let inside: Vec<&str> = out.lines().filter_map(|l| l.split('│').nth(2)).collect();
+        let at = inside
+            .iter()
+            .position(|l| l.starts_with("Y          "))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(
+            inside[at].trim_end(),
+            "Y          copy a summary of this DAG or broken file for an LLM:",
+            "{out}"
+        );
+        assert_eq!(
+            inside[at + 1].trim_end(),
+            "           runs, failures, logs and links, no source files",
+            "{out}"
+        );
     }
 
     #[test]

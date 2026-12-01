@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
-use crate::logic::keys::{HelpLine, ScreenKind, help_lines, screen_keys};
+use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, screen_keys};
 use crate::model::{Dialog, Model};
 use crate::ui::theme;
 
@@ -224,20 +224,25 @@ fn render_tag_edit(
 
 /// The help for the screen under it, inside the main box. It scrolls when it is taller than the room.
 pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
+    let area = Block::bordered().inner(area);
+    let width = 68.min(area.width);
+    let inner = usize::from(width.saturating_sub(2));
     let kind = ScreenKind::of(model);
     let lines: Vec<Line> = help_lines(&screen_keys(kind, model.ui.vim_mode), &kind.everywhere())
         .into_iter()
-        .map(|line| match line {
-            HelpLine::Heading(text) => {
-                Line::styled(text, theme::HEADER.add_modifier(Modifier::BOLD))
-            }
-            HelpLine::Key(hint) => Line::from(format!("{:<11}{}", hint.keys, hint.help)),
-            HelpLine::Blank => Line::default(),
+        .flat_map(|line| match line {
+            HelpLine::Heading(text) => vec![Line::styled(
+                text,
+                theme::HEADER.add_modifier(Modifier::BOLD),
+            )],
+            HelpLine::Key(hint) => help_rows(&hint, inner)
+                .into_iter()
+                .map(Line::from)
+                .collect(),
+            HelpLine::Blank => vec![Line::default()],
         })
         .collect();
 
-    let area = Block::bordered().inner(area);
-    let width = 68.min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);
     let rect = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,

@@ -1,5 +1,6 @@
 //! The keys of each screen. The keys box and `?` both read this table.
 
+use crate::logic::details::wrap;
 use crate::model::{Model, Screen};
 
 /// One key, or a few that belong together.
@@ -291,6 +292,22 @@ pub fn help_lines(screen: &[KeyHint], everywhere: &[KeyHint]) -> Vec<HelpLine> {
     }
     lines.extend(all.into_iter().map(HelpLine::Key));
     lines
+}
+
+/// The width of the keys column in `?`.
+pub const KEY_COLUMN: usize = 11;
+
+/// A hint's rows in `?`, each at most `width` columns: the keys, then the
+/// sentence, wrapped under itself.
+pub fn help_rows(hint: &KeyHint, width: usize) -> Vec<String> {
+    wrap(hint.help, width.saturating_sub(KEY_COLUMN))
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let keys = if i == 0 { hint.keys } else { "" };
+            format!("{keys:<KEY_COLUMN$}{text}")
+        })
+        .collect()
 }
 
 /// A key and its text. The divider is `("│", "")`.
@@ -666,6 +683,43 @@ mod tests {
                 .sum::<usize>()
                 + 2 * row.len().saturating_sub(1);
             assert!(width <= 80 + 2, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_help_sentence_is_one_row() {
+        assert_eq!(help_rows(&QUIT, 66), vec!["q          quit"]);
+    }
+
+    #[test]
+    fn a_long_help_sentence_wraps_under_its_description() {
+        assert_eq!(
+            help_rows(&COPY_FOR_LLM, 66),
+            vec![
+                "Y          copy a summary of this DAG or broken file for an LLM:",
+                "           runs, failures, logs and links, no source files",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_help_sentence_shows_whole_in_the_help_box() {
+        for kind in ALL {
+            for vim in [false, true] {
+                for line in help_lines(&screen_keys(kind, vim), &kind.everywhere()) {
+                    let HelpLine::Key(hint) = line else { continue };
+                    let rows = help_rows(&hint, 66);
+                    assert!(rows[0].starts_with(hint.keys), "{rows:?}");
+                    for row in &rows {
+                        assert!(row.chars().count() <= 66, "{kind:?}: {row}");
+                    }
+                    let text: Vec<String> = rows
+                        .iter()
+                        .map(|r| r.chars().skip(KEY_COLUMN).collect())
+                        .collect();
+                    assert_eq!(text.join(" "), hint.help, "{kind:?}");
+                }
+            }
         }
     }
 

@@ -231,6 +231,27 @@ fn narrow_terminal_drops_tags_and_next_run_first() {
 
 #[test]
 #[ignore]
+fn help_wraps_a_long_hint_under_its_description_at_80_columns() {
+    let mut tui = spawn("help-wrap", 80, 40);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("?").unwrap();
+    tui.wait_for("On this screen", WAIT).unwrap();
+    let screen = tui.screen();
+    let first = row_of(&screen, "copy a summary");
+    let next = screen.lines().nth(first + 1).unwrap();
+    assert!(
+        next.contains("runs, failures, logs and links, no source files"),
+        "{screen}"
+    );
+    assert_eq!(
+        col_of(&screen, "no source files", "runs,"),
+        col_of(&screen, "copy a summary", "copy a summary"),
+        "{screen}"
+    );
+}
+
+#[test]
+#[ignore]
 fn slash_filters_and_ranks_dags() {
     // `wait_for_runs` needs `weather_hourly` on screen, and 30 rows don't reach it
     let mut tui = spawn("filter", 120, 30);
