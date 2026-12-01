@@ -47,11 +47,7 @@ impl Model {
                 let days = week_days(*end_day);
                 let from = day_bounds(days[0], self.tz).0;
                 let to = day_bounds(*end_day, self.tz).1;
-                instance
-                    .week
-                    .loaded
-                    .is_some_and(|(f, t)| f <= from && to <= t)
-                    && self.is_fresh(instance.week.loaded_at)
+                instance.week.covers(from, to) && self.is_fresh(instance.week.loaded_at)
             }
             _ => false,
         }

@@ -256,7 +256,8 @@ mod tests {
         let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
             panic!("{reqs:?}")
         };
-        assert_eq!((*from, *to), (at(18, 0, 0), at(25, 0, 0)));
+        // Only the days the loaded week (22nd to 28th) doesn't cover
+        assert_eq!((*from, *to), (at(18, 0, 0), at(22, 0, 0)));
     }
 
     fn tick(m: &mut Model) {
@@ -534,7 +535,7 @@ mod tests {
         let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
             panic!("{reqs:?}")
         };
-        assert_eq!((*from, *to), (at(21, 0, 0), at(28, 0, 0)));
+        assert_eq!((*from, *to), (at(21, 0, 0), at(22, 0, 0)));
         feed(
             &mut m,
             ResponseBody::WeekRuns {
@@ -552,9 +553,67 @@ mod tests {
         let reqs = sent(&mut m);
         assert!(count_days(&reqs).is_empty(), "every day is known");
         assert!(
-            reqs.iter()
-                .any(|r| matches!(r, Request::LoadWeekRuns { .. }))
+            week_loads(&reqs).is_empty(),
+            "this week is still loaded: {reqs:?}"
         );
+    }
+
+    #[test]
+    fn one_day_past_the_edge_asks_for_that_day_and_a_seen_week_asks_nothing() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(&mut m, vec![]);
+        for _ in 0..7 {
+            press(&mut m, KeyCode::Left);
+        }
+        settle(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadWeekRuns { from, to, .. }] = &week_loads(&reqs)[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!((*from, *to), (at(21, 0, 0), at(22, 0, 0)));
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(21, 0, 0),
+                to: at(22, 0, 0),
+                runs: vec![],
+            },
+        );
+        for _ in 0..7 {
+            press(&mut m, KeyCode::Right);
+        }
+        settle(&mut m);
+        assert!(
+            week_loads(&sent(&mut m)).is_empty(),
+            "the week was loaded already"
+        );
+    }
+
+    #[test]
+    fn a_late_answer_still_counts_and_a_newer_copy_of_a_run_replaces_it() {
+        let mut m = model();
+        open_week(&mut m);
+        week_answer(
+            &mut m,
+            vec![run("daily", "2026-11-27T06:00:00Z", "running")],
+        );
+        feed(
+            &mut m,
+            ResponseBody::WeekRuns {
+                from: at(15, 0, 0),
+                to: at(22, 0, 0),
+                runs: vec![],
+            },
+        );
+        assert!(m.instances[0].week.covers(at(15, 0, 0), at(29, 0, 0)));
+        week_answer(
+            &mut m,
+            vec![run("daily", "2026-11-27T06:00:00Z", "success")],
+        );
+        let runs = &m.instances[0].week.runs["daily"];
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].state, crate::airflow::types::RunState::Success);
     }
 
     #[test]
@@ -618,7 +677,7 @@ mod tests {
         });
         press(&mut m, KeyCode::Char('z'));
         assert!(
-            m.instances[0].week.loaded.is_none(),
+            m.instances[0].week.covered.is_empty(),
             "kept the old zone's runs"
         );
         m.outbox.clear();
@@ -633,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_for_another_window_is_ignored() {
+    fn an_answer_for_another_window_is_kept_and_merged() {
         let mut m = model();
         open_week(&mut m);
         feed(
@@ -644,16 +703,13 @@ mod tests {
                 runs: vec![run("daily", "2026-11-26T06:00:00Z", "success")],
             },
         );
-        assert!(m.instances[0].week.loaded.is_none());
+        assert_eq!(m.instances[0].week.covered, [(at(20, 0, 0), at(27, 0, 0))]);
         week_answer(
             &mut m,
             vec![run("daily", "2026-11-26T06:00:00Z", "success")],
         );
         assert_eq!(m.instances[0].week.runs["daily"].len(), 1);
-        assert_eq!(
-            m.instances[0].week.loaded,
-            Some((at(22, 0, 0), at(29, 0, 0)))
-        );
+        assert_eq!(m.instances[0].week.covered, [(at(20, 0, 0), at(29, 0, 0))]);
     }
 
     fn zone_requests(m: &mut Model) -> Vec<String> {

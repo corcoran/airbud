@@ -109,7 +109,7 @@ fn header(model: &Model, width: usize) -> Line<'static> {
     } else {
         model.tz.name().to_string()
     };
-    let loading = instance.is_some_and(|i| i.week.loaded.is_none());
+    let loading = instance.is_some_and(|i| i.week.covered.is_empty());
     let suffix = if loading { "   loading…" } else { "" };
     let long = format!(" did every scheduled run happen, and on time?   {zone}");
     let text = if (long.chars().count() + suffix.chars().count()) <= width {
@@ -354,7 +354,6 @@ mod tests {
             "success",
         ));
         let week = &mut m.instances[0].week;
-        week.wanted = Some((at(22, 0, 0), at(29, 0, 0)));
         week.apply_runs(at(22, 0, 0), at(29, 0, 0), at(29, 0, 0), runs);
         for d in 22..=28 {
             let busy = DayCounts {
@@ -614,7 +613,7 @@ mod tests {
     #[test]
     fn nothing_is_judged_before_the_runs_arrive() {
         let mut m = model();
-        m.instances[0].week.loaded = None;
+        m.instances[0].week.covered.clear();
         let out = body(&m, 122, 30);
         assert!(out.contains("loading…"), "{out}");
         assert!(

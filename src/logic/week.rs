@@ -331,6 +331,56 @@ pub fn ran(row: &WeekRow) -> bool {
     })
 }
 
+/// A span of time, from inclusive to exclusive.
+pub type Window = (DateTime<Utc>, DateTime<Utc>);
+
+/// Adds `window` to `covered`, kept sorted, with windows that overlap or touch merged.
+pub fn add_covered(covered: &mut Vec<Window>, window: Window) {
+    if window.0 >= window.1 {
+        return;
+    }
+    covered.push(window);
+    covered.sort_by_key(|w| w.0);
+    let mut merged: Vec<Window> = Vec::with_capacity(covered.len());
+    for w in covered.drain(..) {
+        match merged.last_mut() {
+            Some(last) if w.0 <= last.1 => last.1 = last.1.max(w.1),
+            _ => merged.push(w),
+        }
+    }
+    *covered = merged;
+}
+
+/// Whether `covered`, merged by `add_covered`, holds all of `from..to`.
+pub fn covers(covered: &[Window], from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+    covered.iter().any(|&(f, t)| f <= from && to <= t)
+}
+
+/// The parts of `window` that `covered`, merged by `add_covered`, does not hold, in order.
+pub fn gaps(covered: &[Window], window: Window) -> Vec<Window> {
+    let mut out = Vec::new();
+    let mut at = window.0;
+    for &(f, t) in covered {
+        if t <= at {
+            continue;
+        }
+        if f >= window.1 {
+            break;
+        }
+        if f > at {
+            out.push((at, f));
+        }
+        at = at.max(t);
+        if at >= window.1 {
+            break;
+        }
+    }
+    if at < window.1 {
+        out.push((at, window.1));
+    }
+    out
+}
+
 /// What `build_week_rows` reads.
 pub struct Inputs<'a> {
     pub days: [NaiveDate; DAYS],
@@ -338,8 +388,8 @@ pub struct Inputs<'a> {
     pub tz: Tz,
     pub now: DateTime<Utc>,
     pub late_after_minutes: i64,
-    /// What the fetched runs cover. `None` until the first answer.
-    pub loaded: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// What the fetched runs cover, merged by `add_covered`. Empty until the first answer.
+    pub covered: &'a [Window],
     pub zone: &'a dyn Fn(&str) -> Zone,
     /// The runs of the window per DAG.
     pub runs: &'a HashMap<String, Vec<DagRun>>,
@@ -387,7 +437,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
             let mut any_expected = false;
             for day in inp.days {
                 let (start, end) = day_bounds(day, inp.tz);
-                let covered = inp.loaded.is_some_and(|(f, t)| f <= start && end <= t);
+                let covered = covers(inp.covered, start, end);
                 let expect_from = first_run.map_or(start, |t| start.max(t));
                 let (cell, run) = if first_run.is_some_and(|t| end <= t) {
                     (Cell::NotScheduled, None)
@@ -441,7 +491,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                 && !any_expected
                 && !zone_unknown
                 && !dag.is_paused
-                && inp.loaded.is_some()
+                && !inp.covered.is_empty()
                 && matches!(schedule, Schedule::Cron { .. } | Schedule::Every(_))
                 && inp.days[DAYS - 1] == inp.now.with_timezone(&inp.tz).date_naive()
                 && let Some(label) = next_label(&schedule, runs, inp.now, inp.tz)
@@ -516,6 +566,25 @@ mod tests {
     use super::*;
     use crate::airflow::types::ScheduleInterval;
     use chrono::TimeZone;
+
+    #[test]
+    fn covered_windows_merge_and_leave_gaps() {
+        let w = |a: u32, b: u32| (utc(a, 0, 0), utc(b, 0, 0));
+        let mut covered = Vec::new();
+        add_covered(&mut covered, w(24, 26));
+        add_covered(&mut covered, w(22, 23));
+        assert_eq!(covered, [w(22, 23), w(24, 26)]);
+        add_covered(&mut covered, w(23, 24));
+        assert_eq!(covered, [w(22, 26)], "touching windows join");
+        add_covered(&mut covered, w(25, 28));
+        assert_eq!(covered, [w(22, 28)], "overlapping windows join");
+        assert!(covers(&covered, utc(23, 0, 0), utc(27, 0, 0)));
+        assert!(!covers(&covered, utc(21, 0, 0), utc(23, 0, 0)));
+        assert!(!covers(&[], utc(23, 0, 0), utc(24, 0, 0)));
+        assert_eq!(gaps(&covered, w(20, 30)), [w(20, 22), w(28, 30)]);
+        assert!(gaps(&covered, w(23, 27)).is_empty());
+        assert_eq!(gaps(&[w(22, 23), w(24, 26)], w(22, 26)), [w(23, 24)]);
+    }
 
     fn utc(d: u32, h: u32, m: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
@@ -637,7 +706,7 @@ mod tests {
             tz: Tz::UTC,
             now: utc(28, 9, 0),
             late_after_minutes: 10,
-            loaded: Some((utc(22, 0, 0), utc(28, 9, 0))),
+            covered: &[(utc(22, 0, 0), utc(28, 9, 0))],
             zone: &zone,
             runs: &runs,
             counts: &counts,
@@ -868,7 +937,7 @@ mod tests {
             tz: Tz::UTC,
             now: utc(28, 9, 0),
             late_after_minutes: 10,
-            loaded: Some((utc(22, 0, 0), utc(28, 9, 0))),
+            covered: &[(utc(22, 0, 0), utc(28, 9, 0))],
             zone: &zone,
             runs: &runs,
             counts: &counts,

@@ -8,24 +8,22 @@ use crate::cache::DayCounts;
 use crate::logic::runs::merge_runs;
 use crate::logic::schedule::interval_minutes;
 use crate::logic::today::{Zone, schedule_of};
-use crate::logic::week::{self, Inputs, WeekRow, day_bounds, is_finished, week_days};
+use crate::logic::week::{
+    self, Inputs, WeekRow, Window, add_covered, day_bounds, gaps, is_finished, week_days,
+};
 use crate::model::today::zone_of;
 use crate::model::{Model, Screen};
 use crate::services::instance::Request;
 
-type Window = (DateTime<Utc>, DateTime<Utc>);
-
 /// What the Week tab has loaded, per instance.
 #[derive(Debug, Clone, Default)]
 pub struct WeekState {
-    /// The runs of the DAGs that are not shown by counts, for the loaded window.
+    /// The runs of the DAGs that are not shown by counts, newest first.
     pub runs: HashMap<String, Vec<DagRun>>,
-    /// The window `runs` covers. `None` until the first answer.
-    pub loaded: Option<Window>,
+    /// The time `runs` covers, merged by `add_covered`. Empty until the first answer.
+    pub covered: Vec<Window>,
     /// When `runs` last arrived.
     pub loaded_at: Option<DateTime<Utc>>,
-    /// The window of the newest runs request. Only its answer is taken.
-    pub wanted: Option<Window>,
     /// A DAG's counts for a day, in the zone the day was cut in.
     pub counts: HashMap<(String, Tz, NaiveDate), DayEntry>,
     /// What is known of each DAG's first run. A DAG is asked about once,
@@ -50,7 +48,7 @@ pub struct DayEntry {
 }
 
 impl WeekState {
-    /// Takes the runs of the window last asked for and drops any other answer.
+    /// Adds the runs of `from..to`, replacing older copies by `dag_run_id`.
     pub fn apply_runs(
         &mut self,
         from: DateTime<Utc>,
@@ -58,15 +56,19 @@ impl WeekState {
         at: DateTime<Utc>,
         runs: Vec<DagRun>,
     ) {
-        if self.wanted != Some((from, to)) {
-            return;
-        }
-        self.runs.clear();
+        let mut by_dag: HashMap<String, Vec<DagRun>> = HashMap::new();
         for run in runs {
-            self.runs.entry(run.dag_id.clone()).or_default().push(run);
+            by_dag.entry(run.dag_id.clone()).or_default().push(run);
         }
-        self.loaded = Some((from, to));
+        for (dag_id, incoming) in by_dag {
+            merge_runs(self.runs.entry(dag_id).or_default(), incoming);
+        }
+        add_covered(&mut self.covered, (from, to));
         self.loaded_at = Some(at);
+    }
+
+    pub fn covers(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+        week::covers(&self.covered, from, to)
     }
 
     pub fn apply_counts(
@@ -81,11 +83,10 @@ impl WeekState {
             .insert((dag_id, zone, day), DayEntry { counts, finished });
     }
 
-    /// Forgets the runs and what was asked, for a change of zone.
+    /// Forgets the runs, for a change of zone.
     pub fn reset_runs(&mut self) {
         self.runs.clear();
-        self.loaded = None;
-        self.wanted = None;
+        self.covered.clear();
     }
 }
 
@@ -127,17 +128,19 @@ impl Model {
         let (counted, listed): (Vec<_>, Vec<_>) =
             instance.dags.iter().partition(|d| week::is_frequent(d));
         let mut requests = Vec::new();
-        let covered = instance
-            .week
-            .loaded
-            .is_some_and(|(from, to)| from <= window.0 && window.1 <= to);
-        let skip = only_if_uncovered && covered;
-        if !listed.is_empty() && !skip {
-            requests.push(Request::LoadWeekRuns {
-                dag_ids: listed.iter().map(|d| d.dag_id.clone()).collect(),
-                from: window.0,
-                to: window.1,
-            });
+        let windows = if only_if_uncovered {
+            gaps(&instance.week.covered, window)
+        } else {
+            vec![window]
+        };
+        if !listed.is_empty() {
+            for (from, to) in windows {
+                requests.push(Request::LoadWeekRuns {
+                    dag_ids: listed.iter().map(|d| d.dag_id.clone()).collect(),
+                    from,
+                    to,
+                });
+            }
         }
         for dag in counted {
             let interval = interval_minutes(&schedule_of(dag, None))
@@ -160,12 +163,6 @@ impl Model {
                     });
                 }
             }
-        }
-        if requests
-            .iter()
-            .any(|r| matches!(r, Request::LoadWeekRuns { .. }))
-        {
-            self.instances[self.selected].week.wanted = Some(window);
         }
         for request in requests {
             self.outbox.push(crate::model::WorkerCommand::Send {
@@ -241,7 +238,7 @@ impl Model {
                 tz,
                 now: self.now,
                 late_after_minutes: self.late_after_minutes,
-                loaded: instance.week.loaded,
+                covered: &instance.week.covered,
                 zone: &zone,
                 runs: &runs,
                 counts: &counts,
