@@ -99,37 +99,18 @@ pub fn count_label(matches: &[usize], cursor: usize) -> String {
     }
 }
 
-/// Where `n` or `N` lands. `wrapped` is true when it passed an end of the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Step {
-    pub line: usize,
-    pub wrapped: bool,
-}
-
 /// The target after (or before) `cursor`, wrapping at the ends. `targets` is sorted.
-pub fn step(targets: &[usize], cursor: usize, forward: bool) -> Option<Step> {
+pub fn step(targets: &[usize], cursor: usize, forward: bool) -> Option<usize> {
     let found = if forward {
-        targets.iter().find(|t| **t > cursor)
+        targets.iter().find(|t| **t > cursor).or(targets.first())
     } else {
-        targets.iter().rev().find(|t| **t < cursor)
+        targets
+            .iter()
+            .rev()
+            .find(|t| **t < cursor)
+            .or(targets.last())
     };
-    match found {
-        Some(&line) => Some(Step {
-            line,
-            wrapped: false,
-        }),
-        None => {
-            let line = if forward {
-                *targets.first()?
-            } else {
-                *targets.last()?
-            };
-            Some(Step {
-                line,
-                wrapped: true,
-            })
-        }
-    }
+    found.copied()
 }
 
 #[cfg(test)]
@@ -138,49 +119,19 @@ mod tests {
 
     #[test]
     fn step_goes_to_the_next_and_previous_target() {
-        assert_eq!(
-            step(&[3, 8], 4, true),
-            Some(Step {
-                line: 8,
-                wrapped: false
-            })
-        );
-        assert_eq!(
-            step(&[3, 8], 4, false),
-            Some(Step {
-                line: 3,
-                wrapped: false
-            })
-        );
+        assert_eq!(step(&[3, 8], 4, true), Some(8));
+        assert_eq!(step(&[3, 8], 4, false), Some(3));
     }
 
     #[test]
     fn step_wraps_at_the_ends() {
-        assert_eq!(
-            step(&[3, 8], 8, true),
-            Some(Step {
-                line: 3,
-                wrapped: true
-            })
-        );
-        assert_eq!(
-            step(&[3, 8], 3, false),
-            Some(Step {
-                line: 8,
-                wrapped: true
-            })
-        );
+        assert_eq!(step(&[3, 8], 8, true), Some(3));
+        assert_eq!(step(&[3, 8], 3, false), Some(8));
     }
 
     #[test]
     fn step_with_one_target_wraps_onto_it() {
-        assert_eq!(
-            step(&[5], 5, true),
-            Some(Step {
-                line: 5,
-                wrapped: true
-            })
-        );
+        assert_eq!(step(&[5], 5, true), Some(5));
     }
 
     #[test]

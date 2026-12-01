@@ -48,6 +48,12 @@ impl SearchBox {
         self.before = self.text.clone();
     }
 
+    /// Opens the box blank. Esc still puts back the text that was kept.
+    pub fn open_empty(&mut self) {
+        self.open();
+        self.text.clear();
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.typing = false;
@@ -232,6 +238,21 @@ mod tests {
         );
         assert_eq!(b.text, "a");
         assert!(!b.typing);
+    }
+
+    #[test]
+    fn open_empty_starts_blank_and_esc_puts_back_the_kept_text() {
+        let mut b = opened();
+        type_str(&mut b, "a");
+        press(&mut b, KeyCode::Enter, KeyModifiers::NONE);
+        b.open_empty();
+        assert_eq!(b.text, "");
+        assert!(b.typing);
+        type_str(&mut b, "b");
+        assert_eq!(b.text, "b");
+        press(&mut b, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(b.text, "a");
+        assert!(b.is_kept());
     }
 
     #[test]

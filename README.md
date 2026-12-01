@@ -176,7 +176,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | Key | Does |
 |---|---|
 | `Enter` | Open the DAG, or show an import error |
-| `/` | Filter DAGs by name or description, best match first. `Enter` keeps it, `Esc` clears |
+| `/` | Filter DAGs by name (fuzzy) or by words in the description, best match first. `Enter` keeps it, `Esc` clears |
 | `W` | Open this page in the Airflow web UI |
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `Tab` / `Shift-Tab` | Filter to the next or previous tag. "all" is the first stop |

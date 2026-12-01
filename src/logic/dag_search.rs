@@ -1,4 +1,4 @@
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::logic::dag_list::ListRow;
@@ -20,14 +20,27 @@ pub struct RowMatch {
 }
 
 /// The rows that match `query`, best first. `rows` comes in normal list order,
-/// which breaks ties. A broken file matches on its file path, as `Id`.
+/// which breaks ties. A broken file matches on its file path, as `Id`. Ids,
+/// display names and paths match fuzzily. A description must contain each word
+/// as typed, since long text holds almost any letters in order.
 pub fn rank(query: &str, rows: Vec<ListRow>) -> Vec<(ListRow, RowMatch)> {
-    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let fuzzy = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut plain = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    for atom in &mut plain.atoms {
+        if atom.kind == AtomKind::Fuzzy {
+            atom.kind = AtomKind::Substring;
+        }
+    }
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut scored: Vec<(u32, ListRow, RowMatch)> = Vec::new();
     for row in rows {
         let mut best: Option<(u32, RowMatch)> = None;
         let mut try_field = |field: MatchField, text: &str| {
+            let pattern = if field == MatchField::Description {
+                &plain
+            } else {
+                &fuzzy
+            };
             let mut buf = Vec::new();
             let mut positions = Vec::new();
             let Some(score) =
@@ -164,6 +177,30 @@ mod tests {
             dag("price_projected", None, None),
         ];
         assert_eq!(keys(&rank("price data", rows)), ["price_data_5_mins"]);
+    }
+
+    #[test]
+    fn a_description_needs_each_word_as_written() {
+        let desc = Some("Copies price forecasts to staging");
+        assert!(rank("cps", vec![dag("nightly_job", None, desc)]).is_empty());
+    }
+
+    #[test]
+    fn a_description_matches_words_inside_it() {
+        let desc = Some("Copies price forecasts to staging");
+        let found = rank("forecast", vec![dag("nightly_job", None, desc)]);
+        assert_eq!(found[0].1.field, MatchField::Description);
+        assert_eq!(found[0].1.positions, (13..21).collect::<Vec<u32>>());
+        assert_eq!(
+            rank("stag price", vec![dag("nightly_job", None, desc)]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ids_stay_fuzzy_when_descriptions_do_not() {
+        let found = rank("ngtj", vec![dag("nightly_job", None, Some("ngt j"))]);
+        assert_eq!(found[0].1.field, MatchField::Id);
     }
 
     #[test]

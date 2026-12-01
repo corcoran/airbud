@@ -445,7 +445,15 @@ fn slash_finds_text_and_n_steps_with_a_count() {
     tui.wait_for("match 2 of 2", WAIT).unwrap();
     assert!(tui.screen().contains("/ attempt"), "{}", tui.screen());
     tui.send("n").unwrap();
-    tui.wait_for("Back to the top.", WAIT).unwrap();
+    tui.wait_for("match 1 of 2", WAIT).unwrap();
+    assert!(!tui.screen().contains("Back to the"), "{}", tui.screen());
+
+    // `/` over a kept search starts a blank one; Esc puts the kept one back
+    tui.send("/").unwrap();
+    tui.wait_for("/ █", WAIT).unwrap();
+    assert!(!tui.screen().contains("/ attempt"), "{}", tui.screen());
+    tui.send("Esc").unwrap();
+    tui.wait_for("/ attempt", WAIT).unwrap();
     tui.wait_for("match 1 of 2", WAIT).unwrap();
 
     tui.send("Esc").unwrap();
@@ -455,9 +463,20 @@ fn slash_finds_text_and_n_steps_with_a_count() {
 
     // Without a search, n steps through errors and wraps after the last one
     tui.send("G").unwrap();
-    tui.wait_gone("Back to the top.", WAIT).unwrap();
     tui.send("n").unwrap();
-    tui.wait_for("Back to the top.", WAIT).unwrap();
     tui.wait_for("ERROR - Task failed", WAIT).unwrap();
+    let on_error = (0..50).any(|_| {
+        let ok = tui.inverse_at("ERROR - Task failed") == Some(true);
+        if !ok {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        ok
+    });
+    assert!(
+        on_error,
+        "the cursor wrapped to the first error:\n{}",
+        tui.screen()
+    );
+    assert!(!tui.screen().contains("Back to the"), "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }

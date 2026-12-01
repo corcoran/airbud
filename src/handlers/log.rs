@@ -7,7 +7,7 @@ use crossterm::event::KeyCode;
 use crate::airflow::client::{ClientError, TiKey};
 use crate::airflow::types::TiState;
 use crate::logic::banner::{Target, panel_banner};
-use crate::logic::log_search::{Step, step};
+use crate::logic::log_search::step;
 use crate::logic::paths::{SourceMap, infer_remote_dags};
 use crate::logic::wrap::line_rows;
 use crate::model::log::writes_log;
@@ -120,7 +120,7 @@ fn jump(model: &mut Model, forward: bool) {
     } else {
         &log.scan.errors
     };
-    let Some(Step { line, wrapped }) = step(targets, log.cursor, forward) else {
+    let Some(line) = step(targets, log.cursor, forward) else {
         let text = if searching {
             format!("No match for \"{}\".", log.search.text)
         } else {
@@ -136,20 +136,13 @@ fn jump(model: &mut Model, forward: bool) {
         top_for_jump(log, wrap, line)
     };
     log.top.set(top);
-    if wrapped {
-        let text = if forward {
-            "Back to the top."
-        } else {
-            "Back to the bottom."
-        };
-        model.ui.toasts.push(Toast::info(text));
-    }
 }
 
 fn open_search(model: &mut Model) {
     model.log.search_from = model.log.cursor;
     model.log.search_top = model.log.top.get();
-    model.log.search.open();
+    model.log.search.open_empty();
+    model.log.refresh_matches();
 }
 
 /// What a key typed into the log's search box did. A change moves the cursor to the
@@ -598,10 +591,9 @@ mod tests {
         assert_eq!(m.log.cursor, errors[0]);
         ch(&mut m, 'N');
         assert_eq!(m.log.cursor, *errors.last().unwrap());
-        assert!(toast(&m).contains("Back to the bottom."));
         ch(&mut m, 'n');
         assert_eq!(m.log.cursor, errors[0]);
-        assert!(toast(&m).contains("Back to the top."));
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
         assert!(m.log.lines[errors[0]].contains("ERROR"));
         assert!(m.log.lines[errors[2]].starts_with("ValueError"));
     }
@@ -1221,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_keeps_and_n_walks_matches_with_a_wrap_toast() {
+    fn enter_keeps_and_n_walks_matches_and_wraps() {
         let mut m = kept("db_helpers");
         assert!(m.log.search.is_kept());
         assert_eq!(m.log.cursor, 39);
@@ -1229,10 +1221,9 @@ mod tests {
         assert_eq!(m.log.cursor, 101);
         ch(&mut m, 'n');
         assert_eq!(m.log.cursor, 39);
-        assert_eq!(toast(&m), "Back to the top.");
         ch(&mut m, 'N');
         assert_eq!(m.log.cursor, 101);
-        assert_eq!(toast(&m), "Back to the bottom.");
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
     }
 
     #[test]
@@ -1250,6 +1241,20 @@ mod tests {
         assert_eq!(m.log.matches, vec![39, 101]);
         assert_eq!(m.log.cursor, 40);
         assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
+    }
+
+    #[test]
+    fn slash_after_a_kept_search_starts_a_new_one() {
+        let mut m = kept("db_helpers");
+        ch(&mut m, '/');
+        assert_eq!(m.log.search.text, "");
+        assert!(m.log.search.typing);
+        assert!(m.log.matches.is_empty());
+        type_str(&mut m, "ValueError:");
+        assert_eq!(m.log.search.text, "ValueError:");
+        press(&mut m, KeyCode::Enter);
+        assert!(m.log.search.is_kept());
+        assert!(m.log.lines[m.log.cursor].contains("ValueError:"));
     }
 
     #[test]
