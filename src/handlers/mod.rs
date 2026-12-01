@@ -5,6 +5,7 @@ pub mod details;
 pub mod errors;
 pub mod failure;
 pub mod keyboard;
+pub mod llm;
 pub mod log;
 pub mod login;
 pub mod responses;

@@ -85,6 +85,8 @@ pub struct Model {
     pub rest: Option<prefetch::Rest>,
     /// Login name to the command `A` runs.
     pub logins: BTreeMap<String, String>,
+    /// Copies for an LLM waiting to be written off the UI thread.
+    pub to_copy: Vec<llm::CopyJob>,
 }
 
 pub struct TagState {
@@ -446,6 +448,7 @@ impl Model {
                 .iter()
                 .map(|(name, login)| (name.clone(), login.command.clone()))
                 .collect(),
+            to_copy: Vec::new(),
         }
     }
 
@@ -1194,7 +1197,7 @@ impl Model {
 }
 
 /// A task instance in one of these states has not started, and Airflow can say why.
-fn waits(state: &TiState) -> bool {
+pub fn waits(state: &TiState) -> bool {
     matches!(
         state,
         TiState::NoStatus | TiState::Scheduled | TiState::Queued | TiState::UpForRetry

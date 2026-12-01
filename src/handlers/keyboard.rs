@@ -3,7 +3,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
-use crate::handlers::{code, dag_filter, details, log, login, search, today, varconn, web, week};
+use crate::handlers::{
+    code, dag_filter, details, llm, log, login, search, today, varconn, web, week,
+};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
@@ -191,6 +193,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         KeyCode::Char('c') if in_details => code::open(model),
         KeyCode::Char('L') if in_details => log::open(model),
+        KeyCode::Char('Y') if list_active || in_details => llm::start(model),
         KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
         KeyCode::Down if list_active => move_cursor(model, Move::By(1)),
         KeyCode::Char('k') if list_active && vim => move_cursor(model, Move::By(-1)),

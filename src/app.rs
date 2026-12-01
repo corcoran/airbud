@@ -143,8 +143,9 @@ fn spawn_workers(
         .collect()
 }
 
-/// Sends the model's requests to the workers, and starts highlighting the
-/// code view's lines on the blocking pool. The colors come back on `responses`.
+/// Sends the model's requests to the workers, and starts the app's own slow
+/// work on the blocking pool: highlighting the code view's lines and writing
+/// copies for an LLM. Their answers come back on `responses`.
 fn dispatch(
     model: &mut Model,
     workers: &[Option<WorkerHandle>],
@@ -155,6 +156,14 @@ fn dispatch(
         tokio::task::spawn_blocking(move || {
             let highlights = logic::highlight::python(&lines);
             let body = ResponseBody::Highlighted { lines, highlights };
+            let _ = tx.send(Response { instance, body });
+        });
+    }
+    for job in std::mem::take(&mut model.to_copy) {
+        let (tx, instance) = (responses.clone(), job.instance);
+        tokio::task::spawn_blocking(move || {
+            let (text, name) = crate::handlers::llm::write_text(job);
+            let body = ResponseBody::LlmText { text, name };
             let _ = tx.send(Response { instance, body });
         });
     }
@@ -627,6 +636,47 @@ mod tests {
         };
         assert_eq!(got, lines);
         assert_eq!(highlights, logic::highlight::python(&lines));
+    }
+
+    #[tokio::test]
+    async fn dispatch_writes_llm_copies_off_the_ui_thread_and_answers() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let bundle = crate::model::llm::LlmBundle {
+            dag_id: "d".into(),
+            version: Ok("2.10.1".into()),
+            details: serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+            }))
+            .unwrap(),
+            tasks: Ok(vec![]),
+            runs: Ok(vec![]),
+            tis: Ok(vec![]),
+            failures: vec![],
+            history_errors: Default::default(),
+            waiting: vec![],
+            warnings: Ok(vec![]),
+            events: Ok(vec![]),
+            variables: Ok(vec![]),
+            connections: Ok(vec![]),
+            source: Ok("x = 1\n".into()),
+        };
+        crate::handlers::llm::on_bundle(&mut model, 0, bundle);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch(&mut model, &[], &tx);
+        assert!(model.to_copy.is_empty());
+        let answer = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let Ok(Some(Response {
+            body: ResponseBody::LlmText { text, name },
+            ..
+        })) = answer
+        else {
+            panic!("no LlmText: {answer:?}")
+        };
+        assert_eq!(name, "d");
+        assert!(text.starts_with("# d · a · Airflow 2.10.1\n"), "{text}");
+        assert!(model.ui.terminal_requests.is_empty());
     }
 
     #[test]

@@ -39,6 +39,24 @@ pub fn apply(model: &mut Model, r: Response) {
             false,
         ),
     };
+    let r = match r.body {
+        ResponseBody::ForLlm(bundle) => {
+            crate::handlers::llm::on_bundle(model, r.instance, *bundle);
+            return;
+        }
+        ResponseBody::BrokenFileForLlm(answer) => {
+            crate::handlers::llm::on_broken_file(model, r.instance, *answer);
+            return;
+        }
+        ResponseBody::LlmText { text, name } => {
+            crate::handlers::llm::on_written(model, text, &name);
+            return;
+        }
+        body => Response {
+            instance: r.instance,
+            body,
+        },
+    };
     if let ResponseBody::Slow { request } = &r.body {
         crate::handlers::errors::note_slow(model, r.instance, request);
         return;
@@ -118,6 +136,10 @@ pub fn apply(model: &mut Model, r: Response) {
             );
             return;
         }
+        ResponseBody::Error {
+            request: RequestKey::ForLlm(_) | RequestKey::BrokenFileForLlm(_),
+            ..
+        } => return,
         ResponseBody::FailureError { key, error } => {
             crate::handlers::failure::apply_error(model, r.instance, key, error.clone());
             return;
@@ -528,6 +550,9 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)
         | ResponseBody::Run { .. }
+        | ResponseBody::ForLlm(_)
+        | ResponseBody::BrokenFileForLlm(_)
+        | ResponseBody::LlmText { .. }
         | ResponseBody::BackgroundError { .. }
         | ResponseBody::Slow { .. } => {}
         ResponseBody::Error { request, error } => {

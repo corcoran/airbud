@@ -50,6 +50,10 @@
 //! - `LoadVariables`, `LoadConnections` and `LoadConnection` answer one
 //!   request each, like the other loads. They never refresh by themselves.
 //! - `MintWebLogin` answers one `WebLogin` and never refreshes by itself.
+//! - `GatherForLlm` answers one `ForLlm` with every part of the LLM summary.
+//!   Only a failed DAG details call sends `Error`; any other failed call
+//!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
+//!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
 //!   always before its answer. A background request no foreground ask joined
@@ -81,6 +85,9 @@ use crate::logic::failure::{error_summary, first_failed_task};
 use crate::logic::highlight::LineRanges;
 use crate::logic::startup::CheckReport;
 use crate::logic::week::day_bounds;
+use crate::model::llm::{LlmBrokenFile, LlmBundle};
+
+use super::gather;
 
 pub const MAX_IN_FLIGHT: usize = 4;
 /// A foreground request still unanswered this long after the ask sends `Slow`.
@@ -197,6 +204,18 @@ pub enum Request {
         interval_minutes: i64,
         finished: bool,
     },
+    /// Everything the LLM summary of one DAG needs. `focus_run` is a run the
+    /// user selected; `focus_task` is the task shown first in it.
+    GatherForLlm {
+        dag_id: String,
+        focus_run: Option<String>,
+        focus_task: Option<String>,
+    },
+    /// The variable and connection lists for the LLM summary of a file that has
+    /// an import error and no DAG.
+    GatherBrokenFileForLlm {
+        filename: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -259,6 +278,9 @@ pub enum RequestKey {
         run_id: String,
     },
     FailureError(TiKey, u32),
+    /// The DAG id only, whatever the focus, so a second ask while one runs is a duplicate.
+    ForLlm(String),
+    BrokenFileForLlm(String),
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
     ImportErrors,
@@ -334,6 +356,10 @@ impl Request {
                 run_id: run_id.clone(),
             },
             Request::LoadFirstRun { dag_id } => RequestKey::FirstRun(dag_id.clone()),
+            Request::GatherForLlm { dag_id, .. } => RequestKey::ForLlm(dag_id.clone()),
+            Request::GatherBrokenFileForLlm { filename } => {
+                RequestKey::BrokenFileForLlm(filename.clone())
+            }
         }
     }
 }
@@ -468,6 +494,14 @@ pub enum ResponseBody {
         key: TiKey,
         error: Option<String>,
     },
+    ForLlm(Box<LlmBundle>),
+    BrokenFileForLlm(Box<LlmBrokenFile>),
+    /// A copy for an LLM, written off the UI thread, and the name its toast
+    /// uses. The app sends this itself; the worker never does.
+    LlmText {
+        text: String,
+        name: String,
+    },
     Error {
         request: RequestKey,
         error: ClientError,
@@ -563,10 +597,10 @@ pub fn spawn_with_clock(
     }
 }
 
-struct Ctx {
+pub(super) struct Ctx {
     index: usize,
     cfg: InstanceConfig,
-    client: Arc<dyn AirflowClient>,
+    pub(super) client: Arc<dyn AirflowClient>,
     responses: mpsc::UnboundedSender<Response>,
     permits: Semaphore,
     /// Limits background client calls to `MAX_BACKGROUND` at once.
@@ -607,7 +641,7 @@ impl Ctx {
     }
 
     /// Runs one client call once a permit is free. Waiters are served in order.
-    async fn gated<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+    pub(super) async fn gated<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         // A background call also holds one of `MAX_BACKGROUND` slots, so
         // background work never fills the main permits.
         let _slot = if BACKGROUND.try_with(|b| *b).unwrap_or(false) {
@@ -1088,6 +1122,14 @@ fn spawn_request(
                 key,
                 load_day_counts(&ctx, dag_id, day, zone, interval_minutes, finished).await,
             ),
+            Request::GatherForLlm {
+                dag_id,
+                focus_run,
+                focus_task,
+            } => or_error(key, gather::dag(&ctx, dag_id, focus_run, focus_task).await),
+            Request::GatherBrokenFileForLlm { filename } => {
+                gather::broken_file(&ctx, filename).await
+            }
         };
         drop(guard);
         let foreground = watch.answer();
@@ -3363,5 +3405,388 @@ mod tests {
             "{body:?}"
         );
         assert_eq!(count(&f.calls(), "event_logs"), 1);
+    }
+
+    const FAILED_LOG: &str = include_str!("../../tests/fixtures/v1/log_failed.txt");
+    const DUPLICATE: &str = "ValueError: duplicate key value violates unique constraint";
+
+    fn gather_request(focus_run: Option<&str>) -> Request {
+        Request::GatherForLlm {
+            dag_id: "x".into(),
+            focus_run: focus_run.map(String::from),
+            focus_task: None,
+        }
+    }
+
+    fn run_in(id: &str, state: &str, end: Option<&str>) -> DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "x", "dag_run_id": id, "run_type": "scheduled",
+            "state": state, "end_date": end,
+        }))
+        .unwrap()
+    }
+
+    fn ti_in(run_id: &str, ti: TaskInstance) -> TaskInstance {
+        TaskInstance {
+            dag_run_id: run_id.into(),
+            ..ti
+        }
+    }
+
+    fn try_of(n: u32) -> TaskInstance {
+        TaskInstance {
+            try_number: n,
+            ..failed_ti("a", -1, "2026-11-28T10:00:00Z")
+        }
+    }
+
+    /// DAG `x` with three runs, newest first: r3 failed, r2 succeeded, r1
+    /// failed. Task `a` failed in r3 and r1 on its second try; both tries failed.
+    fn gather_fake() -> Arc<FakeClient> {
+        let f = fake(0);
+        f.set_dag_details(Ok(details_value("x")));
+        f.set_list_tasks(Ok(vec![task("a")]));
+        f.set_list_dag_runs(Ok(page(vec![
+            run_in("r3", "failed", Some("2026-11-28T10:00:00Z")),
+            run_in("r2", "success", Some("2026-11-28T09:00:00Z")),
+            run_in("r1", "failed", Some("2026-11-28T08:00:00Z")),
+        ])));
+        f.set_list_task_instances(Ok(vec![
+            ti_in("r3", failed_ti("a", -1, "2026-11-28T10:00:00Z")),
+            ti_in("r1", failed_ti("a", -1, "2026-11-28T08:00:00Z")),
+        ]));
+        f.set_task_instance(Ok(failed_ti("a", -1, "2026-11-28T10:00:00Z")));
+        f.set_task_tries(Ok(vec![try_of(1), try_of(2)]));
+        f.set_task_log_text(Ok(FAILED_LOG.into()));
+        f.set_dag_source(Ok("print(1)\n".into()));
+        f.set_dag_warnings(Ok(vec![]));
+        f.set_event_logs(Ok(vec![]));
+        f.set_list_variables(Ok(vec![variable("v1")]));
+        f.set_list_connections(Ok(vec![connection("c1")]));
+        f.set_version(Ok(crate::airflow::types::Version {
+            version: "2.10.1".into(),
+        }));
+        f
+    }
+
+    async fn bundle(rx: &mut mpsc::UnboundedReceiver<Response>) -> LlmBundle {
+        let body = rx.recv().await.unwrap().body;
+        let ResponseBody::ForLlm(b) = body else {
+            panic!("{body:?}");
+        };
+        *b
+    }
+
+    fn failure_runs(b: &LlmBundle) -> Vec<&str> {
+        b.failures.iter().map(|d| d.run_id.as_str()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gather_reads_once_and_bounds_the_batch() {
+        let f = gather_fake();
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        assert_eq!(failure_runs(&b), vec!["r3"]);
+        let tries: Vec<(u32, Option<&str>)> = b.failures[0]
+            .tries
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|t| (t.try_number, t.error.as_deref()))
+            .collect();
+        assert_eq!(tries, vec![(1, Some(DUPLICATE)), (2, None)]);
+        assert_eq!(b.failures[0].log.as_deref(), Ok(FAILED_LOG));
+        assert_eq!(
+            b.history_errors,
+            HashMap::from([("r1".to_string(), DUPLICATE.to_string())])
+        );
+        assert_eq!(b.variables, Ok(vec!["v1".to_string()]));
+        assert_eq!(b.connections, Ok(vec!["c1".to_string()]));
+        assert_eq!(b.version.as_deref(), Ok("2.10.1"));
+        assert_eq!(b.source.as_deref(), Ok("print(1)\n"));
+        assert_eq!(
+            f.run_queries()[0].1.order_by.as_deref(),
+            Some("-execution_date")
+        );
+        let mut calls = f.calls();
+        calls.sort();
+        let mut want = vec![
+            "dag_details dag_id=x",
+            "list_tasks dag_id=x",
+            "list_dag_runs dag_id=x limit=25 offset=0",
+            "dag_warnings dag_id=x",
+            "event_logs dag_id=x limit=100",
+            "list_variables",
+            "list_connections",
+            "version",
+            "dag_source file_token=t",
+            "list_task_instances dag_ids=[x] run_ids=[r3,r2,r1]",
+            "task_instance dag_id=x run_id=r3 task_id=a",
+            "task_tries dag_id=x run_id=r3 task_id=a",
+            "task_log_text dag_id=x run_id=r3 task_id=a try=2",
+            "task_log_text dag_id=x run_id=r3 task_id=a try=1",
+            "task_log_text dag_id=x run_id=r1 task_id=a try=2",
+        ];
+        want.sort();
+        assert_eq!(calls, want);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selected_older_failure_is_a_second_focus() {
+        let f = gather_fake();
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(Some("r1")));
+        let b = bundle(&mut rx).await;
+        assert_eq!(failure_runs(&b), vec!["r3", "r1"]);
+        assert!(!b.history_errors.contains_key("r1"), "{b:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_newest_failed_run_is_a_focus_after_a_later_success() {
+        let f = gather_fake();
+        f.set_list_dag_runs(Ok(page(vec![
+            run_in("r3", "success", Some("2026-11-28T10:00:00Z")),
+            run_in("r2", "failed", Some("2026-11-28T09:00:00Z")),
+            run_in("r1", "success", Some("2026-11-28T08:00:00Z")),
+        ])));
+        f.set_list_task_instances(Ok(vec![ti_in(
+            "r2",
+            failed_ti("a", -1, "2026-11-28T09:00:00Z"),
+        )]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        assert_eq!(failure_runs(&b), vec!["r2"]);
+        assert!(b.history_errors.is_empty(), "{b:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_focus_run_that_did_not_fail_adds_nothing() {
+        let f = gather_fake();
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(Some("r2")));
+        let b = bundle(&mut rx).await;
+        assert_eq!(failure_runs(&b), vec!["r3"]);
+        assert!(b.history_errors.contains_key("r1"), "{b:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_tasks_are_capped_with_the_selected_one_first() {
+        let f = gather_fake();
+        let failed =
+            |task: &str, map_index: i64, end: &str| ti_in("r3", failed_ti(task, map_index, end));
+        f.set_list_task_instances(Ok(vec![
+            failed("d", -1, "2026-11-28T10:00:03Z"),
+            failed("fan", 2, "2026-11-28T10:00:00Z"),
+            failed("c", -1, "2026-11-28T10:00:02Z"),
+            failed("z", -1, "2026-11-28T10:00:09Z"),
+            failed("fan", 0, "2026-11-28T10:00:05Z"),
+            failed("b", -1, "2026-11-28T10:00:01Z"),
+        ]));
+        f.set_task_instance(Err(ClientError::Forbidden));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::GatherForLlm {
+            dag_id: "x".into(),
+            focus_run: Some("r3".into()),
+            focus_task: Some("z".into()),
+        });
+        let b = bundle(&mut rx).await;
+        let shown: Vec<(&str, i64, &[i64])> = b
+            .failures
+            .iter()
+            .map(|d| {
+                (
+                    d.ti.task_id.as_str(),
+                    d.ti.map_index,
+                    d.other_failed_map_indexes.as_slice(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![("z", -1, &[][..]), ("fan", 0, &[2][..]), ("b", -1, &[][..])]
+        );
+        let calls = f.calls();
+        assert!(
+            calls.contains(&"task_instance dag_id=x run_id=r3 task_id=fan map_index=0".to_string()),
+            "{calls:?}"
+        );
+        assert_eq!(count(&calls, "task_instance"), 3, "{calls:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gather_reads_only_the_previous_failed_try_log() {
+        let f = gather_fake();
+        f.set_list_task_instances(Ok(vec![TaskInstance {
+            try_number: 4,
+            ..ti_in("r3", failed_ti("a", -1, "2026-11-28T10:00:00Z"))
+        }]));
+        f.set_task_tries(Ok((1..=4).map(try_of).collect()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        let tries: Vec<(u32, Option<&str>)> = b.failures[0]
+            .tries
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|t| (t.try_number, t.error.as_deref()))
+            .collect();
+        assert_eq!(
+            tries,
+            vec![(1, None), (2, None), (3, Some(DUPLICATE)), (4, None)]
+        );
+        let mut logs: Vec<String> = f
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("task_log_text"))
+            .collect();
+        logs.sort();
+        assert_eq!(
+            logs,
+            vec![
+                "task_log_text dag_id=x run_id=r3 task_id=a try=3",
+                "task_log_text dag_id=x run_id=r3 task_id=a try=4",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_runs_means_no_batch_call() {
+        let f = gather_fake();
+        f.set_list_dag_runs(Ok(page(vec![])));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        assert_eq!(b.runs, Ok(vec![]));
+        assert!(b.failures.is_empty());
+        assert_eq!(
+            count(&f.calls(), "list_task_instances"),
+            0,
+            "{:?}",
+            f.calls()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_parts_become_reasons_and_the_answer_still_comes() {
+        let f = gather_fake();
+        f.set_list_variables(Err(ClientError::Forbidden));
+        f.set_event_logs(Err(ClientError::Forbidden));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        let refused = crate::logic::errors::reason(&ClientError::Forbidden);
+        assert_eq!(b.variables, Err(refused.clone()));
+        assert_eq!(b.events, Err(refused));
+        assert_eq!(b.connections, Ok(vec!["c1".to_string()]));
+        assert_eq!(failure_runs(&b), vec!["r3"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn details_failing_fails_the_whole_gather() {
+        let f = gather_fake();
+        f.set_dag_details(Err(ClientError::Forbidden));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let body = rx.recv().await.unwrap().body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::ForLlm(ref id),
+                    error: ClientError::Forbidden,
+                } if id == "x"
+            ),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_tasks_get_their_reasons() {
+        use crate::airflow::types::TiState;
+        let f = gather_fake();
+        f.set_list_dag_runs(Ok(page(vec![
+            run_in("r4", "running", None),
+            run_in("r3", "success", Some("2026-11-28T10:00:00Z")),
+        ])));
+        let in_r4 = |task: &str, state: TiState| TaskInstance {
+            state,
+            end_date: None,
+            ..ti_in("r4", failed_ti(task, -1, "2026-11-28T10:00:00Z"))
+        };
+        let mut tis = vec![in_r4("busy", TiState::Running)];
+        tis.extend((1..=7).map(|i| in_r4(&format!("q{i}"), TiState::Queued)));
+        f.set_list_task_instances(Ok(tis));
+        f.set_ti_dependencies(Ok(vec![(
+            "Trigger Rule".into(),
+            "upstream tasks have not succeeded".into(),
+        )]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        let waiting: Vec<&str> = b.waiting.iter().map(|w| w.task_id.as_str()).collect();
+        assert_eq!(waiting, vec!["q1", "q2", "q3", "q4", "q5"]);
+        assert!(
+            b.waiting
+                .iter()
+                .all(|w| w.reasons.as_ref().is_ok_and(|r| r.len() == 1)),
+            "{:?}",
+            b.waiting
+        );
+        let calls = f.calls();
+        assert_eq!(count(&calls, "ti_dependencies"), 5, "{calls:?}");
+        assert!(
+            calls.contains(&"ti_dependencies dag_id=x run_id=r4 task_id=q1".to_string()),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn broken_file_gather_reads_only_the_lists() {
+        let f = gather_fake();
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::GatherBrokenFileForLlm {
+            filename: "/dags/broken.py".into(),
+        });
+        let body = rx.recv().await.unwrap().body;
+        let ResponseBody::BrokenFileForLlm(b) = body else {
+            panic!("{body:?}");
+        };
+        assert_eq!(
+            *b,
+            LlmBrokenFile {
+                filename: "/dags/broken.py".into(),
+                version: Ok("2.10.1".into()),
+                variables: Ok(vec!["v1".into()]),
+                connections: Ok(vec!["c1".into()]),
+            }
+        );
+        let mut calls = f.calls();
+        calls.sort();
+        assert_eq!(calls, vec!["list_connections", "list_variables", "version"]);
+    }
+
+    #[test]
+    fn one_gather_key_per_dag() {
+        let gather = |dag: &str, run: Option<&str>, task: Option<&str>| {
+            Request::GatherForLlm {
+                dag_id: dag.into(),
+                focus_run: run.map(String::from),
+                focus_task: task.map(String::from),
+            }
+            .key()
+        };
+        assert_eq!(gather("x", None, None), gather("x", Some("r1"), Some("a")));
+        assert_eq!(gather("x", None, None), RequestKey::ForLlm("x".into()));
+        assert_ne!(gather("x", None, None), gather("y", None, None));
+        assert_eq!(
+            Request::GatherBrokenFileForLlm {
+                filename: "f.py".into()
+            }
+            .key(),
+            RequestKey::BrokenFileForLlm("f.py".into())
+        );
     }
 }

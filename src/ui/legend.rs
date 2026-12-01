@@ -271,7 +271,7 @@ mod tests {
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);
         assert!(
-            rows[0].starts_with("⏎ open  W web UI  / search"),
+            rows[0].starts_with("⏎ open  W web UI  Y copy for LLM  / search"),
             "{rows:?}"
         );
     }

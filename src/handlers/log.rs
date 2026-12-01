@@ -71,7 +71,11 @@ pub(crate) fn dag_file(model: &Model, dag_id: &str) -> Option<String> {
 }
 
 pub(crate) fn source_map(model: &Model) -> Option<SourceMap> {
-    let instance = model.selected_instance()?;
+    source_map_of(model, model.selected)
+}
+
+pub(crate) fn source_map_of(model: &Model, instance: usize) -> Option<SourceMap> {
+    let instance = model.instances.get(instance)?;
     let source = instance.source.as_ref()?;
     let remote = instance.remote_dags.clone().or_else(|| {
         let filelocs: Vec<String> = instance.dags.iter().map(|d| d.fileloc.clone()).collect();

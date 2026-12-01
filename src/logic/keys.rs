@@ -86,6 +86,11 @@ const HELP: KeyHint = hint("?", "help", "show or hide this help");
 const QUIT: KeyHint = hint("q", "quit", "quit");
 const WEB: KeyHint = hint("W", "web UI", "open this page in the Airflow web UI");
 const LOGIN: KeyHint = hint("A", "log in", "run the instance's login command");
+const COPY_FOR_LLM: KeyHint = hint(
+    "Y",
+    "copy for LLM",
+    "copy a summary of this DAG or broken file for an LLM: runs, failures, logs and links, no source files",
+);
 pub const ERRORS: KeyHint = hint("!", "errors", "show the errors since airbud started");
 
 /// The keys that work everywhere, the way back first among the ones that stay.
@@ -130,6 +135,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::DagList => vec![
             hint("⏎", "open", "open the DAG, or show an import error"),
             WEB,
+            COPY_FOR_LLM,
             hint(
                 "/",
                 "search",
@@ -157,6 +163,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(left_right, "run", "move between runs"),
             hint(up_down, "task", "move between tasks"),
             hint("c", "code", "show the DAG's source"),
+            COPY_FOR_LLM,
             hint("R", "templates", "show the task's rendered templates"),
             hint("X", "xcom", "show the task's XCom values"),
             hint("E", "events", "show the DAG's event log"),
@@ -535,6 +542,22 @@ mod tests {
                     .any(|k| k.help.contains("PgUp/PgDn page, Ctrl-u/d half")),
                 "{kind:?}"
             );
+        }
+    }
+
+    #[test]
+    fn y_is_listed_on_the_dag_list_and_the_dag_view() {
+        let copy = hint(
+            "Y",
+            "copy for LLM",
+            "copy a summary of this DAG or broken file for an LLM: runs, failures, logs and links, no source files",
+        );
+        for (kind, after) in [(ScreenKind::DagList, "W"), (ScreenKind::DagView, "c")] {
+            for vim in [false, true] {
+                let keys = screen_keys(kind, vim);
+                let at = keys.iter().position(|k| k.keys == after).unwrap();
+                assert_eq!(keys.get(at + 1), Some(&copy), "{kind:?} vim {vim}");
+            }
         }
     }
 
