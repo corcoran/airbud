@@ -41,13 +41,32 @@ pub fn open(model: &mut Model) {
         .and_then(|d| d.known_ti(&id))
         .map(|t| t.state.clone());
     let source_map = source_map(model);
+    let dag_file = dag_file(model, &sel.key.dag_id);
     model.request_tries();
-    model.log = LogState::new(source_map, latest_state);
+    model.log = LogState::new(source_map, latest_state, dag_file);
     model.nav.push(Screen::TaskLog {
         key: sel.key,
         try_number: shown.try_number.max(1),
     });
     model.request_log();
+}
+
+/// Where the DAG's file is on Airflow's machine: from its details, else the DAG list.
+pub(crate) fn dag_file(model: &Model, dag_id: &str) -> Option<String> {
+    let from_details = model
+        .details(dag_id)
+        .and_then(|d| d.details.as_ref())
+        .map(|d| d.dag.fileloc.clone())
+        .filter(|f| !f.is_empty());
+    from_details.or_else(|| {
+        model
+            .selected_instance()?
+            .dags
+            .iter()
+            .find(|d| d.dag_id == dag_id)
+            .map(|d| d.fileloc.clone())
+            .filter(|f| !f.is_empty())
+    })
 }
 
 pub(crate) fn source_map(model: &Model) -> Option<SourceMap> {
@@ -801,6 +820,97 @@ mod tests {
                 args: vec!["+42".into(), file.to_string_lossy().into_owned()],
             }]
         );
+    }
+
+    const NAMED: &str = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {db_helpers.py:7} ERROR - no usable ncp\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/lib/db_helpers.py\", line 42, in f\nValueError: no\n";
+
+    fn named_log(dags: &Path, dag_file: Option<&str>, text: &str) -> Model {
+        let mut m = on_cell();
+        with_source(&mut m, dags);
+        m.editor = Some("nvim".into());
+        if let Some(file) = dag_file
+            && let Some(d) = m.instances[0]
+                .details
+                .get_mut("d")
+                .and_then(|d| d.details.as_mut())
+        {
+            d.dag.fileloc = file.into();
+        }
+        ch(&mut m, 'L');
+        feed(&mut m, text);
+        m.log.cursor = 2;
+        m
+    }
+
+    fn opened_at(m: &Model) -> Vec<String> {
+        match m.ui.terminal_requests.as_slice() {
+            [TerminalRequest::RunInTerminal { args, .. }] => args.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn enter_on_a_name_only_line_opens_the_file_its_traceback_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+        let file = dir.path().join("lib/db_helpers.py");
+        std::fs::write(&file, "x").unwrap();
+        let mut m = named_log(dir.path(), None, NAMED);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(
+            opened_at(&m),
+            vec!["+7".to_string(), file.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
+    fn enter_on_a_name_only_line_opens_the_dag_file_of_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ncp")).unwrap();
+        let file = dir.path().join("ncp/last_10_days.py");
+        std::fs::write(&file, "x").unwrap();
+        let text = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - Vuteq: no usable ncp\n";
+        let mut m = named_log(
+            dir.path(),
+            Some("/opt/airflow/dags/ncp/last_10_days.py"),
+            text,
+        );
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(
+            opened_at(&m),
+            vec!["+207".to_string(), file.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
+    fn an_empty_dag_file_in_the_details_falls_back_to_the_dag_list() {
+        let mut m = on_cell();
+        if let Some(d) = m.instances[0]
+            .details
+            .get_mut("d")
+            .and_then(|d| d.details.as_mut())
+        {
+            d.dag.fileloc = String::new();
+        }
+        m.instances[0].dags = vec![
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": false,
+                "fileloc": "/opt/airflow/dags/d.py", "file_token": "t",
+            }))
+            .unwrap(),
+        ];
+        assert_eq!(dag_file(&m, "d").as_deref(), Some("/opt/airflow/dags/d.py"));
+    }
+
+    #[test]
+    fn enter_on_a_name_nothing_places_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let text =
+            "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {other.py:3} ERROR - x\n";
+        let mut m = named_log(dir.path(), None, text);
+        press(&mut m, KeyCode::Enter);
+        assert!(m.ui.terminal_requests.is_empty());
+        assert_eq!(toast(&m), "No file path on this line.");
     }
 
     #[test]

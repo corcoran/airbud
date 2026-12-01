@@ -218,11 +218,16 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
         .find(|l| l.starts_with("┌ DAGs ▸ reports_ingest"))
         .unwrap();
     assert!(title.contains(" failed after "), "{screen}");
+    // The first line holds no file, so the hint row has only the count
     let hint = screen
         .lines()
-        .find(|l| l.contains("underlined paths map to"))
+        .find(|l| l.contains(" line 1 of ") && l.starts_with('│'))
         .unwrap();
-    assert!(hint.contains("…  line 1 of "), "{screen}");
+    assert!(
+        hint.trim_start_matches(['│', ' '])
+            .starts_with("line 1 of "),
+        "{screen}"
+    );
     assert!(hint.ends_with(" │"), "{screen}");
 
     // A finished task stops following after one poll, so either can be on screen.
@@ -243,6 +248,59 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
         ok
     });
     assert!(seen, "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn the_hint_says_where_a_name_only_line_points() {
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-log-named-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        200,
+        40,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+
+    // `{taskinstance.py:N}` takes its path from the traceback; other lines leave the hint blank
+    let mut saw_named = false;
+    for _ in 0..40 {
+        let screen = tui.screen();
+        assert!(!screen.contains("underlined paths map to"), "{screen}");
+        assert!(!screen.contains("neither this log"), "{screen}");
+        let hint = screen
+            .lines()
+            .find(|l| l.contains("taskinstance.py has no local copy"));
+        if let Some(hint) = hint {
+            assert!(!hint.contains("its path"), "{hint}");
+            saw_named = true;
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(saw_named, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
 

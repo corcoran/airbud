@@ -1,5 +1,6 @@
 //! Cleaning log lines and finding what matters in them: errors and file references.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Lines at the top of a task log that are not task output: the host name and the
@@ -42,33 +43,62 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-/// A `File "path", line N` reference in a traceback.
+/// A file and line in the log: a traceback's `File "path", line N`, or the
+/// `{name.py:N}` Airflow puts after the time, once its full path is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRef {
     /// Index of the line it is on.
     pub line: usize,
+    /// The full path on Airflow's machine.
     pub path: String,
     pub lineno: u32,
-    /// Char range of `"path", line N` in the line.
+    /// Char range of `"path", line N` or `name.py:N` in the line.
     pub span: Range<usize>,
+    /// Where the full path came from, when the line gave only the name.
+    pub named: Option<Named>,
+}
+
+/// Where a name-only reference got its full path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// The first traceback line of the log with that path, by index.
+    Traceback(usize),
+    /// The file of the DAG the log belongs to.
+    DagFile,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogScan {
     /// Indexes of error lines, ascending.
     pub errors: Vec<usize>,
+    /// By line; on a line, traceback paths before name-only ones, then by place.
     pub file_refs: Vec<FileRef>,
 }
 
 pub fn scan(lines: &[String]) -> LogScan {
+    scan_with(lines, None)
+}
+
+/// `scan`, also resolving each `{name.py:N}` Airflow writes after the time.
+/// Its full path is the one path named `name.py` among the log's traceback
+/// paths and `dag_file`; with none, or two or more, it is no reference.
+pub fn scan_with(lines: &[String], dag_file: Option<&str>) -> LogScan {
     let file_ref = regex::Regex::new(r#"File "([^"]+)", line (\d+)"#).expect("valid pattern");
+    let name_ref =
+        regex::Regex::new(r"^\[[^\]]*\] \{([^{}:/\s]+\.py):(\d+)\}").expect("valid pattern");
     let mut out = LogScan::default();
+    let mut names = Vec::new();
     let mut in_traceback = false;
     for (index, line) in lines.iter().enumerate().skip(HEADER_LINES) {
         if line.contains("File \"")
             && let Some(found) = file_ref_in(&file_ref, index, line)
         {
             out.file_refs.push(found);
+        }
+        if line.starts_with('[')
+            && let Some(found) = name_ref_in(&name_ref, index, line)
+        {
+            names.push(found);
         }
         if in_traceback && (line.starts_with(' ') || line.is_empty()) {
             continue;
@@ -83,7 +113,81 @@ pub fn scan(lines: &[String]) -> LogScan {
             out.errors.push(index);
         }
     }
+    let by_name = traceback_paths(&out.file_refs);
+    let mut resolved = Vec::new();
+    for (name, mut found) in names {
+        if let Some((path, named)) = full_path(&name, &by_name, dag_file) {
+            found.path = path;
+            found.named = Some(named);
+            resolved.push(found);
+        }
+    }
+    out.file_refs.extend(resolved);
+    out.file_refs
+        .sort_by_key(|r| (r.line, r.named.is_some(), r.span.start));
     out
+}
+
+/// The distinct traceback paths by file name, each with the first line naming it.
+fn traceback_paths(refs: &[FileRef]) -> HashMap<&str, Vec<(&str, usize)>> {
+    let mut by_name: HashMap<&str, Vec<(&str, usize)>> = HashMap::new();
+    for r in refs {
+        let name = r.path.rsplit('/').next().unwrap_or(&r.path);
+        let paths = by_name.entry(name).or_default();
+        if !paths.iter().any(|(p, _)| *p == r.path) {
+            paths.push((&r.path, r.line));
+        }
+    }
+    by_name
+}
+
+/// Packages share this name too widely for a single path to place it.
+const TOO_COMMON: &str = "__init__.py";
+
+/// The one full path named `name` among the traceback paths and the DAG's
+/// file, and where it came from.
+fn full_path(
+    name: &str,
+    by_name: &HashMap<&str, Vec<(&str, usize)>>,
+    dag_file: Option<&str>,
+) -> Option<(String, Named)> {
+    if name == TOO_COMMON {
+        return None;
+    }
+    let mut paths: Vec<(&str, Named)> = by_name
+        .get(name)
+        .into_iter()
+        .flatten()
+        .map(|&(path, line)| (path, Named::Traceback(line)))
+        .collect();
+    if let Some(file) = dag_file.filter(|f| f.rsplit('/').next() == Some(name)) {
+        match paths.iter_mut().find(|(p, _)| *p == file) {
+            Some(found) => found.1 = Named::DagFile,
+            None => paths.push((file, Named::DagFile)),
+        }
+    }
+    match paths.as_slice() {
+        [(path, named)] => Some((path.to_string(), named.clone())),
+        _ => None,
+    }
+}
+
+/// The `{name.py:N}` after the time on an Airflow log line, with its name.
+/// Its path is empty until it is resolved.
+fn name_ref_in(pattern: &regex::Regex, index: usize, line: &str) -> Option<(String, FileRef)> {
+    let caps = pattern.captures(line)?;
+    let (name, number) = (caps.get(1)?, caps.get(2)?);
+    let chars = |bytes: usize| line[..bytes].chars().count();
+    Some((
+        name.as_str().to_string(),
+        FileRef {
+            line: index,
+            path: String::new(),
+            lineno: number.as_str().parse().ok()?,
+            span: chars(name.start())..chars(number.end()),
+            named: None,
+        },
+    ))
 }
 
 fn file_ref_in(pattern: &regex::Regex, index: usize, line: &str) -> Option<FileRef> {
@@ -96,6 +200,7 @@ fn file_ref_in(pattern: &regex::Regex, index: usize, line: &str) -> Option<FileR
         path: path.as_str().to_string(),
         lineno: number.as_str().parse().ok()?,
         span: chars(start)..chars(whole.end()),
+        named: None,
     })
 }
 
@@ -192,6 +297,112 @@ mod tests {
         assert_eq!(scan.errors, vec![10_000, 50_000, 99_000]);
         if !cfg!(debug_assertions) {
             assert!(started.elapsed().as_secs_f64() < 1.0);
+        }
+    }
+
+    mod named {
+        use super::*;
+
+        const NAMED: &str = "[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - Vuteq (ncp_index 2): no usable ncp (None), error {'code': 'TELEMETRY_ERROR', 'message': 'timeout'}";
+        const MINE: &str = "/usr/local/airflow/dags/ncp/last_10_days.py";
+
+        fn log(body: &[&str]) -> Vec<String> {
+            let mut lines = vec!["header".to_string(), "header".to_string()];
+            lines.extend(body.iter().map(|l| l.to_string()));
+            lines
+        }
+
+        fn frame(path: &str) -> String {
+            format!("  File \"{path}\", line 218, in run")
+        }
+
+        fn on_line(scan: &LogScan, line: usize) -> Option<&FileRef> {
+            scan.file_refs.iter().find(|r| r.line == line)
+        }
+
+        #[test]
+        fn a_name_only_line_takes_the_full_path_from_a_traceback_in_the_same_log() {
+            let lines = log(&[NAMED, "Traceback (most recent call last):", &frame(MINE)]);
+            let scan = scan_with(&lines, None);
+            let r = on_line(&scan, 2).expect("a reference on the named line");
+            assert_eq!(r.path, MINE);
+            assert_eq!(r.lineno, 207);
+            assert_eq!(r.named, Some(Named::Traceback(4)));
+            let shown: String = lines[2]
+                .chars()
+                .skip(r.span.start)
+                .take(r.span.len())
+                .collect();
+            assert_eq!(shown, "last_10_days.py:207");
+        }
+
+        #[test]
+        fn a_name_only_line_takes_the_dag_file_when_the_name_matches() {
+            let scan = scan_with(&log(&[NAMED]), Some(MINE));
+            let r = on_line(&scan, 2).expect("a reference on the named line");
+            assert_eq!(
+                (r.path.as_str(), r.named.clone()),
+                (MINE, Some(Named::DagFile))
+            );
+        }
+
+        #[test]
+        fn the_dag_file_and_a_traceback_that_agree_are_one_path() {
+            let scan = scan_with(&log(&[NAMED, &frame(MINE)]), Some(MINE));
+            assert_eq!(on_line(&scan, 2).unwrap().named, Some(Named::DagFile));
+        }
+
+        #[test]
+        fn two_full_paths_with_the_name_leave_it_unresolved() {
+            let other = "/usr/local/airflow/dags/old/last_10_days.py";
+            for (body, dag_file) in [
+                (vec![NAMED.to_string(), frame(MINE), frame(other)], None),
+                (vec![NAMED.to_string(), frame(other)], Some(MINE)),
+            ] {
+                let body: Vec<&str> = body.iter().map(String::as_str).collect();
+                let scan = scan_with(&log(&body), dag_file);
+                assert!(on_line(&scan, 2).is_none());
+            }
+        }
+
+        #[test]
+        fn a_name_nothing_mentions_is_unresolved() {
+            let scan = scan_with(&log(&[NAMED]), Some("/usr/local/airflow/dags/other.py"));
+            assert!(on_line(&scan, 2).is_none());
+        }
+
+        #[test]
+        fn on_a_line_with_both_the_traceback_path_comes_first() {
+            let lines = log(&[&format!(
+                "[t] {{last_10_days.py:1}} ERROR - from {}",
+                frame("/opt/airflow/dags/x.py").trim()
+            )]);
+            let scan = scan_with(&lines, Some(MINE));
+            let on_two: Vec<_> = scan.file_refs.iter().filter(|r| r.line == 2).collect();
+            assert_eq!(on_two.len(), 2);
+            assert_eq!(on_two[0].named, None);
+            assert_eq!(on_two[0].path, "/opt/airflow/dags/x.py");
+        }
+
+        #[test]
+        fn an_init_file_is_never_placed_by_name() {
+            let init = "/usr/local/airflow/dags/ncp/__init__.py";
+            let lines = log(&["[t] {__init__.py:4} WARNING - x", &frame(init)]);
+            let scan = scan_with(&lines, None);
+            assert!(on_line(&scan, 2).is_none());
+        }
+
+        #[test]
+        fn only_the_airflow_prefix_names_a_file() {
+            let lines = log(&[
+                "printed {last_10_days.py:207} by hand",
+                "[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} INFO - see {other.py:3}",
+            ]);
+            let scan = scan_with(&lines, Some(MINE));
+            assert!(on_line(&scan, 2).is_none());
+            let r = on_line(&scan, 3).expect("the prefix is a reference");
+            assert_eq!(r.lineno, 207);
+            assert_eq!(scan.file_refs.len(), 1);
         }
     }
 }

@@ -159,14 +159,33 @@ fn status(model: &Model, key: &crate::airflow::client::TiKey) -> String {
     }
 }
 
+/// What Enter does on the cursor line. Blank when the line holds no file.
 fn map_hint(model: &Model) -> String {
-    match model.selected_instance().and_then(|i| i.source.as_ref()) {
-        Some(source) => format!(
-            "underlined paths map to {} · ⏎ opens that file at that line",
-            source.dags.display()
-        ),
-        None => "Set source.dags in the config to open files from tracebacks.".into(),
+    let log = &model.log;
+    let Some((r, local)) = log.refs_on(log.cursor).next() else {
+        return String::new();
+    };
+    let name = r.path.rsplit('/').next().unwrap_or(&r.path);
+    let has_source = model
+        .selected_instance()
+        .is_some_and(|i| i.source.is_some());
+    match local {
+        Some(path) => format!("⏎ open {}:{}", shown_path(model, path), r.lineno),
+        None if has_source => format!("{name} has no local copy"),
+        None => format!("Set source.dags to open {name}"),
     }
+}
+
+/// `path` under the configured DAGs folder, or in full when it is elsewhere.
+fn shown_path(model: &Model, path: &std::path::Path) -> String {
+    let dags = model
+        .selected_instance()
+        .and_then(|i| i.source.as_ref())
+        .map(|s| s.dags.as_path());
+    dags.and_then(|d| path.strip_prefix(d).ok())
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
 fn line_style(log: &LogState, index: usize) -> Style {
@@ -308,7 +327,10 @@ mod tests {
     const TRACE: &str = "host\n*** Reading remote log from Cloudwatch\n[t] {x.py:1} INFO - start\n[t] {x.py:2} ERROR - Task failed\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/a.py\", line 42, in f\n    x()\n  File \"/usr/lib/other.py\", line 7, in g\nValueError: no\n";
 
     fn opened(text: &str) -> Model {
-        let mut m = details_model();
+        reopen(details_model(), text)
+    }
+
+    fn reopen(mut m: Model, text: &str) -> Model {
         if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
             *cursor = GridCursor::Cell { task: 0, run: 0 };
         }
@@ -357,8 +379,76 @@ mod tests {
         );
         assert!(out.contains("ValueError: no"), "{out}");
         assert!(out.contains("failed"), "{out}");
-        assert!(out.contains("line 1 of 9"), "{out}");
-        assert!(out.contains("Set source.dags"), "{out}");
+        let hint = out.lines().find(|l| l.contains("line 1 of 9")).unwrap();
+        assert_eq!(hint.trim_matches(['│', ' ']), "line 1 of 9", "{out}");
+    }
+
+    const NAMED: &str = "host\n*** Reading remote log\n[t] {a.py:3} ERROR - boom\n[t] {x.py:1} INFO - start\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/a.py\", line 42, in f\nValueError: no\n";
+
+    fn hint_on(m: &mut Model, line: usize) -> String {
+        m.log.cursor = line;
+        let out = draw(m, 120, 12);
+        out.lines().last().unwrap().trim().to_string()
+    }
+
+    fn with_source(mut m: Model, dags: &std::path::Path) -> Model {
+        m.instances[0].source = Some(crate::config::SourceConfig {
+            dags: dags.to_path_buf(),
+            remote_dags: Some("/opt/airflow/dags".into()),
+            paths: vec![],
+        });
+        m.instances[0].remote_dags = Some("/opt/airflow/dags".into());
+        m
+    }
+
+    #[test]
+    fn the_hint_says_which_file_a_name_only_line_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.py"), "x").unwrap();
+        let mut m = reopen(with_source(details_model(), dir.path()), NAMED);
+        let hint = hint_on(&mut m, 2);
+        assert!(hint.starts_with("⏎ open a.py:3  "), "{hint}");
+    }
+
+    #[test]
+    fn the_hint_says_only_that_a_named_file_has_no_local_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = reopen(with_source(details_model(), dir.path()), NAMED);
+        let hint = hint_on(&mut m, 2);
+        assert!(hint.starts_with("a.py has no local copy  "), "{hint}");
+        assert!(
+            !hint.contains("its path") && !hint.contains("/opt/"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn without_a_source_the_hint_on_a_file_line_says_how_to_open_it() {
+        let mut m = opened(NAMED);
+        let hint = hint_on(&mut m, 2);
+        assert!(hint.starts_with("Set source.dags to open a.py  "), "{hint}");
+        let hint = hint_on(&mut m, 5);
+        assert!(hint.starts_with("Set source.dags to open a.py  "), "{hint}");
+    }
+
+    #[test]
+    fn the_hint_is_blank_on_a_line_with_no_file_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = reopen(with_source(details_model(), dir.path()), NAMED);
+        for line in [0, 3, 4, 6] {
+            let hint = hint_on(&mut m, line);
+            assert!(hint.starts_with("line "), "line {line}: {hint}");
+        }
+    }
+
+    #[test]
+    fn on_a_traceback_line_the_hint_says_which_file_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.py"), "x").unwrap();
+        let text = "host\n*** Reading remote log\n[t] {x.py:1} ERROR - in File \"/opt/airflow/dags/b.py\", line 4\n";
+        let mut m = reopen(with_source(details_model(), dir.path()), text);
+        let hint = hint_on(&mut m, 2);
+        assert!(hint.starts_with("⏎ open b.py:4  "), "{hint}");
     }
 
     #[test]
@@ -556,18 +646,18 @@ mod tests {
 
     #[test]
     fn at_80_by_24_the_hint_gives_way_to_the_line_count() {
-        let mut m = opened(TRACE);
-        m.instances[0].source = Some(crate::config::SourceConfig {
-            dags: "demo/dags".into(),
-            remote_dags: None,
-            paths: Vec::new(),
-        });
+        let long = "a_module_name_long_enough_to_need_cutting_at_eighty_columns.py";
+        let text = format!(
+            "host\n*** Reading remote log\n  File \"/opt/airflow/dags/{long}\", line 42, in f\n"
+        );
+        let mut m = opened(&text);
+        m.log.cursor = 2;
         let out = full(&m, 80, 24);
         let hint = out
             .lines()
-            .find(|l| l.contains("underlined paths map to demo/dags"))
+            .find(|l| l.contains("Set source.dags to open a_module"))
             .unwrap_or_else(|| panic!("{out}"));
-        assert!(hint.ends_with("…  line 1 of 9 │"), "{hint}");
+        assert!(hint.ends_with("…  line 3 of 3 │"), "{hint}");
     }
 
     #[test]

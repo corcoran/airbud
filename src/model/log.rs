@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use chrono::{DateTime, Utc};
 use crate::airflow::types::TiState;
 use crate::logic::log_search::matching_lines;
 use crate::logic::paths::SourceMap;
-use crate::logic::traceback::{FileRef, LogScan, sanitize, scan};
+use crate::logic::traceback::{FileRef, LogScan, sanitize, scan_with};
 use crate::model::search::SearchBox;
 
 /// The log the task log screen shows. Only meaningful while `Screen::TaskLog` is open.
@@ -20,6 +21,9 @@ pub struct LogState {
     pub local: Vec<Option<PathBuf>>,
     /// How remote paths map to the user's checkout. `None` when the instance has no `source`.
     pub source_map: Option<SourceMap>,
+    /// The file of the log's DAG on Airflow's machine. It places `{name.py:N}`
+    /// lines of that name (see `scan_with`).
+    pub dag_file: Option<String>,
     /// The text has arrived at least once for the open try.
     pub loaded: bool,
     pub cursor: usize,
@@ -59,10 +63,15 @@ pub fn writes_log(state: &TiState) -> bool {
 }
 
 impl LogState {
-    pub fn new(source_map: Option<SourceMap>, ti_state: Option<TiState>) -> Self {
+    pub fn new(
+        source_map: Option<SourceMap>,
+        ti_state: Option<TiState>,
+        dag_file: Option<String>,
+    ) -> Self {
         LogState {
             source_map,
             ti_state,
+            dag_file,
             ..LogState::default()
         }
     }
@@ -78,16 +87,17 @@ impl LogState {
         }
         let at_bottom = self.cursor + 1 >= self.lines.len();
         self.lines = text.lines().map(sanitize).collect();
-        self.scan = scan(&self.lines);
+        self.scan = scan_with(&self.lines, self.dag_file.as_deref());
+        let mut seen: HashMap<&str, Option<PathBuf>> = HashMap::new();
+        let map = self.source_map.as_ref();
         self.local = self
             .scan
             .file_refs
             .iter()
             .map(|r| {
-                self.source_map
-                    .as_ref()
-                    .and_then(|map| map.to_local(&r.path))
-                    .filter(|p| exists(p))
+                seen.entry(&r.path)
+                    .or_insert_with(|| map.and_then(|m| m.to_local(&r.path)).filter(|p| exists(p)))
+                    .clone()
             })
             .collect();
         self.cursor = if self.loaded && !at_bottom {
@@ -123,7 +133,7 @@ impl LogState {
             .map(|(r, local)| (r, local.as_ref()))
     }
 
-    /// Forgets the text, for another try. Follow, the search and the source map stay.
+    /// Forgets the text, for another try. Follow, the search, the source map and the DAG file stay.
     pub fn clear_text(&mut self) {
         self.lines.clear();
         self.matches.clear();
@@ -209,5 +219,37 @@ impl crate::model::Model {
 
     pub fn log_try_count(&self, key: &crate::airflow::client::TiKey) -> Option<usize> {
         Some(self.log_tries(key).len()).filter(|n| *n > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SourceConfig;
+
+    #[test]
+    fn each_mapped_path_is_checked_once() {
+        let source = SourceConfig {
+            dags: PathBuf::from("/home/me/dags"),
+            remote_dags: Some("/opt/airflow/dags".into()),
+            paths: vec![],
+        };
+        let mut log = LogState::new(
+            Some(SourceMap::new(&source, "/opt/airflow/dags")),
+            None,
+            Some("/opt/airflow/dags/d.py".into()),
+        );
+        let mut text = String::from("host\nreading\n");
+        for i in 0..500 {
+            text.push_str(&format!("[t] {{d.py:{i}}} INFO - step {i}\n"));
+        }
+        text.push_str("  File \"/opt/airflow/dags/d.py\", line 9, in f\n");
+        let checks = std::cell::Cell::new(0);
+        log.set_text(&text, &|_| {
+            checks.set(checks.get() + 1);
+            true
+        });
+        assert_eq!(log.local.iter().filter(|l| l.is_some()).count(), 501);
+        assert_eq!(checks.get(), 1);
     }
 }
