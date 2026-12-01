@@ -13,6 +13,7 @@ impl Model {
     /// The screen whose search box takes every key, if any.
     pub fn typing_in(&self) -> Option<TypingIn> {
         match self.nav.base() {
+            Screen::DagList { .. } if self.ui.dag_search.typing => Some(TypingIn::Dags),
             Screen::TaskLog { .. } if self.log.search.typing => Some(TypingIn::Log),
             _ => None,
         }

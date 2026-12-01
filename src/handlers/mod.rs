@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod code;
+pub mod dag_filter;
 pub mod details;
 pub mod errors;
 pub mod failure;

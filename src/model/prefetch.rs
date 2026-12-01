@@ -113,6 +113,7 @@ impl Model {
             })
         };
         match self.nav.base() {
+            Screen::DagList { .. } if self.ui.dag_search.typing => None,
             Screen::DagList { .. } => self.selected_dag_id(),
             Screen::Today { .. } => chosen(&self.ui.today_selected).or_else(|| {
                 let rows = self.today_rows_now();
@@ -333,6 +334,39 @@ mod tests {
         m.now = at(5);
         m.tick();
         assert!(lanes(&mut m).is_empty(), "once per rest");
+    }
+
+    #[test]
+    fn rest_prefetch_waits_while_the_dag_filter_is_typing() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut m = model();
+        rested(&mut m);
+        for code in [KeyCode::Char('/'), KeyCode::Char('b')] {
+            crate::handlers::keyboard::handle_key(&mut m, KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        assert_eq!(m.selected_dag_id().as_deref(), Some("beta"));
+        for step in 0..=10 {
+            m.now = at(0) + Duration::milliseconds(100 * step);
+            m.tick_rest();
+        }
+        let sent = lanes(&mut m);
+        assert!(
+            !sent
+                .iter()
+                .any(|(_, r)| is_dag_load(r, "alpha") || is_dag_load(r, "beta")),
+            "{sent:?}"
+        );
+        crate::handlers::keyboard::handle_key(
+            &mut m,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        for step in 11..=20 {
+            m.now = at(0) + Duration::milliseconds(100 * step);
+            m.tick_rest();
+        }
+        let sent = background(&mut m);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(sent.iter().all(|r| is_dag_load(r, "beta")), "{sent:?}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub mod banner;
 pub mod clipboard;
 pub mod dag_list;
+pub mod dag_search;
 pub mod details;
 pub mod discover;
 pub mod errors;

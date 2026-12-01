@@ -216,3 +216,51 @@ fn narrow_terminal_drops_tags_and_next_run_first() {
     );
     assert!(header.contains("sched"), "{header}");
 }
+
+#[test]
+#[ignore]
+fn slash_filters_and_ranks_dags() {
+    // `wait_for_runs` needs `weather_hourly` on screen, and 30 rows don't reach it
+    let mut tui = spawn("filter", 120, 30);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("/ backup").unwrap();
+    tui.wait_for("match \"backup\"", WAIT).unwrap();
+    tui.wait_for("/ backup█", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("backup_nightly"), "{screen}");
+    assert!(!screen.contains("reports_ingest"), "{screen}");
+    assert!(!screen.contains("failing now"), "{screen}");
+    tui.send("Enter").unwrap();
+    tui.wait_gone("/ backup█", WAIT).unwrap();
+    assert!(
+        tui.screen().contains("match \"backup\""),
+        "{}",
+        tui.screen()
+    );
+    tui.send("Esc").unwrap();
+    tui.wait_for("reports_ingest", WAIT).unwrap();
+    tui.wait_gone("match \"backup\"", WAIT).unwrap();
+}
+
+/// Needs the demo Airflow to read `demo/dags` from this checkout.
+#[test]
+#[ignore]
+fn slash_matches_a_dag_description() {
+    let mut tui = spawn("filter-description", 120, 30);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("/ backup").unwrap();
+    tui.wait_for("match \"backup\"", WAIT).unwrap();
+    tui.send("C-u warehouse").unwrap();
+    tui.wait_for("↳ Snapshots the warehouse every night", WAIT)
+        .unwrap();
+    let screen = tui.screen();
+    let at = row_of(&screen, "backup_nightly");
+    assert!(
+        screen
+            .lines()
+            .nth(at + 1)
+            .unwrap()
+            .contains("↳ Snapshots the warehouse every night"),
+        "{screen}"
+    );
+}

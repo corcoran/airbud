@@ -16,7 +16,9 @@ pub fn key_rows(terminal_height: u16) -> u16 {
 }
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let text = if model.typing_in() == Some(TypingIn::Log) {
+    let text = if model.typing_in() == Some(TypingIn::Dags) {
+        "⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear"
+    } else if model.typing_in() == Some(TypingIn::Log) {
         "⏎ keep  Esc cancel  Ctrl-u clear"
     } else if let Some(overlay) = &model.ui.overlay {
         match overlay {
@@ -238,6 +240,32 @@ mod tests {
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);
         assert!(rows[0].starts_with("/ search  n/N next/prev"), "{rows:?}");
+    }
+
+    #[test]
+    fn keys_box_while_typing_on_dags() {
+        use crate::handlers::keyboard::handle_key;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut m = model();
+        m.instances[0].dags = vec![
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "daily", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+            }))
+            .unwrap(),
+        ];
+        for c in ['/', 'd'] {
+            handle_key(&mut m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            keys_box(&m, 100, 24),
+            vec!["⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear"]
+        );
+        handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let rows = keys_box(&m, 100, 24);
+        assert!(
+            rows[0].starts_with("⏎ open  W web UI  / search"),
+            "{rows:?}"
+        );
     }
 
     #[test]

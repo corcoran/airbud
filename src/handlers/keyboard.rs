@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
-use crate::handlers::{code, details, log, login, search, today, varconn, web, week};
+use crate::handlers::{code, dag_filter, details, log, login, search, today, varconn, web, week};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
@@ -167,6 +167,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             model.open_tab(Tab::ALL[c as usize - '1' as usize]);
         }
         KeyCode::Esc if top && model.nav.tab() != Tab::Dags => model.open_tab(Tab::Dags),
+        KeyCode::Esc if list_active && model.ui.dag_search.is_kept() => dag_filter::clear(model),
         KeyCode::Esc if list_active && model.tags.filter.is_some() => {
             set_tag_filter(model, None);
         }
@@ -190,6 +191,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Home if list_active => move_cursor(model, Move::Top),
         KeyCode::End | KeyCode::Char('G') if list_active => move_cursor(model, Move::Bottom),
         KeyCode::Enter if list_active => open_selected(model),
+        KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
         KeyCode::BackTab if list_active && top => cycle_tag(model, -1),
         KeyCode::Char('#') if list_active => open_tag_list(model),
@@ -240,14 +242,14 @@ fn screen_key(model: &mut Model, code: KeyCode) -> bool {
 const PAGE: isize = 10;
 
 #[derive(Clone, Copy)]
-enum Move {
+pub(crate) enum Move {
     By(isize),
     Top,
     Bottom,
 }
 
 /// Moves the cursor, limited to the list.
-fn move_cursor(model: &mut Model, movement: Move) {
+pub(crate) fn move_cursor(model: &mut Model, movement: Move) {
     let rows: Vec<String> = model
         .dag_rows()
         .into_iter()

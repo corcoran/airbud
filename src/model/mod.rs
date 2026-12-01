@@ -24,6 +24,7 @@ use crate::airflow::types::{
 };
 use crate::config::{Config, InstanceConfig, InstanceKind, SourceConfig};
 use crate::logic::dag_list::{DagGroup, ListRow, build_rows};
+use crate::logic::dag_search::{RowMatch, rank};
 use crate::logic::failing::{broken_files, failing_dags};
 pub use crate::logic::failure::FailureLine;
 use crate::logic::grid::{self, COL_WIDTH};
@@ -468,6 +469,8 @@ impl Model {
         self.ui.selected_dag = None;
         self.tags.filter = None;
         self.tags.frozen = None;
+        self.ui.dag_search = search::SearchBox::default();
+        self.ui.dag_search_return = None;
         self.ui.list_offset.set(0);
         self.varconn = VarConnState::default();
         self.nav.reset_varconn_cursors();
@@ -571,22 +574,77 @@ impl Model {
         out
     }
 
-    /// The DAG list rows of the selected instance, grouped and filtered to the chosen tag.
+    /// The DAG list rows of the selected instance, filtered to the chosen tag.
+    /// Grouped, or one ranked `Matches` group while the DAG filter is on.
     pub fn dag_rows(&self) -> Vec<(DagGroup, Vec<ListRow>)> {
+        if let Some(found) = self.dag_matches() {
+            let rows: Vec<ListRow> = found.into_iter().map(|(row, _)| row).collect();
+            return if rows.is_empty() {
+                Vec::new()
+            } else {
+                vec![(DagGroup::Matches, rows)]
+            };
+        }
+        self.shown_rows()
+    }
+
+    /// The rows the DAG filter matches among those the tag and paused settings
+    /// show, best first. `None` while the filter is blank.
+    pub fn dag_matches(&self) -> Option<Vec<(ListRow, RowMatch)>> {
+        let query = &self.ui.dag_search.text;
+        if query.trim().is_empty() {
+            return None;
+        }
+        let rows = self.shown_rows().into_iter().flat_map(|(_, r)| r).collect();
+        Some(rank(query, rows))
+    }
+
+    /// Rows the tag and paused settings show, ignoring the DAG filter.
+    pub fn dag_row_total(&self) -> usize {
+        self.shown_rows().iter().map(|(_, rows)| rows.len()).sum()
+    }
+
+    /// Rows the DAG filter matches that the tag filter or `P` hides.
+    pub fn hidden_dag_matches(&self) -> usize {
+        let Some(shown) = self.dag_matches() else {
+            return 0;
+        };
+        let every = self
+            .rows_with(None, false, true)
+            .into_iter()
+            .flat_map(|(_, r)| r)
+            .collect();
+        rank(&self.ui.dag_search.text, every)
+            .len()
+            .saturating_sub(shown.len())
+    }
+
+    /// The rows the tag and paused settings show, grouped.
+    fn shown_rows(&self) -> Vec<(DagGroup, Vec<ListRow>)> {
+        let filter = self.tags.filter.as_deref();
+        self.rows_with(filter, self.nav.list().1, filter.is_none())
+    }
+
+    /// The DAG list rows of the selected instance, grouped, with the given filters.
+    fn rows_with(
+        &self,
+        tag: Option<&str>,
+        hide_paused: bool,
+        show_broken: bool,
+    ) -> Vec<(DagGroup, Vec<ListRow>)> {
         let Some(instance) = self.selected_instance() else {
             return Vec::new();
         };
         let index = self.tag_index();
-        let filter = self.tags.filter.as_deref();
         let mut groups = build_rows(
             &instance.dags,
             &instance.recent_runs,
             &instance.failures_24h,
             &instance.import_errors,
             instance.remote_dags.as_deref(),
-            &|id| filter.is_none_or(|tag| index.has(id, tag)),
-            self.nav.list().1,
-            filter.is_none(),
+            &|id| tag.is_none_or(|tag| index.has(id, tag)),
+            hide_paused,
+            show_broken,
         );
         for row in groups.iter_mut().flat_map(|(_, rows)| rows) {
             if let ListRow::Dag(row) = row {
@@ -1144,6 +1202,51 @@ mod tests {
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let m = Model::from_config(&config, chrono_tz::Tz::UTC);
         assert!(m.cache_dir.ends_with("airbud"), "{:?}", m.cache_dir);
+    }
+
+    #[test]
+    fn hidden_matches_count_dags_behind_the_tag_and_paused_filters() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let dag = |id: &str, tag: &str, paused: bool| -> Dag {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": id, "is_paused": paused, "fileloc": format!("/{id}.py"),
+                "file_token": "t", "tags": [{"name": tag}],
+            }))
+            .unwrap()
+        };
+        m.instances[0].dags = vec![
+            dag("parse_rollup_into_csv_export", "dwh", false),
+            dag("price_data_5_mins", "pricing", false),
+            dag("price_projected", "pricing", false),
+            dag("weather_sync", "weather", true),
+        ];
+        m.instances[0].last_refreshed = Some(m.now);
+        assert_eq!(m.dag_matches(), None, "a blank filter ranks nothing");
+        assert_eq!(m.hidden_dag_matches(), 0);
+
+        m.ui.dag_search.text = "price".into();
+        m.tags.pick("pricing");
+        assert_eq!(m.dag_matches().map(|f| f.len()), Some(2));
+        assert_eq!(m.dag_row_total(), 2);
+        assert_eq!(m.hidden_dag_matches(), 1, "parse_rollup is under dwh");
+
+        m.tags.pick("weather");
+        assert_eq!(m.dag_matches().map(|f| f.len()), Some(0));
+        assert!(m.dag_rows().is_empty());
+        assert_eq!(m.hidden_dag_matches(), 3);
+
+        m.tags.filter = None;
+        *m.nav.list_mut().1 = true;
+        m.ui.dag_search.text = "sync".into();
+        assert_eq!(m.dag_row_total(), 3);
+        assert_eq!(m.dag_matches().map(|f| f.len()), Some(0));
+        assert_eq!(m.hidden_dag_matches(), 1, "weather_sync is paused");
+
+        m.ui.dag_search.text = "  ".into();
+        assert_eq!(m.dag_matches(), None);
+        assert_eq!(m.hidden_dag_matches(), 0);
     }
 
     #[test]

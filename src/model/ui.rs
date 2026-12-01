@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::model::GridMove;
+use crate::model::search::SearchBox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -111,6 +112,10 @@ pub struct UiState {
     pub startup_forced: bool,
     /// The key of the row the user moved the list cursor to. A refresh moves the cursor to follow it.
     pub selected_dag: Option<String>,
+    /// The DAG list's filter.
+    pub dag_search: SearchBox,
+    /// The row key the cursor was on when `/` opened the filter. Esc goes back to it.
+    pub dag_search_return: Option<String>,
     /// First list line on screen. Drawing keeps the cursor inside the window.
     pub list_offset: Cell<usize>,
     /// First Today row on screen. Drawing keeps the cursor inside the window.
@@ -165,6 +170,8 @@ impl UiState {
             log_wrap: true,
             startup_forced: false,
             selected_dag: None,
+            dag_search: SearchBox::default(),
+            dag_search_return: None,
             list_offset: Cell::new(0),
             today_offset: Cell::new(0),
             today_selected: None,

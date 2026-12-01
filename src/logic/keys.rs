@@ -131,6 +131,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("⏎", "open", "open the DAG, or show an import error"),
             WEB,
             hint(
+                "/",
+                "search",
+                "filter DAGs by name or description (Esc clears)",
+            ),
+            hint(
                 up_down,
                 "move",
                 "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",

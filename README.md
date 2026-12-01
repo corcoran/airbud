@@ -169,13 +169,14 @@ Press `?` for the full list for the screen you are on, then the keys that work e
 
 `Alt-1` to `Alt-9` need "Use Option as Meta key" in Terminal.app (Settings, Profiles, Keyboard). `i` works without it.
 
-The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` first. Each tab keeps its place while you are on another one. `Esc` on Schedule, Variables or Connections goes to DAGs. On DAGs it clears a tag filter first, and then quits.
+The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` first. Each tab keeps its place while you are on another one. `Esc` on Schedule, Variables or Connections goes to DAGs. On DAGs it clears a search first, then a tag filter, and then quits.
 
 **DAGs tab**
 
 | Key | Does |
 |---|---|
 | `Enter` | Open the DAG, or show an import error |
+| `/` | Filter DAGs by name or description, best match first. `Enter` keeps it, `Esc` clears |
 | `W` | Open this page in the Airflow web UI |
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `Tab` / `Shift-Tab` | Filter to the next or previous tag. "all" is the first stop |
@@ -255,7 +256,7 @@ With `vim_mode`, `h j k l` also move.
 ## Limits
 
 - **Read-only.** Version 1 has no trigger, clear, pause, or editing. Use `W` to open the page in Airflow's web UI.
-- **No search.** There is no `/` and no typing to filter. Tags use Tab and a picker. In a log, press `o` and search in your pager.
+- **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.
 - **Secrets Manager.** Variables and connections kept in AWS Secrets Manager, or any other secrets backend, do not show up. The API sees only Airflow's database.

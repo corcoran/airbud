@@ -1,0 +1,34 @@
+---
+source: src/ui/dag_list.rs
+expression: "draw(&m, 120, 30)"
+---
+┌ airbud ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                        demo   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ DAGs · 2 of 8 match "warehouse" ─────────────────────────────────────────────────────────────────────────────────────┐
+│ tags  all  weather 2  coast 1  dwh 1  geo 1  isle 1  pricing 1                                                       │
+│   DAG                                sched     last run       last 10     next run     tags                          │
+│ ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗    tmrw 06:00   dwh                           │
+│     ↳ load_rows: ValueError: duplicate key value violates unique constraint                                          │
+│     ↳ Loads raw vendor files into the warehouse each morning                                                         │
+│ ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶          10:05        isle                          │
+│     ↳ Projects prices for the warehouse                                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ⏎ open  W web UI  / search  ↑↓ move  Tab next tag  # tags  T edit tags  P paused  r recheck  S startup  │  1-4 tabs  │
+│ i instance  I instances  z time zone  ? help  q quit                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

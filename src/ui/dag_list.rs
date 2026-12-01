@@ -8,12 +8,13 @@ use ratatui::{
 
 use crate::airflow::types::RunState;
 use crate::logic::dag_list::{DagGroup, DagRow, ListRow, import_summary};
+use crate::logic::dag_search::{MatchField, RowMatch};
 use crate::logic::failing::failing_dags;
 use crate::logic::failure::{FailureLine, newest_failed_run};
 use crate::logic::format::{next_run_label, run_time_label, short_duration};
 use crate::logic::states::{StateColor, run_symbol};
 use crate::model::Model;
-use crate::ui::theme;
+use crate::ui::{search_box, theme};
 
 const MARK: usize = 2;
 const ID: usize = 35;
@@ -25,6 +26,9 @@ const LAST_TEN: usize = 12;
 const NEXT_RUN: usize = 13;
 const TAGS_MIN: usize = 8;
 const ID_MIN: usize = 12;
+
+/// A group of rows, each with what the DAG filter matched in it.
+type Group = (DagGroup, Vec<(ListRow, Option<RowMatch>)>);
 
 /// Which columns fit. Tags go first when the terminal narrows, then next run,
 /// then schedule; after that the DAG id shrinks.
@@ -70,11 +74,62 @@ fn cell(text: &str, width: usize) -> String {
     fit(text, width.saturating_sub(1)) + " "
 }
 
+/// How many leading characters of a `len`-character text `fit(text, width)` shows.
+fn shown_chars(len: usize, width: usize) -> usize {
+    if len <= width {
+        len
+    } else {
+        width.saturating_sub(1)
+    }
+}
+
+/// The matched letters of `text` that `cell(text, width)` still shows.
+fn cell_marks(positions: &[u32], text: &str, width: usize) -> Vec<usize> {
+    let shown = shown_chars(text.chars().count(), width.saturating_sub(1));
+    positions
+        .iter()
+        .map(|&p| p as usize)
+        .filter(|&p| p < shown)
+        .collect()
+}
+
+/// `text` in `style`, with the characters at `marks` in `theme::MATCH`.
+fn marked(text: &str, marks: &[usize], style: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_marked = false;
+    for (at, c) in text.chars().enumerate() {
+        let is_marked = marks.contains(&at);
+        if is_marked != run_marked && !run.is_empty() {
+            let style = if run_marked { theme::MATCH } else { style };
+            spans.push(Span::styled(std::mem::take(&mut run), style));
+        }
+        run_marked = is_marked;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(
+            run,
+            if run_marked { theme::MATCH } else { style },
+        ));
+    }
+    spans
+}
+
 /// `DAGs · 17 · 3 failing · 1 broken file`, without the parts that are zero.
+/// `DAGs · 3 of 47 match "prce"` while the DAG filter is on.
 pub fn title(model: &Model) -> Line<'static> {
     let Some(instance) = model.selected_instance() else {
         return Line::raw("DAGs");
     };
+    if let Some(found) = model.dag_matches() {
+        return Line::raw(format!(
+            "DAGs · {} of {} match \"{}\"",
+            found.len(),
+            model.dag_row_total(),
+            model.ui.dag_search.text
+        ));
+    }
     let mut text = "DAGs".to_string();
     let count = instance.dags.len();
     if count > 0 {
@@ -120,28 +175,58 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let cols = columns(header.width as usize);
     f.render_widget(Paragraph::new(header_line(&cols)), header);
 
+    let list = if model.ui.dag_search.typing {
+        let [list, search] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(list);
+        let line = search_box::line(&model.ui.dag_search, search.width as usize);
+        f.render_widget(Paragraph::new(line), search);
+        list
+    } else {
+        list
+    };
+
+    let groups: Vec<Group> = match model.dag_matches() {
+        Some(found) if found.is_empty() => {
+            f.render_widget(Paragraph::new(no_match_lines(model)), list);
+            return;
+        }
+        Some(found) => vec![(
+            DagGroup::Matches,
+            found.into_iter().map(|(row, m)| (row, Some(m))).collect(),
+        )],
+        None => model
+            .dag_rows()
+            .into_iter()
+            .map(|(group, rows)| (group, rows.into_iter().map(|r| (r, None)).collect()))
+            .collect(),
+    };
     let (selected, _) = model.nav.list();
-    let groups = model.dag_rows();
     let mut lines: Vec<Line> = Vec::new();
     let mut kinds: Vec<LineKind> = Vec::new();
     let mut cursor_line = 0;
     let mut cursor_end = 0;
     let mut index = 0;
     for (group, rows) in &groups {
-        lines.push(Line::styled(group_title(*group), theme::SECONDARY));
-        kinds.push(LineKind::Header);
-        for row in rows {
+        if *group != DagGroup::Matches {
+            lines.push(Line::styled(group_title(*group), theme::SECONDARY));
+            kinds.push(LineKind::Header);
+        }
+        for (row, found) in rows {
             let is_selected = index == selected;
             if is_selected {
                 cursor_line = lines.len();
             }
             let width = list.width as usize;
+            let id_marks = found
+                .as_ref()
+                .filter(|m| m.field == MatchField::Id)
+                .map_or(&[][..], |m| m.positions.as_slice());
             match row {
                 ListRow::Dag(row) => {
-                    lines.push(row_line(row, &cols, model, is_selected, width));
+                    lines.push(row_line(row, &cols, model, is_selected, width, id_marks));
                 }
                 ListRow::BrokenFile { file, .. } => {
-                    lines.push(broken_file_line(file, &cols, is_selected, width));
+                    lines.push(broken_file_line(file, &cols, is_selected, width, id_marks));
                 }
             }
             kinds.push(LineKind::Row);
@@ -154,6 +239,17 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             if let Some(detail) = detail {
                 lines.push(detail);
                 kinds.push(LineKind::Detail);
+            }
+            if let (ListRow::Dag(row), Some(found)) = (row, found) {
+                let field = match found.field {
+                    MatchField::Id => None,
+                    MatchField::DisplayName => row.display_name.as_deref(),
+                    MatchField::Description => row.description.as_deref(),
+                };
+                if let Some(text) = field {
+                    lines.push(match_detail(text, &found.positions, width));
+                    kinds.push(LineKind::Detail);
+                }
             }
             if is_selected {
                 cursor_end = lines.len() - 1;
@@ -181,7 +277,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         }
     }
     offset = offset.min(lines.len().saturating_sub(window));
-    if kinds.get(offset) == Some(&LineKind::Detail) && offset < cursor_line {
+    while kinds.get(offset) == Some(&LineKind::Detail) && offset < cursor_line {
         offset += 1;
     }
     model.ui.list_offset.set(offset);
@@ -263,6 +359,7 @@ fn group_title(group: DagGroup) -> &'static str {
         DagGroup::FailingNow => "failing now",
         DagGroup::RecoveredRecently => "failed in the last 24h, ok now",
         DagGroup::Other => "everything else",
+        DagGroup::Matches => "",
     }
 }
 
@@ -291,12 +388,59 @@ enum LineKind {
     Detail,
 }
 
+/// `No DAG matches "xyz".`, and how many DAGs the tag filter or `P` hides that would match.
+fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::styled(
+        format!("  No DAG matches \"{}\".", model.ui.dag_search.text),
+        theme::SECONDARY,
+    )];
+    let hidden = match model.hidden_dag_matches() {
+        0 => None,
+        1 => Some("  1 hidden DAG matches.".to_string()),
+        n => Some(format!("  {n} hidden DAGs match.")),
+    };
+    if let Some(hidden) = hidden {
+        lines.push(Line::styled(
+            format!("{hidden} Tab to \"all\" or press P."),
+            theme::SECONDARY,
+        ));
+    }
+    lines
+}
+
+/// `↳` and the display name or description the filter matched, on one line.
+fn match_detail(text: &str, positions: &[u32], width: usize) -> Line<'static> {
+    const HEAD: &str = "    ↳ ";
+    // Each newline becomes one space, so the match positions still line up
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let full = format!("{HEAD}{flat}");
+    let shown = shown_chars(full.chars().count(), width);
+    let marks: Vec<usize> = positions
+        .iter()
+        .map(|&p| HEAD.chars().count() + p as usize)
+        .filter(|&at| at < shown)
+        .collect();
+    Line::from(marked(
+        fit(&full, width).trim_end(),
+        &marks,
+        theme::SECONDARY,
+    ))
+}
+
 /// A file that failed to load: no schedule, runs or tags to show.
-fn broken_file_line<'a>(file: &str, cols: &Columns, selected: bool, width: usize) -> Line<'a> {
-    let mut spans = vec![
-        Span::styled("✗ ", theme::PRODUCTION),
-        Span::styled(cell(file, cols.id), theme::PRODUCTION),
-    ];
+fn broken_file_line<'a>(
+    file: &str,
+    cols: &Columns,
+    selected: bool,
+    width: usize,
+    marks: &[u32],
+) -> Line<'a> {
+    let mut spans = vec![Span::styled("✗ ", theme::PRODUCTION)];
+    let in_cell = cell_marks(marks, file, cols.id);
+    spans.extend(marked(&cell(file, cols.id), &in_cell, theme::PRODUCTION));
     if cols.schedule {
         spans.push(Span::styled(cell("—", SCHEDULE), theme::SECONDARY));
     }
@@ -309,10 +453,17 @@ fn broken_file_line<'a>(file: &str, cols: &Columns, selected: bool, width: usize
         spans.push(Span::styled("—", theme::SECONDARY));
     }
     if selected {
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        return Line::styled(format!("{text:<width$}"), theme::SELECTED);
+        return selected_bar(&spans, width, &in_cell);
     }
     Line::from(spans)
+}
+
+/// The cursor row as one reversed bar. Reversing each coloured span would
+/// paint a patchwork. Matched letters of the id cell at `id_marks` keep `theme::MATCH`.
+fn selected_bar<'a>(spans: &[Span], width: usize, id_marks: &[usize]) -> Line<'a> {
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    let marks: Vec<usize> = id_marks.iter().map(|at| MARK + at).collect();
+    Line::from(marked(&format!("{text:<width$}"), &marks, theme::SELECTED))
 }
 
 fn import_detail<'a>(line: Option<u32>, message: &str, width: usize) -> Line<'a> {
@@ -395,6 +546,7 @@ fn row_line<'a>(
     model: &Model,
     selected: bool,
     width: usize,
+    marks: &[u32],
 ) -> Line<'a> {
     let dim = |style: Style| if row.paused { theme::SECONDARY } else { style };
     let mut spans: Vec<Span> = Vec::new();
@@ -404,7 +556,7 @@ fn row_line<'a>(
         DagGroup::RecoveredRecently => ("!", theme::WARNING),
         DagGroup::Other if row.running => ("▶", theme::WARNING),
         DagGroup::Other if row.paused => ("⏸", theme::SECONDARY),
-        DagGroup::Other => (" ", Style::new()),
+        DagGroup::Other | DagGroup::Matches => (" ", Style::new()),
     };
     spans.push(Span::styled(format!("{mark} "), dim(mark_style)));
 
@@ -413,7 +565,8 @@ fn row_line<'a>(
     } else {
         Style::new()
     };
-    spans.push(Span::styled(cell(&row.dag_id, cols.id), dim(id_style)));
+    let in_cell = cell_marks(marks, &row.dag_id, cols.id);
+    spans.extend(marked(&cell(&row.dag_id, cols.id), &in_cell, dim(id_style)));
     if cols.schedule {
         spans.push(Span::styled(
             cell(&row.schedule, SCHEDULE),
@@ -447,9 +600,7 @@ fn row_line<'a>(
         }
     }
     if selected {
-        // One reversed bar. Reversing each coloured span would paint a patchwork.
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        return Line::styled(format!("{text:<width$}"), theme::SELECTED);
+        return selected_bar(&spans, width, &in_cell);
     }
     Line::from(spans)
 }
@@ -1242,9 +1393,171 @@ mod tests {
             assert!(legend.contains(key), "{legend}");
         }
     }
+    fn press(m: &mut Model, code: crossterm::event::KeyCode) {
+        crate::handlers::keyboard::handle_key(
+            m,
+            crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
+        );
+    }
+
+    fn typing(m: &mut Model, text: &str) {
+        press(m, crossterm::event::KeyCode::Char('/'));
+        for c in text.chars() {
+            press(m, crossterm::event::KeyCode::Char(c));
+        }
+    }
+
+    fn kept(mut m: Model, text: &str) -> Model {
+        typing(&mut m, text);
+        press(&mut m, crossterm::event::KeyCode::Enter);
+        m
+    }
+
+    /// `daily_raw_ingestion` fails with a task error and has a two-line description.
+    fn described() -> Model {
+        let mut m = with_failures();
+        let dags = &mut m.instances[0].dags;
+        dags[0].description =
+            Some("Loads raw vendor files\ninto the warehouse each morning".into());
+        dags[3].description = Some("Projects prices for the warehouse".into());
+        m
+    }
+
+    /// The screen row that holds `needle`, and the column it starts at.
+    fn find(b: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+        (0..b.area.height)
+            .find_map(|y| {
+                let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                row.find(needle)
+                    .map(|at| (row[..at].chars().count() as u16, y))
+            })
+            .unwrap_or_else(|| panic!("{needle:?} not drawn"))
+    }
+
+    #[test]
+    fn dag_list_filter_typing_80x24() {
+        let mut m = loaded();
+        typing(&mut m, "ing");
+        insta::assert_snapshot!(draw(&m, 80, 24));
+    }
+
+    #[test]
+    fn dag_list_filter_kept_120x30() {
+        let m = kept(described(), "warehouse");
+        insta::assert_snapshot!(draw(&m, 120, 30));
+    }
+
+    #[test]
+    fn typing_draws_the_box_on_the_last_row_and_drops_the_headings() {
+        let mut m = loaded();
+        typing(&mut m, "ing");
+        let lines = crate::ui::testing::main_box_lines(&draw(&m, 80, 24));
+        assert_eq!(lines.last().map(|l| l.trim()), Some("/ ing█"), "{lines:?}");
+        let out = lines.join("\n");
+        assert!(
+            !out.contains("failing now") && !out.contains("everything else"),
+            "{out}"
+        );
+        press(&mut m, crossterm::event::KeyCode::Enter);
+        let out = body(&m, 80, 24);
+        assert!(!out.contains("/ ing"), "{out}");
+    }
+
+    #[test]
+    fn a_description_match_shows_under_the_error_line() {
+        let out = body(&kept(described(), "warehouse"), 120, 30);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("daily_raw_ingestion"))
+            .unwrap();
+        assert!(lines[at + 1].contains("↳ load_rows: ValueError"), "{out}");
+        assert_eq!(
+            lines[at + 2].trim_end(),
+            "     ↳ Loads raw vendor files into the warehouse each morning"
+        );
+        assert!(
+            out.contains("     ↳ Projects prices for the warehouse"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_title_counts_matches() {
+        let m = kept(loaded(), "geocod");
+        let out = draw(&m, 120, 30);
+        assert!(out.contains("┌ DAGs · 1 of 8 match \"geocod\" ─"), "{out}");
+        assert!(
+            !out.contains("failing ─") && !out.contains("broken file"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn matched_letters_are_highlighted() {
+        let m = kept(loaded(), "price");
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        for id in ["price_data_5_mins", "price_projected"] {
+            let (x, y) = find(&b, id);
+            for i in 0..5 {
+                assert_eq!(b[(x + i, y)].bg, Color::Yellow, "{id} at {i}");
+                assert_eq!(b[(x + i, y)].fg, Color::Black, "{id} at {i}");
+            }
+            assert_ne!(b[(x + 5, y)].bg, Color::Yellow, "{id} after the match");
+        }
+        let (x, y) = find(&b, "price_data_5_mins");
+        assert!(
+            b[(x + 6, y)].modifier.contains(Modifier::REVERSED),
+            "the cursor row is still one bar"
+        );
+        let m = kept(described(), "warehouse");
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "↳ Projects prices for the warehouse");
+        let at = x + "↳ Projects prices for the ".chars().count() as u16;
+        assert_eq!(b[(at, y)].bg, Color::Yellow);
+        assert_eq!(b[(at - 2, y)].fg, theme::GRAY);
+    }
+
+    #[test]
+    fn a_long_id_highlights_only_what_shows() {
+        let m = kept(loaded(), "name_x");
+        let b = render_to_buffer(80, 24, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "weather_sync_forecast");
+        let cut = (x..b.area.width)
+            .find(|&c| b[(c, y)].symbol() == "…")
+            .unwrap();
+        assert!((x..=cut).all(|c| b[(c, y)].bg != Color::Yellow));
+    }
+
+    #[test]
+    fn no_match_says_so_and_counts_hidden_matches() {
+        let mut m = loaded();
+        m.tags.pick("weather");
+        let m = kept(m, "geocod");
+        let out = body(&m, 100, 24);
+        assert!(out.contains("No DAG matches \"geocod\"."), "{out}");
+        assert!(
+            out.contains("1 hidden DAG matches. Tab to \"all\" or press P."),
+            "{out}"
+        );
+        let mut m = loaded();
+        m.tags.pick("weather");
+        let m = kept(m, "price");
+        let out = body(&m, 100, 24);
+        assert!(
+            out.contains("2 hidden DAGs match. Tab to \"all\" or press P."),
+            "{out}"
+        );
+        assert!(draw(&m, 100, 24).contains("DAGs · 0 of 2 match \"price\""));
+        let m = kept(loaded(), "zzz");
+        let out = body(&m, 100, 24);
+        assert!(out.contains("No DAG matches \"zzz\"."), "{out}");
+        assert!(!out.contains("hidden"), "{out}");
+    }
+
     #[test]
     fn no_text_is_dark_gray() {
-        for m in [loaded(), with_failures()] {
+        for m in [loaded(), with_failures(), kept(described(), "warehouse")] {
             let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
             crate::ui::testing::assert_no_dark_gray_text(&b, "dag list");
         }

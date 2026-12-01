@@ -10,11 +10,17 @@ pub enum DagGroup {
     FailingNow,
     RecoveredRecently,
     Other,
+    /// The one group of a filtered list. It has no heading, and no row's
+    /// `group` is ever `Matches`.
+    Matches,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DagRow {
     pub dag_id: String,
+    /// Only when it differs from `dag_id`.
+    pub display_name: Option<String>,
+    pub description: Option<String>,
     pub group: DagGroup,
     pub paused: bool,
     /// The newest run is running.
@@ -178,6 +184,12 @@ fn row(
     });
     DagRow {
         dag_id: dag.dag_id.clone(),
+        display_name: dag
+            .dag_display_name
+            .as_ref()
+            .filter(|n| !n.is_empty() && **n != dag.dag_id)
+            .cloned(),
+        description: dag.description.clone().filter(|d| !d.is_empty()),
         group,
         paused: dag.is_paused,
         running: runs.first().is_some_and(|r| r.state == RunState::Running),
