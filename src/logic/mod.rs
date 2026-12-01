@@ -12,6 +12,7 @@ pub mod grid;
 pub mod highlight;
 pub mod imports;
 pub mod keys;
+pub mod llm;
 pub mod log_search;
 pub mod mapped;
 pub mod nav;
