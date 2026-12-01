@@ -161,6 +161,9 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
     tui.send("o").unwrap();
     tui.wait_gone("n/N next/prev", WAIT).unwrap();
     assert_eq!(temp_files(), 1, "the pager reads a temp file");
+    // The app's screen goes before the pager starts. A key sent before the
+    // pager draws the log can kill it or reach the app instead.
+    tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
 
     tui.send("C-c").unwrap();
     std::thread::sleep(Duration::from_millis(500));
