@@ -275,12 +275,13 @@ pub fn apply(model: &mut Model, r: Response) {
     if week_arrived {
         model.request_first_runs();
     }
+    // The background lane is first come, first served: the lines on screen go before the prefetch
+    if runs_changed {
+        crate::handlers::failure::request_lines(model);
+    }
     if list_arrived {
         crate::handlers::switch::resume(model);
         model.prefetch();
-    }
-    if runs_changed {
-        crate::handlers::failure::request_lines(model);
     }
     if refresh_details {
         model.refresh_details();
@@ -751,6 +752,34 @@ mod tests {
         assert!(!i.stale && !i.cached);
         assert_eq!(i.last_refreshed, Some(m.now));
         assert_eq!(i.dags.len(), 1);
+    }
+
+    #[test]
+    fn the_first_live_list_asks_for_cached_failure_lines_before_the_prefetch() {
+        let mut m = model();
+        apply_snapshot(&mut m, 0, snapshot());
+        send(&mut m, 0, dag_list(&["x", "y"]));
+        let background: Vec<Request> = std::mem::take(&mut m.outbox)
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::model::WorkerCommand::Background { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect();
+        let lines = background
+            .iter()
+            .position(|r| matches!(r, Request::LoadFailedTask { dag_id, .. } if dag_id == "x"));
+        let prefetch = background.iter().position(|r| {
+            matches!(
+                r,
+                Request::LoadToday { .. } | Request::LoadVariables | Request::LoadConnections
+            )
+        });
+        assert!(lines.is_some() && prefetch.is_some(), "{background:?}");
+        assert!(
+            lines < prefetch,
+            "the lines on screen go before the prefetch: {background:?}"
+        );
     }
 
     #[test]
