@@ -11,6 +11,7 @@ use ratatui::{
 
 use crate::airflow::types::{DagRun, Task, TiState};
 use crate::logic::details::{Fields, dag_fields, mapped_fields, run_fields, ti_fields, wrap};
+use crate::logic::format::cut;
 use crate::logic::mapped::{InstanceRow, instance_rows};
 use crate::logic::states::ti_symbol;
 use crate::logic::today::Zone;
@@ -351,15 +352,6 @@ fn instance_lines(
         lines.push(Line::from(spans));
     }
     (lines, at)
-}
-
-/// `text` in `width` characters at most, ending in `…` when cut.
-fn cut(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
 }
 
 /// The label column and wrapped values. Values that are states are colored.

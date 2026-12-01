@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 
+use crate::logic::format::cut;
 use crate::model::Model;
 use crate::model::errors::ErrorEntry;
 use crate::ui::dialogs::frame;
@@ -107,19 +108,6 @@ fn count_text(e: &ErrorEntry) -> String {
     } else {
         String::new()
     }
-}
-
-/// `text` cut to `width` characters, ending in `…` when it was cut.
-fn cut(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let keep = width.saturating_sub(1);
-    let mut out: String = text.chars().take(keep).collect();
-    if width > 0 {
-        out.push('…');
-    }
-    out
 }
 
 fn row(
