@@ -179,11 +179,15 @@ fn dispatch(
     }
 }
 
-fn enter_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+/// Room for a full repaint of a wide terminal, so it goes out in one or two writes.
+const WRITE_BUFFER: usize = 64 * 1024;
+
+fn enter_terminal() -> Result<Terminal<CrosstermBackend<io::BufWriter<io::Stdout>>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
-    Ok(Terminal::new(CrosstermBackend::new(stdout))?)
+    let writer = io::BufWriter::with_capacity(WRITE_BUFFER, stdout);
+    Ok(Terminal::new(CrosstermBackend::new(writer))?)
 }
 
 /// Each step runs even if an earlier one failed, so a partial setup is always undone.
@@ -295,7 +299,15 @@ where
             .toasts
             .retain(|toast| toast.shown_at.elapsed() < toast.lifetime());
 
-        terminal.draw(|f| ui::render(f, model))?;
+        let started = Instant::now();
+        let mut drawing = Duration::ZERO;
+        terminal.draw(|f| {
+            ui::render(f, model);
+            drawing = started.elapsed();
+        })?;
+        if let Some(note) = frame_note(drawing, started.elapsed()) {
+            debug_log(&note);
+        }
 
         if event::poll(POLL_INTERVAL)?
             && let Event::Key(key) = event::read()?
@@ -313,6 +325,21 @@ where
             }
         }
     }
+}
+
+/// A frame this long or longer is noted in the debug log.
+const SLOW_FRAME: Duration = Duration::from_millis(16);
+
+/// The debug-log note for a frame that took `total`, of which `drawing` went
+/// into building it and the rest into writing it to the terminal.
+fn frame_note(drawing: Duration, total: Duration) -> Option<String> {
+    (total >= SLOW_FRAME).then(|| {
+        format!(
+            "slow frame: {} ms drawing, {} ms writing",
+            drawing.as_millis(),
+            total.saturating_sub(drawing).as_millis()
+        )
+    })
 }
 
 /// The most events read between two frames, so a flood of input still lets a
@@ -548,6 +575,16 @@ mod tests {
                 (KeyOutcome::Continue, 1)
             );
             assert_eq!(rest.len(), 201 - (MAX_EVENTS_PER_FRAME - 1));
+        }
+
+        #[test]
+        fn a_slow_frame_is_noted_with_its_drawing_and_writing_time() {
+            let ms = Duration::from_millis;
+            assert_eq!(frame_note(ms(10), ms(15)), None);
+            assert_eq!(
+                frame_note(ms(20), ms(23)),
+                Some("slow frame: 20 ms drawing, 3 ms writing".to_string())
+            );
         }
 
         #[test]
