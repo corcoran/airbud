@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use crate::logic::errors::What;
 
 /// The log holds at most this many entries; the oldest are dropped.
 pub const KEPT: usize = 100;
+
+/// The same toast is not raised again within this time. A repeat after a
+/// longer quiet gap starts a new episode.
+pub const TOAST_AGAIN_AFTER: Duration = Duration::minutes(5);
 
 pub struct ErrorEntry {
     pub at: DateTime<Utc>,
@@ -16,6 +20,9 @@ pub struct ErrorEntry {
     pub count: u32,
     pub seen: bool,
     pub toasted_at: Option<DateTime<Utc>>,
+    /// Whether the latest record was the first, or came `TOAST_AGAIN_AFTER`
+    /// or more after the one before it.
+    pub new_episode: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +55,7 @@ impl ErrorLog {
             Some(i) => {
                 let mut e = self.entries.remove(i);
                 e.count += 1;
+                e.new_episode = at - e.at >= TOAST_AGAIN_AFTER;
                 e
             }
             None => ErrorEntry {
@@ -59,11 +67,14 @@ impl ErrorLog {
                 count: 1,
                 seen: false,
                 toasted_at: None,
+                new_episode: true,
             },
         };
         entry.at = at;
         entry.transient = transient;
-        entry.seen = false;
+        if entry.new_episode {
+            entry.seen = false;
+        }
         self.entries.insert(0, entry);
         self.entries.truncate(KEPT);
         &mut self.entries[0]
@@ -108,8 +119,44 @@ mod tests {
         assert_eq!(top.what.text, "the DAG list");
         assert_eq!(top.count, 2);
         assert_eq!(top.at, t(2));
-        assert!(!top.seen);
+        assert!(top.seen, "a repeat soon after keeps what you saw");
+        assert_eq!(log.unseen(), 0);
+    }
+
+    #[test]
+    fn a_repeat_in_a_new_episode_is_unseen_again() {
+        let mut log = ErrorLog::default();
+        let gap = TOAST_AGAIN_AFTER.num_seconds();
+        log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
+        log.mark_seen();
+        log.record(t(gap), 0, what("the DAG list"), "timed out".into(), true);
+        assert!(!log.entries()[0].seen);
         assert_eq!(log.unseen(), 1);
+        log.record(
+            t(gap + 1),
+            0,
+            what("the DAG list"),
+            "timed out".into(),
+            true,
+        );
+        assert!(
+            !log.entries()[0].seen,
+            "a repeat keeps an unseen entry unseen"
+        );
+    }
+
+    #[test]
+    fn a_repeat_after_a_quiet_gap_starts_a_new_episode() {
+        let mut log = ErrorLog::default();
+        let gap = TOAST_AGAIN_AFTER.num_seconds();
+        let mut record = |secs| {
+            log.record(t(secs), 0, what("a"), "x".into(), false)
+                .new_episode
+        };
+        assert!(record(0), "the first time");
+        assert!(!record(15));
+        assert!(!record(15 + gap - 1));
+        assert!(record(15 + 2 * gap - 1), "a gap of five minutes");
     }
 
     #[test]

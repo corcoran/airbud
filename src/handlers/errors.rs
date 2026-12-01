@@ -1,16 +1,12 @@
 //! Records every failed request and decides whether it earns a toast, and
 //! toasts a request that is slow to answer.
 
-use chrono::Duration;
-
 use crate::airflow::client::ClientError;
 use crate::logic::errors::{describe, reason, transient};
 use crate::logic::startup::CheckReport;
-use crate::model::{Model, Toast};
+use crate::model::errors::TOAST_AGAIN_AFTER;
+use crate::model::{Model, Screen, Toast};
 use crate::services::instance::RequestKey;
-
-/// The same toast is not raised again within this time.
-pub const TOAST_AGAIN_AFTER: Duration = Duration::minutes(5);
 
 /// Records a failed request and raises a toast when it earns one. Call it
 /// before the response is applied: the refresh rule reads `stale` as it was
@@ -37,7 +33,7 @@ pub fn note_failure(
         .record(now, instance, what, why.clone(), transient(error));
     let recently =
         |t: Option<chrono::DateTime<chrono::Utc>>| t.is_some_and(|t| now - t < TOAST_AGAIN_AFTER);
-    let toast = match request {
+    match request {
         // The startup panel, the details line and these
         // handlers already say it.
         RequestKey::Check
@@ -49,11 +45,15 @@ pub fn note_failure(
                 .instances
                 .get(instance)
                 .is_some_and(|i| i.last_refreshed.is_some() && !i.stale);
-            if !starts_failing {
+            if !starts_failing || recently(entry.toasted_at) {
                 return;
             }
-            entry.toasted_at = Some(now);
-            Toast::error(format!("Couldn't load {text}: {why}."))
+        }
+        // Parts of the DAG list refresh fail again on every refresh.
+        RequestKey::ImportErrors | RequestKey::DagRuns | RequestKey::Failures24h => {
+            if !entry.new_episode {
+                return;
+            }
         }
         _ if background => {
             if recently(model.errors.last_background_toast) {
@@ -69,16 +69,18 @@ pub fn note_failure(
             if recently(entry.toasted_at) {
                 return;
             }
-            entry.toasted_at = Some(now);
-            let place = if instance == model.selected {
-                String::new()
-            } else {
-                format!(" on {name}")
-            };
-            Toast::error(format!("Couldn't load {text}{place}: {why}."))
         }
+    }
+    entry.toasted_at = Some(now);
+    let place = if instance == model.selected {
+        String::new()
+    } else {
+        format!(" on {name}")
     };
-    model.ui.toasts.push(toast);
+    model
+        .ui
+        .toasts
+        .push(Toast::error(format!("Couldn't load {text}{place}: {why}.")));
 }
 
 /// Records a failed instance check. The startup panel and the banner already
@@ -101,8 +103,16 @@ pub fn note_check_failure(model: &mut Model, instance: usize, report: &CheckRepo
 
 /// Toasts a request still waiting on Airflow, unless the same instance and
 /// request toasted in the last `TOAST_AGAIN_AFTER`. A slow request is not an
-/// error and is not recorded.
+/// error and is not recorded. Schedule asks for the details of every cron DAG,
+/// so a slow `DagDetails` toasts only while that DAG's view is open.
 pub fn note_slow(model: &mut Model, instance: usize, request: &RequestKey) {
+    if let RequestKey::DagDetails(dag_id) = request {
+        let open = instance == model.selected
+            && matches!(model.nav.base(), Screen::DagDetails { dag_id: d, .. } if d == dag_id);
+        if !open {
+            return;
+        }
+    }
     let now = model.now;
     let key = (instance, describe(request).text);
     let toasts = &mut model.errors.slow_toasts;
@@ -236,6 +246,55 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_on_another_instance_names_it() {
+        let mut m = model();
+        loaded(&mut m, 1);
+        fail(&mut m, 1, RequestKey::RefreshDagList, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the DAG list on b: timed out after 30 s."
+        );
+    }
+
+    #[test]
+    fn a_flapping_refresh_toasts_once_in_five_minutes() {
+        let mut m = model();
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        m.now += Duration::seconds(15);
+        loaded(&mut m, 0);
+        m.now += Duration::seconds(15);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        m.now += TOAST_AGAIN_AFTER;
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
+    }
+
+    #[test]
+    fn a_refresh_part_failing_on_every_refresh_toasts_once() {
+        for part in [
+            RequestKey::ImportErrors,
+            RequestKey::DagRuns,
+            RequestKey::Failures24h,
+        ] {
+            let mut m = model();
+            for _ in 0..60 {
+                loaded(&mut m, 0);
+                fail(&mut m, 0, part.clone(), false);
+                m.now += Duration::seconds(15);
+            }
+            assert_eq!(m.ui.toasts.len(), 1, "{part:?}");
+            assert_eq!(m.errors.entries()[0].count, 60, "{part:?}");
+            m.now += TOAST_AGAIN_AFTER;
+            fail(&mut m, 0, part.clone(), false);
+            assert_eq!(m.ui.toasts.len(), 2, "a new episode after a quiet gap");
+        }
+    }
+
+    #[test]
     fn an_error_on_another_instance_names_it() {
         let mut m = model();
         fail(&mut m, 1, event_log(), false);
@@ -289,6 +348,39 @@ mod tests {
         m.now += Duration::minutes(1);
         slow(&mut m, 0, event_log());
         assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
+    }
+
+    #[test]
+    fn a_slow_dag_details_load_toasts_only_on_that_dags_view() {
+        use crate::model::{GridCursor, Screen};
+        let details = || RequestKey::DagDetails("d".into());
+        let view = |dag_id: &str| Screen::DagDetails {
+            dag_id: dag_id.into(),
+            cursor: GridCursor::None,
+            scroll: 0,
+        };
+        let mut m = model();
+        slow(&mut m, 0, details());
+        assert!(
+            m.ui.toasts.is_empty(),
+            "Schedule loads details nobody opened"
+        );
+        m.nav.push(view("other"));
+        slow(&mut m, 0, details());
+        assert!(m.ui.toasts.is_empty(), "another DAG's view");
+        slow(&mut m, 1, RequestKey::DagDetails("other".into()));
+        assert!(
+            m.ui.toasts.is_empty(),
+            "the same DAG id on another instance"
+        );
+        m.nav.pop();
+        m.nav.push(view("d"));
+        slow(&mut m, 0, details());
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Still waiting on Airflow for the details of d…"
+        );
     }
 
     #[test]
