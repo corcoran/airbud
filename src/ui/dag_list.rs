@@ -255,10 +255,25 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                 .as_ref()
                 .filter(|m| m.field == MatchField::Id)
                 .map_or(&[][..], |m| m.positions.as_slice());
+            // A display-name match lights the name cell, or else gets a `↳` line
+            let name_in_cell = match (row, found) {
+                (ListRow::Dag(dag), Some(m)) if m.field == MatchField::DisplayName => dag
+                    .display_name
+                    .as_deref()
+                    .and_then(|name| name_marks(name, &m.positions, &cols)),
+                _ => None,
+            };
             match row {
                 ListRow::Dag(row) => {
-                    let found = found.as_ref();
-                    lines.push(row_line(row, &cols, model, is_selected, width, found));
+                    lines.push(row_line(
+                        row,
+                        &cols,
+                        model,
+                        is_selected,
+                        width,
+                        id_marks,
+                        name_in_cell.as_deref().unwrap_or_default(),
+                    ));
                 }
                 ListRow::BrokenFile { file, .. } => {
                     lines.push(broken_file_line(file, &cols, is_selected, width, id_marks));
@@ -277,12 +292,11 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             }
             if let (ListRow::Dag(row), Some(found)) = (row, found) {
                 let field = match found.field {
-                    MatchField::Id => None,
-                    MatchField::DisplayName => row
-                        .display_name
-                        .as_deref()
-                        .filter(|name| name_marks(name, &found.positions, &cols).is_none()),
+                    MatchField::DisplayName if name_in_cell.is_none() => {
+                        row.display_name.as_deref()
+                    }
                     MatchField::Description => row.description.as_deref(),
+                    MatchField::Id | MatchField::DisplayName => None,
                 };
                 if let Some(text) = field {
                     lines.push(match_detail(text, &found.positions, width));
@@ -586,24 +600,19 @@ fn state_style(color: StateColor) -> Style {
     Style::new().fg(theme::color(color))
 }
 
+/// `id_marks` are matched letters of the DAG id, as `RowMatch` gives them.
+/// `name_in_cell` are matched characters of the name cell.
 fn row_line<'a>(
     row: &DagRow,
     cols: &Columns,
     model: &Model,
     selected: bool,
     width: usize,
-    found: Option<&RowMatch>,
+    id_marks: &[u32],
+    name_in_cell: &[usize],
 ) -> Line<'a> {
     let dim = |style: Style| if row.paused { theme::SECONDARY } else { style };
     let mut spans: Vec<Span> = Vec::new();
-    let marks = found
-        .filter(|m| m.field == MatchField::Id)
-        .map_or(&[][..], |m| m.positions.as_slice());
-    let name_in_cell = found
-        .filter(|m| m.field == MatchField::DisplayName)
-        .zip(row.display_name.as_deref())
-        .and_then(|(m, name)| name_marks(name, &m.positions, cols))
-        .unwrap_or_default();
     let mut bar_marks = Vec::new();
 
     let (mark, mark_style) = match row.group {
@@ -620,7 +629,7 @@ fn row_line<'a>(
     } else {
         Style::new()
     };
-    let in_cell = cell_marks(marks, &row.dag_id, cols.id);
+    let in_cell = cell_marks(id_marks, &row.dag_id, cols.id);
     bar_marks.extend(in_cell.iter().map(|at| MARK + at));
     spans.extend(marked(&cell(&row.dag_id, cols.id), &in_cell, dim(id_style)));
     if cols.schedule {
@@ -649,7 +658,7 @@ fn row_line<'a>(
         bar_marks.extend(name_in_cell.iter().map(|at| start + at));
         spans.extend(marked(
             &cell(&name, cols.name),
-            &name_in_cell,
+            name_in_cell,
             dim(Style::new()),
         ));
     }
