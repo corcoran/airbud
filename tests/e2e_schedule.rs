@@ -8,7 +8,12 @@ use airbud::dev::pty::Tui;
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
+/// For screens and keys.
 const WAIT: Duration = Duration::from_secs(30);
+/// For what the Schedule tab loads after it opens: runs, day counts, first
+/// runs and time zones. Most of it waits behind every other call in the app's
+/// background lane, so on a busy machine it takes minutes.
+const LOADS: Duration = Duration::from_secs(180);
 
 fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
     spawn_wide(name, 140)
@@ -56,7 +61,7 @@ fn today_shows_now_line_and_failure() {
     tui.wait_for("15 min per cell", WAIT).unwrap();
     tui.wait_for("now ", WAIT).unwrap();
     tui.wait_for("reports_ingest", WAIT).unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("█ ran"), "{screen}");
     assert!(screen.contains("Tab daily"), "{screen}");
@@ -81,9 +86,9 @@ fn enter_opens_exactly_the_highlighted_dag_and_esc_comes_back() {
     let (mut tui, cache) = spawn("today-enter");
     tui.wait_for("failing now", WAIT).unwrap();
     tui.send("2").unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     // Let the answers reorder the rows before picking one
-    tui.wait_gone("time zone loading", WAIT).unwrap();
+    tui.wait_gone("time zone loading", LOADS).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     tui.send("Down Down Down").unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -119,43 +124,36 @@ fn today_rows_keep_their_order_when_the_window_moves() {
     let (mut tui, cache) = spawn("today-order");
     tui.wait_for("failing now", WAIT).unwrap();
     tui.send("2").unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     tui.wait_for("weather_6h", WAIT).unwrap();
-    let names = |tui: &Tui| -> Vec<String> { (0..16).map(|n| row_name(tui, n)).collect() };
-    // The order settles once every zone is known
-    let mut before = names(&tui);
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(500));
-        let now = names(&tui);
-        let settled = now == before && !tui.screen().contains('~');
-        before = now;
-        if settled {
-            break;
-        }
-    }
+    let before = settled_names(&tui, 16);
     assert!(before.iter().all(|n| !n.is_empty()), "{}", tui.screen());
-    assert!(!tui.screen().contains('~'), "{}", tui.screen());
     tui.send("Right Right").unwrap();
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(names(&tui), before, "{}", tui.screen());
+    let after: Vec<String> = (0..16).map(|n| row_name(&tui, n)).collect();
+    assert_eq!(after, before, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
 
 /// The DAG names on the first `rows` rows, once two reads half a second apart
-/// agree and no zone is still loading.
+/// agree and no zone is still loading. The order changes as zones arrive.
 fn settled_names(tui: &Tui, rows: usize) -> Vec<String> {
     let names = |tui: &Tui| -> Vec<String> { (0..rows).map(|n| row_name(tui, n)).collect() };
+    let deadline = std::time::Instant::now() + LOADS;
     let mut before = names(tui);
-    for _ in 0..40 {
+    loop {
         std::thread::sleep(Duration::from_millis(500));
         let now = names(tui);
-        let settled = now == before && !tui.screen().contains('~');
-        before = now;
-        if settled {
-            break;
+        if now == before && !tui.screen().contains('~') {
+            return now;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not settled:\n{}",
+            tui.screen()
+        );
+        before = now;
     }
-    before
 }
 
 #[test]
@@ -164,13 +162,13 @@ fn today_and_week_list_the_dags_in_one_order() {
     let (mut tui, cache) = spawn("today-week-order");
     tui.wait_for("failing now", WAIT).unwrap();
     tui.send("2").unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     tui.wait_for("weather_6h", WAIT).unwrap();
     let today = settled_names(&tui, 18);
     assert!(today.iter().all(|n| !n.is_empty()), "{}", tui.screen());
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Daily", WAIT).unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     assert_eq!(settled_names(&tui, 18), today, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -200,11 +198,11 @@ fn week_shows_planted_cases() {
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Daily", WAIT).unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     // The seeded gap: three hours of weather_hourly are missing on one day
-    tui.wait_for("21 ○3", WAIT).unwrap();
+    tui.wait_for("21 ○3", LOADS).unwrap();
     // reports_ingest failed on several days; its zone has to load first
-    tui.wait_for("06:00 ✗", WAIT).unwrap();
+    tui.wait_for("06:00 ✗", LOADS).unwrap();
     let screen = tui.screen();
     for line in ["weather_hourly", "reports_ingest"] {
         assert!(screen.contains(line), "{screen}");
@@ -232,7 +230,7 @@ fn week_expects_nothing_before_a_dags_first_run() {
         let line = screen.lines().find(|l| l.contains("retry_demo"));
         line.unwrap_or("").to_string()
     };
-    let deadline = std::time::Instant::now() + WAIT;
+    let deadline = std::time::Instant::now() + LOADS;
     while {
         let r = row(&tui);
         r.is_empty() || r.contains('…') || r.contains("0 ○")
@@ -266,7 +264,7 @@ fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
         let line = screen.lines().find(|l| l.contains("pacific_prices"));
         line.unwrap_or("").to_string()
     };
-    let deadline = std::time::Instant::now() + WAIT;
+    let deadline = std::time::Instant::now() + LOADS;
     while {
         let r = row(&tui);
         r.is_empty()
@@ -291,7 +289,7 @@ fn a_burst_of_down_keys_on_week_lands_on_the_right_row() {
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Daily", WAIT).unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     let names = settled_names(&tui, 8);
     for _ in 0..5 {
         tui.send("Down").unwrap();
@@ -347,7 +345,7 @@ fn today_at_80_by_24_keeps_off_the_right_border() {
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.wait_for("reports_ingest", WAIT).unwrap();
-    tui.wait_gone("loading…", WAIT).unwrap();
+    tui.wait_gone("loading…", LOADS).unwrap();
     let screen = tui.screen();
     let lines: Vec<&str> = screen.lines().collect();
     let top = lines
