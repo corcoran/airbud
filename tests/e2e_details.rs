@@ -2,7 +2,7 @@
 //! Needs the demo Airflow: run `demo/up.sh` first.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airbud::dev::pty::Tui;
 
@@ -465,18 +465,39 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+/// The failing count on `name`'s row of the startup panel.
+fn failing_on(screen: &str, name: &str) -> Option<usize> {
+    let row = screen.lines().find(|l| l.contains(&format!("✓ {name} ")))?;
+    row.split(", ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 #[test]
 #[ignore]
 fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
     let (mut tui, cache) = spawn_two("switch-lines");
     tui.wait_for("↳ load_rows", WAIT).unwrap();
-    // The other instance's list comes in with its startup check
-    std::thread::sleep(Duration::from_secs(2));
+    tui.send("S").unwrap();
+    // Until its runs come in, demo2 counts only the demo's broken file
+    let deadline = Instant::now() + WAIT;
+    while failing_on(&tui.screen(), "demo2").is_none_or(|n| n < 2) {
+        assert!(Instant::now() < deadline, "{}", tui.screen());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    tui.send("Esc").unwrap();
+    tui.wait_gone("demo2", WAIT).unwrap();
+    let pressed = Instant::now();
     tui.send("i").unwrap();
     tui.wait_for("demo2", WAIT).unwrap();
     tui.wait_gone("↳ load_rows", WAIT).unwrap();
-    // Well before the new instance's first refresh, 15 s after the switch
-    tui.wait_for("↳ load_rows", Duration::from_secs(6)).unwrap();
+    // demo2's first refresh starts 15 s after the switch, so lines by 12 s
+    // were asked for by the switch
+    let left = Duration::from_secs(12).saturating_sub(pressed.elapsed());
+    tui.wait_for("↳ load_rows", left).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
