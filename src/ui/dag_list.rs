@@ -117,6 +117,16 @@ fn cell_marks(positions: &[u32], text: &str, width: usize) -> Vec<usize> {
         .collect()
 }
 
+/// The matched letters of a display name inside the name cell, when the
+/// column shows and none of them is cut off. `None` means the `↳` line shows them.
+fn name_marks(name: &str, positions: &[u32], cols: &Columns) -> Option<Vec<usize>> {
+    if cols.name == 0 {
+        return None;
+    }
+    let marks = cell_marks(positions, name, cols.name);
+    (marks.len() == positions.len()).then_some(marks)
+}
+
 /// `text` in `style`, with the characters at `marks` in `theme::MATCH`.
 fn marked(text: &str, marks: &[usize], style: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
@@ -247,7 +257,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                 .map_or(&[][..], |m| m.positions.as_slice());
             match row {
                 ListRow::Dag(row) => {
-                    lines.push(row_line(row, &cols, model, is_selected, width, id_marks));
+                    let found = found.as_ref();
+                    lines.push(row_line(row, &cols, model, is_selected, width, found));
                 }
                 ListRow::BrokenFile { file, .. } => {
                     lines.push(broken_file_line(file, &cols, is_selected, width, id_marks));
@@ -267,7 +278,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             if let (ListRow::Dag(row), Some(found)) = (row, found) {
                 let field = match found.field {
                     MatchField::Id => None,
-                    MatchField::DisplayName => row.display_name.as_deref(),
+                    MatchField::DisplayName => row
+                        .display_name
+                        .as_deref()
+                        .filter(|name| name_marks(name, &found.positions, &cols).is_none()),
                     MatchField::Description => row.description.as_deref(),
                 };
                 if let Some(text) = field {
@@ -479,17 +493,23 @@ fn broken_file_line<'a>(
         spans.push(Span::styled("—", theme::SECONDARY));
     }
     if selected {
-        return selected_bar(&spans, width, &in_cell);
+        let marks: Vec<usize> = in_cell.iter().map(|at| MARK + at).collect();
+        return selected_bar(&spans, width, &marks);
     }
     Line::from(spans)
 }
 
 /// The cursor row as one reversed bar. Reversing each coloured span would
-/// paint a patchwork. Matched letters of the id cell at `id_marks` keep `theme::MATCH`.
-fn selected_bar<'a>(spans: &[Span], width: usize, id_marks: &[usize]) -> Line<'a> {
+/// paint a patchwork. The characters at `marks`, counted from the start of the
+/// row, keep `theme::MATCH`.
+fn selected_bar<'a>(spans: &[Span], width: usize, marks: &[usize]) -> Line<'a> {
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-    let marks: Vec<usize> = id_marks.iter().map(|at| MARK + at).collect();
-    Line::from(marked(&format!("{text:<width$}"), &marks, theme::SELECTED))
+    Line::from(marked(&format!("{text:<width$}"), marks, theme::SELECTED))
+}
+
+/// How many characters `spans` take up.
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
 }
 
 fn import_detail<'a>(line: Option<u32>, message: &str, width: usize) -> Line<'a> {
@@ -572,10 +592,19 @@ fn row_line<'a>(
     model: &Model,
     selected: bool,
     width: usize,
-    marks: &[u32],
+    found: Option<&RowMatch>,
 ) -> Line<'a> {
     let dim = |style: Style| if row.paused { theme::SECONDARY } else { style };
     let mut spans: Vec<Span> = Vec::new();
+    let marks = found
+        .filter(|m| m.field == MatchField::Id)
+        .map_or(&[][..], |m| m.positions.as_slice());
+    let name_in_cell = found
+        .filter(|m| m.field == MatchField::DisplayName)
+        .zip(row.display_name.as_deref())
+        .and_then(|(m, name)| name_marks(name, &m.positions, cols))
+        .unwrap_or_default();
+    let mut bar_marks = Vec::new();
 
     let (mark, mark_style) = match row.group {
         DagGroup::FailingNow => ("✗", theme::PRODUCTION),
@@ -592,6 +621,7 @@ fn row_line<'a>(
         Style::new()
     };
     let in_cell = cell_marks(marks, &row.dag_id, cols.id);
+    bar_marks.extend(in_cell.iter().map(|at| MARK + at));
     spans.extend(marked(&cell(&row.dag_id, cols.id), &in_cell, dim(id_style)));
     if cols.schedule {
         spans.push(Span::styled(
@@ -615,7 +645,13 @@ fn row_line<'a>(
             .as_deref()
             .map(one_line)
             .unwrap_or_default();
-        spans.push(Span::styled(cell(&name, cols.name), dim(Style::new())));
+        let start = spans_width(&spans);
+        bar_marks.extend(name_in_cell.iter().map(|at| start + at));
+        spans.extend(marked(
+            &cell(&name, cols.name),
+            &name_in_cell,
+            dim(Style::new()),
+        ));
     }
     if cols.tags {
         if row.group == DagGroup::RecoveredRecently {
@@ -624,9 +660,8 @@ fn row_line<'a>(
                 dim(theme::WARNING),
             ));
         }
-        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
         let tags = row.tags.join(" ");
-        let room = width.saturating_sub(used);
+        let room = width.saturating_sub(spans_width(&spans));
         if tags.chars().count() > room {
             spans.push(Span::styled(fit(&tags, room), theme::SECONDARY));
         } else {
@@ -634,7 +669,7 @@ fn row_line<'a>(
         }
     }
     if selected {
-        return selected_bar(&spans, width, &in_cell);
+        return selected_bar(&spans, width, &bar_marks);
     }
     Line::from(spans)
 }
@@ -1669,6 +1704,44 @@ mod tests {
         let at = x + "↳ Projects prices for the ".chars().count() as u16;
         assert_eq!(b[(at, y)].bg, Color::Yellow);
         assert_eq!(b[(at - 2, y)].fg, theme::GRAY);
+    }
+
+    #[test]
+    fn a_display_name_match_lights_the_name_column_and_has_no_line() {
+        let m = kept(named(), "vendor");
+        let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "Raw vendor ingestion");
+        let at = x + "Raw ".len() as u16;
+        for i in 0..6 {
+            assert_eq!(b[(at + i, y)].bg, Color::Yellow, "at {i}");
+        }
+        assert_ne!(b[(at + 6, y)].bg, Color::Yellow, "after the match");
+        assert!(
+            b[(at + 7, y)].modifier.contains(Modifier::REVERSED),
+            "the cursor row is still one bar"
+        );
+        let out = body(&m, 160, 30);
+        assert!(!out.contains("↳ Raw vendor ingestion"), "{out}");
+    }
+
+    #[test]
+    fn a_hidden_name_column_falls_back_to_the_line() {
+        let out = body(&kept(named(), "vendor"), 80, 24);
+        assert!(!header_of(&out).contains("name"), "{out}");
+        assert!(out.contains("↳ Raw vendor ingestion"), "{out}");
+    }
+
+    #[test]
+    fn a_match_cut_off_in_the_column_falls_back_to_the_line() {
+        let m = kept(named(), "kept");
+        let out = body(&m, 160, 30);
+        assert!(
+            out.contains("↳ Forecast sync from production into staging, kept long"),
+            "{out}"
+        );
+        let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "Forecast sync from production into stag…");
+        assert!((x..x + 41).all(|c| b[(c, y)].bg != Color::Yellow));
     }
 
     #[test]
