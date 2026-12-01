@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::airflow::client::ClientError;
+use crate::airflow::v1::REQUEST_TIMEOUT;
 use crate::logic::format::clock;
 use crate::logic::startup::{CheckError, CheckStep, failure_message};
 use crate::model::InstanceStatus;
@@ -88,12 +89,13 @@ fn login_message(error: &ClientError, target: &Target) -> String {
     )
 }
 
-fn short_phrase(error: &ClientError) -> String {
+pub fn short_phrase(error: &ClientError) -> String {
     match error {
         ClientError::Unauthorized => "Airflow rejected the login".to_string(),
         ClientError::Forbidden => "Airflow refused access".to_string(),
         ClientError::NotFound => "Airflow doesn't have that page".to_string(),
         ClientError::Http { status, .. } => format!("Airflow returned an error (HTTP {status})"),
+        ClientError::Timeout => format!("timed out after {} s", REQUEST_TIMEOUT.as_secs()),
         ClientError::Network(_) => "can't reach Airflow".to_string(),
         ClientError::Decode(_) => "Airflow sent something unexpected".to_string(),
         ClientError::Unbounded => "the app refused to send an unbounded request".to_string(),
@@ -150,6 +152,13 @@ mod tests {
             panel_banner("the XCom keys", &ClientError::Forbidden, &T),
             "Couldn't load the XCom keys: Airflow refused access."
         );
+    }
+
+    #[test]
+    fn a_timeout_says_how_long_it_waited() {
+        let text = partial_banner(&ClientError::Timeout, &T);
+        assert!(text.contains("timed out after 30 s"), "{text}");
+        assert!(!text.contains("can't reach"), "{text}");
     }
 
     #[test]

@@ -20,6 +20,7 @@ use super::types::{
 };
 
 const PAGE: u32 = 100;
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ERROR_BODY: usize = 2048;
 
 /// Keeps error text short: a gateway's HTML error page can be huge.
@@ -40,6 +41,14 @@ pub struct V1Client {
     auth: Auth,
 }
 
+fn net_error(e: reqwest::Error) -> ClientError {
+    if e.is_timeout() {
+        ClientError::Timeout
+    } else {
+        ClientError::Network(e.to_string())
+    }
+}
+
 fn login_err(e: LoginError) -> ClientError {
     ClientError::Login(e)
 }
@@ -48,8 +57,12 @@ impl V1Client {
     /// `base_url` is the server root. The client appends `/api/v1`.
     /// With `Auth::Mwaa` the host comes from the session and `base_url` is unused.
     pub fn new(base_url: Url, auth: Auth) -> V1Client {
+        V1Client::with_timeout(base_url, auth, REQUEST_TIMEOUT)
+    }
+
+    pub fn with_timeout(base_url: Url, auth: Auth, timeout: Duration) -> V1Client {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(timeout)
             .build()
             .expect("reqwest client builds with default TLS settings");
         V1Client {
@@ -80,7 +93,7 @@ impl V1Client {
     }
 
     async fn send(&self, req: RequestBuilder) -> Result<Vec<u8>, ClientError> {
-        let net = |e: reqwest::Error| ClientError::Network(e.to_string());
+        let net = net_error;
         let req = req.build().map_err(net)?;
         let sent_cookie = req
             .headers()
@@ -105,10 +118,7 @@ impl V1Client {
             resp = self.http.execute(again).await.map_err(net)?;
         }
         let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let body = resp.bytes().await.map_err(net_error)?;
         match status {
             s if s.is_success() => Ok(body.to_vec()),
             StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized),
@@ -511,6 +521,25 @@ mod tests {
             task_id: "load_rows".into(),
             map_index,
         }
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_is_a_timeout_not_a_network_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/health"))
+            .respond_with(json_body(HEALTH).set_delay(std::time::Duration::from_millis(300)))
+            .mount(&server)
+            .await;
+        let c = V1Client::with_timeout(
+            Url::parse(&server.uri()).unwrap(),
+            Auth::Basic {
+                username: "admin".into(),
+                password: "admin".into(),
+            },
+            std::time::Duration::from_millis(100),
+        );
+        assert_eq!(c.health().await.unwrap_err(), ClientError::Timeout);
     }
 
     #[tokio::test]

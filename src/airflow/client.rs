@@ -80,6 +80,8 @@ pub enum ClientError {
         status: u16,
         body: String,
     },
+    /// The request ran past `REQUEST_TIMEOUT`.
+    Timeout,
     Network(String),
     Decode(String),
     Login(LoginError),
@@ -95,6 +97,7 @@ impl fmt::Display for ClientError {
             Self::Forbidden => write!(f, "You are not allowed to read that (403)."),
             Self::NotFound => write!(f, "Airflow does not have that (404)."),
             Self::Http { status, body } => write!(f, "Airflow answered {status}: {body}"),
+            Self::Timeout => write!(f, "Airflow did not answer in time."),
             Self::Network(e) => write!(f, "Could not reach Airflow: {e}"),
             Self::Decode(e) => write!(f, "Airflow sent something unexpected: {e}"),
             Self::Login(e) => write!(f, "Login failed: {e}"),

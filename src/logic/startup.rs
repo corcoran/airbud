@@ -65,6 +65,10 @@ fn to_check_error(mwaa: bool, err: &ClientError) -> CheckError {
             CheckError::ServerError(*status)
         }
         ClientError::Http { status, .. } => CheckError::Refused(*status),
+        ClientError::Timeout if mwaa => {
+            CheckError::Login(LoginError::Unreachable("timed out".to_string()))
+        }
+        ClientError::Timeout => CheckError::Unreachable("timed out".to_string()),
         ClientError::Network(m) if mwaa => CheckError::Login(LoginError::Unreachable(m.clone())),
         ClientError::Network(m) => CheckError::Unreachable(m.clone()),
         ClientError::Decode(_) => CheckError::WrongAnswer,
@@ -82,7 +86,8 @@ fn classify_mwaa(err: &ClientError) -> (CheckStep, CheckError) {
             CheckStep::LoginToken
         }
         ClientError::Login(LoginError::Unreachable(_) | LoginError::Rejected(_))
-        | ClientError::Network(_) => CheckStep::Webserver,
+        | ClientError::Network(_)
+        | ClientError::Timeout => CheckStep::Webserver,
         _ => CheckStep::Api,
     };
     (step, to_check_error(true, err))
@@ -364,6 +369,13 @@ mod tests {
         );
         assert_eq!(c(ClientError::Network("x".into())).0, CheckStep::Webserver);
         assert_eq!(
+            c(ClientError::Timeout),
+            (
+                CheckStep::Webserver,
+                CheckError::Login(LoginError::Unreachable("timed out".into()))
+            )
+        );
+        assert_eq!(
             c(ClientError::Unauthorized),
             (CheckStep::Api, CheckError::ApiRefused(401))
         );
@@ -375,6 +387,13 @@ mod tests {
 
     #[test]
     fn classifies_plain_errors() {
+        assert_eq!(
+            classify(false, Call::Health, &ClientError::Timeout),
+            (
+                CheckStep::Webserver,
+                CheckError::Unreachable("timed out".into())
+            )
+        );
         assert_eq!(
             classify(false, Call::Health, &ClientError::Network("x".into())),
             (CheckStep::Webserver, CheckError::Unreachable("x".into()))
