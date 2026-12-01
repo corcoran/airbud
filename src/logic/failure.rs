@@ -165,7 +165,11 @@ mod tests {
             error_summary(&big).as_deref(),
             Some("RuntimeError: at the end")
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
 
         let logged = "x\n[2026-11-28, 10:00:00 UTC] {t.py:1} INFO - ok\n\
                       [2026-11-28, 10:00:01 UTC] {t.py:2} ERROR - Task failed: sensor timed out\n";

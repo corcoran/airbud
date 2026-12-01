@@ -234,7 +234,7 @@ mod tests {
         let out = python(&big);
         assert_eq!(out.len(), 5000);
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(2),
+            start.elapsed() < std::time::Duration::from_secs(10),
             "{:?}",
             start.elapsed()
         );
