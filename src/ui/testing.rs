@@ -95,12 +95,19 @@ pub fn ti(task: &str, map_index: i64, state: &str) -> crate::airflow::types::Tas
 /// three instances), one failed run `r1`, and an empty outbox.
 #[cfg(test)]
 pub fn details_model() -> crate::model::Model {
+    details_model_for(
+        "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n",
+    )
+}
+
+/// `details_model` on the first instance of `yaml`.
+#[cfg(test)]
+pub fn details_model_for(yaml: &str) -> crate::model::Model {
     use crate::config::Config;
     use crate::handlers::responses::apply;
     use crate::model::Model;
     use crate::services::instance::{Response, ResponseBody};
 
-    let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
     let config = Config::from_yaml(yaml, &|_| None).unwrap();
     let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
     m.now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 28, 9, 10, 0).unwrap();

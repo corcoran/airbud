@@ -645,6 +645,23 @@ mod tests {
     }
 
     #[test]
+    fn switching_instance_gives_the_focus_back_to_the_grid() {
+        let two = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        for (code, mods) in [
+            (KeyCode::Char('i'), KeyModifiers::NONE),
+            (KeyCode::Char('2'), KeyModifiers::ALT),
+        ] {
+            let mut m = crate::ui::testing::details_model_for(two);
+            on_fan(&mut m);
+            press(&mut m, KeyCode::Tab);
+            assert_eq!(m.ui.instance_list, Some(0));
+            handle_key(&mut m, KeyEvent::new(code, mods));
+            assert_eq!(m.selected, 1, "{code:?}");
+            assert_eq!(m.ui.instance_list, None, "{code:?}");
+        }
+    }
+
+    #[test]
     fn reset_panel_clears_the_list_focus() {
         let mut m = model();
         m.ui.instance_list = Some(1);

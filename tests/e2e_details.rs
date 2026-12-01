@@ -222,6 +222,12 @@ fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
     let screen = tui.screen();
     assert!(!screen.contains("PgUp/PgDn scroll"), "{screen}");
     assert!(screen.contains("PgUp/PgDn page"), "{screen}");
+    // Twelve rows do not fit: End scrolls the heading away, Home brings it back
+    tui.send("End").unwrap();
+    tui.wait_for("item=12", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+    tui.send("Home").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
     tui.send("Esc").unwrap();
     tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
