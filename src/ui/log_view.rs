@@ -260,12 +260,14 @@ fn segment(
             *style = style.add_modifier(Modifier::UNDERLINED);
         }
     }
-    // Matches are not reversed, so they read black on yellow on the cursor line too
+    let lit = if cursor {
+        theme::CURRENT_MATCH
+    } else {
+        theme::MATCH
+    };
     for range in matched.iter().filter_map(in_row) {
         for style in &mut styles[range] {
-            *style = style
-                .patch(theme::MATCH)
-                .remove_modifier(Modifier::REVERSED);
+            *style = style.patch(lit).remove_modifier(Modifier::REVERSED);
         }
     }
     let mut spans = Vec::new();
@@ -531,8 +533,8 @@ mod tests {
             assert_eq!(row(y), format!("  {}", &line[from..from + 76]), "row {y}");
         }
         assert_eq!(buf[(1, 21)].fg, Color::Yellow, "the warning style");
-        assert_eq!(buf[(24, 0)].bg, Color::Yellow, "the first match");
-        assert_ne!(buf[(23, 0)].bg, Color::Yellow);
+        assert_eq!(buf[(24, 0)].bg, Color::Cyan, "the first match");
+        assert_ne!(buf[(23, 0)].bg, Color::Cyan);
         assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
     }
 
@@ -606,27 +608,43 @@ mod tests {
         enter(&mut m);
         assert_eq!(m.log.cursor, 5);
         let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
-        let lit = |row: u16, col: u16| buf[(col, row)].bg == Color::Yellow;
-        for row in [5, 7] {
-            assert!((3..7).all(|col| lit(row, col)), "row {row}");
-            assert!(!lit(row, 2) && !lit(row, 7), "row {row}");
+        let bg = |row: u16, col: u16| buf[(col, row)].bg;
+        for (row, color) in [(5, Color::Cyan), (7, Color::Yellow)] {
+            assert!((3..7).all(|col| bg(row, col) == color), "row {row}");
+            assert!(bg(row, 2) != color && bg(row, 7) != color, "row {row}");
         }
         assert_eq!(buf[(3, 7)].fg, Color::Black);
-        assert!(!lit(6, 4));
+        assert_ne!(bg(6, 4), Color::Yellow);
     }
 
     #[test]
-    fn a_match_on_the_cursor_line_stays_black_on_yellow() {
+    fn a_match_on_the_cursor_line_is_black_on_cyan() {
         let mut m = opened(TRACE);
         type_keys(&mut m, "/File");
         enter(&mut m);
         assert_eq!(m.log.cursor, 5);
         let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
         let lit = &buf[(3, 5)];
-        assert_eq!((lit.fg, lit.bg), (Color::Black, Color::Yellow));
+        assert_eq!((lit.fg, lit.bg), (Color::Black, Color::Cyan));
         assert!(!lit.modifier.contains(Modifier::REVERSED));
         assert!(buf[(2, 5)].modifier.contains(Modifier::REVERSED));
         assert!(buf[(7, 5)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_match_on_a_warning_cursor_line_does_not_blend_into_the_bar() {
+        let mut m = opened("host\n*** Reading remote log\n[t] {x.py:2} WARNING - slow disk\n");
+        type_keys(&mut m, "/slow");
+        enter(&mut m);
+        assert_eq!(m.log.cursor, 2);
+        let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
+        let bar = &buf[(2, 2)];
+        assert_eq!(bar.fg, Color::Yellow);
+        assert!(bar.modifier.contains(Modifier::REVERSED));
+        let lit = &buf[(24, 2)];
+        assert_eq!(lit.symbol(), "s");
+        assert_eq!((lit.fg, lit.bg), (Color::Black, Color::Cyan));
+        assert!(!lit.modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
@@ -635,7 +653,7 @@ mod tests {
         type_keys(&mut m, "/x needle");
         enter(&mut m);
         let buf = render_to_buffer(40, 10, |f| render(f, f.area(), &m));
-        let lit = |row: u16, col: u16| buf[(col, row)].bg == Color::Yellow;
+        let lit = |row: u16, col: u16| buf[(col, row)].bg == Color::Cyan;
         assert!(lit(2, 33) && lit(2, 34), "the end of the first row");
         assert!(lit(3, 3) && lit(3, 8), "the continuation row");
         assert!(!lit(2, 32));
@@ -707,8 +725,8 @@ mod tests {
         assert!(rows[3].trim_end().ends_with('…'), "{out}");
         let buf = render_to_buffer(40, 10, |f| render(f, f.area(), &m));
         let at = 1 + 1 + crate::logic::log_search::SLIDE_CONTEXT as u16;
-        assert_eq!(buf[(at, 2)].bg, Color::Yellow, "{out}");
-        assert_ne!(buf[(at - 1, 2)].bg, Color::Yellow, "{out}");
+        assert_eq!(buf[(at, 2)].bg, Color::Cyan, "{out}");
+        assert_ne!(buf[(at - 1, 2)].bg, Color::Cyan, "{out}");
     }
 
     #[test]

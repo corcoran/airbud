@@ -12,6 +12,8 @@ pub const SECONDARY: Style = Style::new().fg(GRAY);
 pub const BORDER: Style = Style::new().fg(GRAY);
 pub const FOCUS: Style = Style::new().fg(Color::Cyan);
 pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+/// A match on the cursor line. It can't be yellow: a WARNING cursor line is a yellow bar.
+pub const CURRENT_MATCH: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 pub const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 
 pub fn color(c: StateColor) -> Color {

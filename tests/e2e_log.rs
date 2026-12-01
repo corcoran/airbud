@@ -438,6 +438,12 @@ fn slash_finds_text_and_n_steps_with_a_count() {
         "the match on the cursor line is not reversed:\n{}",
         tui.screen()
     );
+    assert_eq!(
+        tui.bg_at("attempt"),
+        Some(vt100::Color::Idx(6)),
+        "the match on the cursor line is on cyan:\n{}",
+        tui.screen()
+    );
     tui.send("Enter").unwrap();
     tui.wait_gone("█", WAIT).unwrap();
     tui.wait_for("match 1 of 2", WAIT).unwrap();
