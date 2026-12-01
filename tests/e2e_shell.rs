@@ -475,9 +475,12 @@ fn keys_box_is_contextual() {
     tui.send("Down Enter").unwrap();
     tui.wait_for("L log", Duration::from_secs(10)).unwrap();
     let keys = keys_box(&tui.screen());
-    assert!(!keys.contains("Tab") && !keys.contains("1-4"), "{keys}");
     assert!(
-        keys.contains("Esc back") && keys.contains("? help"),
+        !keys.contains("Tab next tag") && !keys.contains("1-4"),
+        "{keys}"
+    );
+    assert!(
+        keys.contains("Tab instances") && keys.contains("Esc back") && keys.contains("? help"),
         "{keys}"
     );
     tui.send("?").unwrap();
