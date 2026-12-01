@@ -197,6 +197,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `c` | Deployed source code |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
+| `Tab` | Pick a mapped task's instance from the list in the panel (`Tab` or `Esc` goes back) |
 | `PgUp` `PgDn` | Scroll the panel |
 
 **Task log**
