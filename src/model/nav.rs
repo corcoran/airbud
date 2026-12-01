@@ -67,13 +67,14 @@ pub enum Screen {
         /// The row under the cursor, counting from the top.
         scroll_row: usize,
     },
-    /// Every scheduled DAG against the seven days ending at `end_day`. The
-    /// runs are `InstanceState::week`.
+    /// Every scheduled DAG against the days ending at `end_day`, as many as
+    /// `Model::week_day_count`. The runs are `InstanceState::week`.
     Week {
         /// The last day shown, in the display zone. Never after today.
         end_day: NaiveDate,
-        /// The day under the cursor, counting from the left.
-        col: usize,
+        /// The day under the cursor, in days back from `end_day`. Past the
+        /// oldest day shown it is drawn on the oldest; see `Model::week_col`.
+        back: usize,
         /// The row under the cursor, counting from the top.
         scroll_row: usize,
     },
@@ -176,7 +177,7 @@ impl Nav {
             ],
             parked: Screen::Week {
                 end_day: NaiveDate::default(),
-                col: crate::logic::week::DAYS - 1,
+                back: 0,
                 scroll_row: 0,
             },
             schedule_placed: false,

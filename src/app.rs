@@ -262,6 +262,7 @@ where
         model.now = chrono::Utc::now();
         model.tick();
         if let Ok(size) = terminal.size() {
+            model.set_box_width(size.width.saturating_sub(2));
             // The width screens get inside their box
             model.ui.width = match model.nav.base() {
                 Screen::DagDetails { .. } => crate::ui::dag_details::grid_width(size.width),

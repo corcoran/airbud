@@ -951,16 +951,16 @@ mod tests {
 
     #[test]
     fn week_and_today_share_one_order() {
-        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        use crate::logic::week::{Inputs, build_week_rows};
         let dags = mixed();
-        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
-        });
+        let days: Vec<chrono::NaiveDate> = (0..7)
+            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
+            .collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Known("UTC".to_string());
         let counts = |_: &str, _: chrono::NaiveDate| None;
         let inp = Inputs {
-            days,
+            days: &days,
             tz: Tz::UTC,
             now: utc(9, 10),
             late_after_minutes: 10,
@@ -972,6 +972,7 @@ mod tests {
             runs: &runs,
             counts: &counts,
             first_run: &|_| None,
+            expected_count: &crate::logic::week::expected_count,
         };
         let week: Vec<_> = build_week_rows(&inp, &dags)
             .into_iter()
@@ -985,7 +986,7 @@ mod tests {
 
     #[test]
     fn week_and_today_agree_for_weekday_weekly_and_monthly_dags() {
-        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        use crate::logic::week::{Inputs, build_week_rows};
         // 2026-11-28 is a Saturday: the weekday DAG has no run today, and the
         // monthly one has none in the week shown
         let dags = dags_of(&[
@@ -995,15 +996,15 @@ mod tests {
             ("twice", Some("0 7,19 * * *"), false),
             ("daily", Some("30 6 * * *"), false),
         ]);
-        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
-        });
+        let days: Vec<chrono::NaiveDate> = (0..7)
+            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
+            .collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Known("UTC".to_string());
         let counts = |_: &str, _: chrono::NaiveDate| None;
         let week_at = |now| {
             let inp = Inputs {
-                days,
+                days: &days,
                 tz: Tz::UTC,
                 now,
                 late_after_minutes: 10,
@@ -1012,6 +1013,7 @@ mod tests {
                 runs: &runs,
                 counts: &counts,
                 first_run: &|_| None,
+                expected_count: &crate::logic::week::expected_count,
             };
             build_week_rows(&inp, &dags)
                 .into_iter()
@@ -1085,20 +1087,20 @@ mod tests {
 
     #[test]
     fn week_orders_an_unknown_zone_as_utc_too() {
-        use crate::logic::week::{DAYS, Inputs, build_week_rows};
+        use crate::logic::week::{Inputs, build_week_rows};
         let dags = dags_of(&[
             ("seven", Some("0 7 * * *"), false),
             ("six", Some("0 6 * * *"), false),
             ("five", Some("0 5 * * *"), false),
         ]);
-        let days: [chrono::NaiveDate; DAYS] = std::array::from_fn(|i| {
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i as u32).unwrap()
-        });
+        let days: Vec<chrono::NaiveDate> = (0..7)
+            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
+            .collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Loading;
         let counts = |_: &str, _: chrono::NaiveDate| None;
         let inp = Inputs {
-            days,
+            days: &days,
             tz: Tz::UTC,
             now: utc(9, 10),
             late_after_minutes: 10,
@@ -1107,6 +1109,7 @@ mod tests {
             runs: &runs,
             counts: &counts,
             first_run: &|_| None,
+            expected_count: &crate::logic::week::expected_count,
         };
         let week: Vec<_> = build_week_rows(&inp, &dags)
             .into_iter()

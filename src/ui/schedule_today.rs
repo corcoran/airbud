@@ -409,10 +409,10 @@ mod tests {
         render_to_string(w, h, |f| crate::ui::render(f, m))
     }
 
-    /// The rows inside the main box, under the `Today · Week` row.
+    /// The rows inside the main box, under the `Today · Daily` row.
     fn body(m: &Model, w: u16, h: u16) -> String {
         let lines = crate::ui::testing::main_box_lines(&draw(m, w, h));
-        assert_eq!(lines[0], " Today · Week");
+        assert_eq!(lines[0], " Today · Daily");
         lines[1..].join("\n")
     }
 
@@ -421,7 +421,7 @@ mod tests {
         let m = model();
         let full = draw(&m, 120, 30);
         let lines: Vec<&str> = full.lines().collect();
-        assert!(lines[4].starts_with("│ Today · Week"), "{full}");
+        assert!(lines[4].starts_with("│ Today · Daily"), "{full}");
         let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
         assert!(b[(2, 4)].modifier.contains(Modifier::REVERSED), "Today");
         assert!(!b[(10, 4)].modifier.contains(Modifier::REVERSED), "Week");
@@ -465,7 +465,7 @@ mod tests {
         let full = draw(&model(), 150, 30);
         assert_eq!(
             crate::ui::testing::keys_box_rows(&full)[0],
-            "←→ hour  W web UI  +/- zoom  t today  Tab week  ⏎ open run  ↑↓ rows  Esc back  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit"
+            "←→ hour  W web UI  +/- zoom  t today  Tab daily  ⏎ open run  ↑↓ rows  Esc back  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit"
         );
     }
 

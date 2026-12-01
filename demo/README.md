@@ -34,7 +34,7 @@ Without `--keep`, `record.sh` runs `down.sh` at the end. That deletes the seeded
 
 `record.sh` checks that every PNG is 1440x900 and that `hero.gif` is under 8 MiB. If the GIF is too big, shorten `tapes/hero.tape`. A full run takes several minutes.
 
-Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Week. `record.sh` adds the size, font, theme and the line that starts the app (against `airbud.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
+Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Daily. `record.sh` adds the size, font, theme and the line that starts the app (against `airbud.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
 
 vhs sometimes finishes without writing an image and reports no error. `record.sh` tries each tape up to three times.
 
@@ -94,7 +94,7 @@ The demo has 18 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of his
 | DAG | What it shows |
 |---|---|
 | `prices_every_2m`, `prices_every_5m` | Runs every few minutes. The 5-minute DAG fails now and then |
-| `weather_hourly`, `weather_projected`, `weather_6h` | Hourly and six-hourly DAGs. `weather_hourly` has no runs for 10:00, 11:00 and 12:00 on the seed day minus 3 days (`21 ○3` on the Week tab) |
+| `weather_hourly`, `weather_projected`, `weather_6h` | Hourly and six-hourly DAGs. `weather_hourly` has no runs for 10:00, 11:00 and 12:00 on the seed day minus 3 days (`21 ○3` on the Daily tab) |
 | `reports_ingest` | Fails with a traceback through the local helper `lib/db_helpers.py`, so the log shows underlined paths |
 | `reports_transform`, `reports_publish`, `backup_nightly` | Daily DAGs clustered at 06:00 and 06:15. `backup_nightly` has two late runs |
 | `mapped_fanout` | Mapped tasks (`1✗/12`). Always fails |
@@ -114,7 +114,7 @@ Variables: `reports_sites`, `season_end`, `alert_channel`, and `demo_api_key`, w
 
 ## Gotchas
 
-- Run times are relative to the day you seed. The Week tab's last column is today, so the `weather_hourly` gap moves left each day. Seed again after a few days.
+- Run times are relative to the day you seed. The Daily tab's last column is today, so the `weather_hourly` gap moves left each day. Seed again after a few days.
 - Which DAG sits in which list group depends on the live runs. `broken_dag.py` is the first row under "failing now", so tapes press `Down` twice to reach `reports_ingest` (after `broken_dag.py` and `mapped_fanout`). If a tape lands on the wrong DAG, check the order on screen.
 - The first keys after the app starts can arrive before the DAG list is drawn. The tapes wait two seconds first.
 - The Airflow image runs as uid 50000. `up.sh` makes `demo/.run/logs` world-writable so it can write logs there.

@@ -18,7 +18,7 @@ Version 1 is read-only. It never changes anything in Airflow.
     <td><img src="docs/assets/today.png" alt="Schedule, Today tab"><br>Every DAG on one time axis: what ran, what failed and what is still expected today</td>
   </tr>
   <tr>
-    <td><img src="docs/assets/week.png" alt="Schedule, Week tab"><br>The last 7 days: did every scheduled run happen, and on time?</td>
+    <td><img src="docs/assets/week.png" alt="Schedule, Daily tab"><br>The last 7 to 28 days, as many as fit: did every scheduled run happen, and on time?</td>
     <td><img src="docs/assets/variables.png" alt="Variables"><br>Variables. Values that look secret stay hidden until you press <code>r</code></td>
   </tr>
 </table>
@@ -33,7 +33,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
 - **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
-- **Schedule tab.** Today puts every DAG on one time axis. Week shows, per DAG and per day, whether each scheduled run happened, was late, failed or never started.
+- **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
 - **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
@@ -224,15 +224,15 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 
 **Schedule tab**
 
-The row under the title is `Today · Week`. `Tab` and `Shift-Tab` switch between them.
+The row under the title is `Today · Daily`. `Tab` and `Shift-Tab` switch between them.
 
 | Key | Does |
 |---|---|
-| `←` `→` | Today: hours. Week: days |
+| `←` `→` | Today: hours. Daily: days |
 | `W` | Open this page in the Airflow web UI |
 | `+` `-` | Today: zoom |
 | `t` | Back to today |
-| `Enter` | Today: open the latest or running run of that DAG. Week: open the run on that day |
+| `Enter` | Today: open the latest or running run of that DAG. Daily: open the run on that day |
 | `↑` `↓` | Pick a DAG |
 | `Esc` | Back to the DAGs tab |
 

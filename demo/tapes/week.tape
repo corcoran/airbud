@@ -1,4 +1,4 @@
-# Schedule view, Week tab. weather_hourly shows the missing runs on Thursday.
+# Schedule view, Daily tab. weather_hourly shows the missing runs on Thursday.
 Type "2"
 Sleep 2s
 Tab

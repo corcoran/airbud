@@ -11,13 +11,17 @@ const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
 const WAIT: Duration = Duration::from_secs(30);
 
 fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
+    spawn_wide(name, 140)
+}
+
+fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
     let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
     let tui = Tui::spawn(
         Path::new(BIN),
         &["--config", CONFIG, "--cache-dir", &arg],
-        140,
+        cols,
         40,
         &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
@@ -31,10 +35,10 @@ fn the_schedule_has_a_today_week_row_and_tab_switches() {
     let (mut tui, cache) = spawn("sched-subrow");
     tui.wait_for_runs(WAIT).unwrap();
     tui.send("2").unwrap();
-    tui.wait_for("│ Today · Week", WAIT).unwrap();
+    tui.wait_for("│ Today · Daily", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(true));
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(false), "{}", tui.screen());
     tui.send("BackTab").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
@@ -55,7 +59,7 @@ fn today_shows_now_line_and_failure() {
     tui.wait_gone("loading…", WAIT).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("█ ran"), "{screen}");
-    assert!(screen.contains("Tab week"), "{screen}");
+    assert!(screen.contains("Tab daily"), "{screen}");
     // 140 columns show the whole day
     assert!(screen.contains("00:00 → 24:00"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
@@ -165,7 +169,7 @@ fn today_and_week_list_the_dags_in_one_order() {
     let today = settled_names(&tui, 18);
     assert!(today.iter().all(|n| !n.is_empty()), "{}", tui.screen());
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     assert_eq!(settled_names(&tui, 18), today, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
@@ -195,7 +199,7 @@ fn week_shows_planted_cases() {
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     // The seeded gap: three hours of weather_hourly are missing on one day
     tui.wait_for("21 ○3", WAIT).unwrap();
@@ -220,7 +224,7 @@ fn week_expects_nothing_before_a_dags_first_run() {
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     // retry_demo is newer than the seeded history, so until a week after its
     // first run its row has days from before it existed
     let row = |tui: &Tui| -> String {
@@ -248,7 +252,7 @@ fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     // pacific_prices fires at 13:30 in Los Angeles, and Airflow reports its zone as UTC
     let now = chrono::Utc::now();
     let fire = chrono_tz::America::Los_Angeles
@@ -286,7 +290,7 @@ fn a_burst_of_down_keys_on_week_lands_on_the_right_row() {
     tui.send("2").unwrap();
     tui.wait_for("Schedule · Today", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     let names = settled_names(&tui, 8);
     for _ in 0..5 {
@@ -298,6 +302,30 @@ fn a_burst_of_down_keys_on_week_lands_on_the_right_row() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(tui.inverse_at(&names[4]), Some(false), "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn daily_fills_a_wide_screen_with_more_days() {
+    let (mut tui, cache) = spawn_wide("daily-wide", 340);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
+    // 340 columns hold 26 days, ending today in the demo's UTC
+    let today = chrono::Utc::now().date_naive();
+    let label = |d: chrono::NaiveDate| d.format("%a %-d").to_string();
+    tui.wait_for(&label(today - chrono::Duration::days(25)), WAIT)
+        .unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains(&label(today)), "{screen}");
+    assert!(
+        !screen.contains(&label(today - chrono::Duration::days(26))),
+        "{screen}"
+    );
+    assert!(screen.contains("│ Today · Daily"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
 

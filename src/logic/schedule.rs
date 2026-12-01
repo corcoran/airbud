@@ -5,7 +5,7 @@ use croner::{Cron, Direction};
 
 use crate::airflow::types::{Dag, DagDetails, DagRun, RunState, ScheduleInterval};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Schedule {
     Cron {
         expr: String,

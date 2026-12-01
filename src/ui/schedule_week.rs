@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::logic::format::day_label;
-use crate::logic::week::{Cell, DAYS, SCHEDULE_WIDTH, WeekRow, cell_text, layout, week_days};
+use crate::logic::week::{Cell, SCHEDULE_WIDTH, WeekRow, cell_text, layout_for, week_days};
 use crate::model::{Model, Screen};
 use crate::ui::theme;
 
@@ -16,13 +16,12 @@ const CHROME_ROWS: u16 = 6;
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let area = crate::ui::frame::render_schedule_tabs(f, area, false);
-    let Screen::Week {
-        end_day, col: cur, ..
-    } = *model.nav.base()
-    else {
+    let Screen::Week { end_day, .. } = *model.nav.base() else {
         return;
     };
-    let (name_width, pitch) = layout(area.width);
+    let day_count = model.week_day_count();
+    let cur = model.week_col();
+    let (name_width, pitch) = layout_for(area.width, day_count);
     let cell_width = pitch - 1;
     let rows = model.week_rows();
     model
@@ -46,7 +45,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     model.ui.week_offset.set(offset);
 
     let pad = " ".repeat(1 + name_width + 1 + SCHEDULE_WIDTH + 1);
-    let days = week_days(end_day);
+    let days = week_days(end_day, day_count);
     let labels = days.iter().enumerate().map(|(i, d)| {
         let style = if i == cur {
             Style::new().add_modifier(Modifier::BOLD)
@@ -65,7 +64,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                 .collect::<Vec<_>>(),
         ),
         Line::styled(
-            format!("{pad}{}", vec![rule; DAYS].join(" ")),
+            format!("{pad}{}", vec![rule; day_count].join(" ")),
             theme::SECONDARY,
         ),
     ];
@@ -399,7 +398,7 @@ mod tests {
         m.nav.toggle_schedule_view();
         *m.nav.base_mut() = Screen::Week {
             end_day: day(28),
-            col: 6,
+            back: 0,
             scroll_row: 0,
         };
         m
@@ -409,10 +408,10 @@ mod tests {
         render_to_string(w, h, |f| crate::ui::render(f, m))
     }
 
-    /// The rows inside the main box, under the `Today · Week` row.
+    /// The rows inside the main box, under the `Today · Daily` row.
     fn body(m: &Model, w: u16, h: u16) -> String {
         let lines = crate::ui::testing::main_box_lines(&draw(m, w, h));
-        assert_eq!(lines[0], " Today · Week");
+        assert_eq!(lines[0], " Today · Daily");
         lines[1..].join("\n")
     }
 
@@ -427,7 +426,7 @@ mod tests {
         let m = model();
         let full = draw(&m, 120, 30);
         let lines: Vec<&str> = full.lines().collect();
-        assert!(lines[4].starts_with("│ Today · Week"), "{full}");
+        assert!(lines[4].starts_with("│ Today · Daily"), "{full}");
         let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
         assert!(!b[(2, 4)].modifier.contains(Modifier::REVERSED), "Today");
         assert!(b[(10, 4)].modifier.contains(Modifier::REVERSED), "Week");
@@ -452,9 +451,23 @@ mod tests {
             full.lines()
                 .nth(3)
                 .unwrap()
-                .starts_with("┌ Schedule · Week "),
+                .starts_with("┌ Schedule · Daily "),
             "{full}"
         );
+    }
+
+    #[test]
+    fn a_wide_screen_shows_up_to_four_weeks_of_days() {
+        let mut m = model();
+        m.ui.box_width = 300;
+        let out = body(&m, 302, 30);
+        let labels = out.lines().nth(2).unwrap();
+        assert!(
+            labels.contains("Fri 6") && labels.contains("Sat 28"),
+            "{labels}"
+        );
+        assert!(!labels.contains("Thu 5"), "{labels}");
+        assert!(labels.find("Fri 6").unwrap() < labels.find("Sat 28").unwrap());
     }
 
     #[test]
@@ -550,8 +563,8 @@ mod tests {
         assert!(buf[(x, 9)].modifier.contains(Modifier::REVERSED));
         assert!(!buf[(x - 11, 9)].modifier.contains(Modifier::REVERSED));
         assert!(buf[(2, 9)].modifier.contains(Modifier::REVERSED));
-        if let Screen::Week { col, .. } = m.nav.base_mut() {
-            *col = 0;
+        if let Screen::Week { back, .. } = m.nav.base_mut() {
+            *back = 6;
         }
         let buf = render_to_buffer(122, 30, |f| crate::ui::render(f, &m));
         assert!(

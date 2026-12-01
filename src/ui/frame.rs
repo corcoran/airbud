@@ -334,7 +334,7 @@ pub fn render_box(
     inner
 }
 
-/// The `Today · Week` row at the top of the schedule box, with the shown view
+/// The `Today · Daily` row at the top of the schedule box, with the shown view
 /// reversed. Returns the room under it.
 pub fn render_schedule_tabs(f: &mut Frame, area: Rect, today: bool) -> Rect {
     if area.height == 0 {
@@ -351,7 +351,7 @@ pub fn render_schedule_tabs(f: &mut Frame, area: Rect, today: bool) -> Rect {
         Span::raw(" "),
         tab("Today", today),
         Span::styled(" · ", theme::SECONDARY),
-        tab("Week", !today),
+        tab("Daily", !today),
     ]);
     f.render_widget(Paragraph::new(line), Rect { height: 1, ..area });
     Rect {
@@ -379,7 +379,7 @@ pub fn main_title(model: &Model) -> (Line<'static>, Option<Line<'static>>) {
         ),
         Screen::Code { dag_id, .. } => (code_view::title(model, dag_id), None),
         Screen::Today { .. } => (Line::raw("Schedule · Today"), None),
-        Screen::Week { .. } => (Line::raw("Schedule · Week"), None),
+        Screen::Week { .. } => (Line::raw("Schedule · Daily"), None),
         Screen::Variables { .. } => variables::title(model),
         Screen::Connections { .. } => connections::title(model),
         _ => (dag_list::title(model), None),
@@ -653,7 +653,7 @@ mod tests {
         );
         m.nav.toggle_schedule_view();
         assert!(
-            title(&m).starts_with("┌ Schedule · Week ─"),
+            title(&m).starts_with("┌ Schedule · Daily ─"),
             "{}",
             title(&m)
         );

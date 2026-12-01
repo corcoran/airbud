@@ -44,7 +44,7 @@ impl Model {
                 .as_ref()
                 .is_some_and(|l| l.from <= *start && self.is_fresh(Some(l.at))),
             Screen::Week { end_day, .. } => {
-                let days = week_days(*end_day);
+                let days = week_days(*end_day, self.week_day_count());
                 let from = day_bounds(days[0], self.tz).0;
                 let to = day_bounds(*end_day, self.tz).1;
                 instance.week.covers(from, to) && self.is_fresh(instance.week.loaded_at)

@@ -6,7 +6,7 @@ expression: "draw(&model(), 140, 40)"
 │ 1 DAGs   2 Schedule   3 Variables   4 Connections                                                      production   UTC · updated 0s ago │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Schedule · Today ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Today · Week                                                                                                                             │
+│ Today · Daily                                                                                                                            │
 │ Sat 2026-11-28 UTC   00:00 → 24:00   15 min per cell                                                                                     │
 │                                                                                                                                          │
 │                                         00:00       03:00       06:00       09:00       12:00       15:00       18:00       21:00        │
@@ -39,6 +39,6 @@ expression: "draw(&model(), 140, 40)"
 │ █ ran  █ failed  █ running  ░ expected (length from recent runs)  ▒ runs every few minutes  │ now 09:10                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ ←→ hour  W web UI  +/- zoom  t today  Tab week  ⏎ open run  ↑↓ rows  Esc back  │  1-4 tabs  i instance  I instances  z time zone  ? help │
-│ q quit                                                                                                                                   │
+│ ←→ hour  W web UI  +/- zoom  t today  Tab daily  ⏎ open run  ↑↓ rows  Esc back  │  1-4 tabs  i instance  I instances  z time zone        │
+│ ? help  q quit                                                                                                                           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

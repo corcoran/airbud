@@ -196,7 +196,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             WEB,
             hint("+/-", "zoom", "show less or more time per column"),
             hint("t", "today", "go back to the current time"),
-            hint("Tab", "week", "switch to the week view"),
+            hint("Tab", "daily", "switch to the daily view"),
             hint(
                 "⏎",
                 "open run",

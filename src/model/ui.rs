@@ -133,6 +133,9 @@ pub struct UiState {
     /// Terminal width in columns. The main loop sets it; the details grid
     /// needs it to know how many runs to ask for.
     pub width: u16,
+    /// Width inside the main box, whatever the screen. The main loop sets it
+    /// with `Model::set_box_width`; the Daily view's day count comes from it.
+    pub box_width: u16,
     pub overlay: Option<Overlay>,
     /// Scroll of the open overlay. Drawing clamps it to the content and writes it back.
     pub overlay_scroll: Cell<usize>,
@@ -182,6 +185,7 @@ impl UiState {
             week_shown: RefCell::new(None),
             pending_run: None,
             width: 120,
+            box_width: 120,
             overlay: None,
             overlay_scroll: Cell::new(0),
             help_scroll: Cell::new(0),

@@ -1,12 +1,13 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, DurationRound, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::airflow::types::DagRun;
 use crate::cache::DayCounts;
 use crate::logic::runs::merge_runs;
-use crate::logic::schedule::interval_minutes;
+use crate::logic::schedule::{Schedule, interval_minutes};
 use crate::logic::today::{Zone, schedule_of};
 use crate::logic::week::{
     self, Inputs, WeekRow, Window, add_covered, day_bounds, gaps, is_finished, week_days,
@@ -38,6 +39,52 @@ pub struct WeekState {
     /// What is known of each DAG's first run. A DAG is asked about once,
     /// and again only after it had never run and now has.
     pub first_runs: HashMap<String, FirstRun>,
+    /// Expected run counts of cron schedules, by schedule and span. See
+    /// `remembered_count`.
+    pub expected: ExpectedMemo,
+}
+
+/// Expected run counts by schedule and start: the end they were counted to,
+/// and the count. One start keeps one end, so today's entry is replaced as the
+/// day goes on.
+pub type ExpectedMemo = RefCell<HashMap<(Schedule, DateTime<Utc>), (DateTime<Utc>, u64)>>;
+
+/// The most expected counts kept. Past it they are all forgotten.
+const EXPECTED_KEPT: usize = 16384;
+
+/// `week::expected_count`, remembered for cron schedules. A cron fires on
+/// whole minutes, so the count up to `to` is the count up to `to` rounded up
+/// to a minute, and the count of today changes once a minute.
+fn remembered_count(
+    memo: &ExpectedMemo,
+    s: &Schedule,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> u64 {
+    if !matches!(s, Schedule::Cron { .. }) {
+        return week::expected_count(s, from, to);
+    }
+    let floor = to
+        .duration_trunc(chrono::Duration::minutes(1))
+        .unwrap_or(to);
+    let to = if floor == to {
+        to
+    } else {
+        floor + chrono::Duration::minutes(1)
+    };
+    let key = (s.clone(), from);
+    if let Some(&(end, n)) = memo.borrow().get(&key)
+        && end == to
+    {
+        return n;
+    }
+    let n = week::expected_count(s, from, to);
+    let mut memo = memo.borrow_mut();
+    if memo.len() >= EXPECTED_KEPT {
+        memo.clear();
+    }
+    memo.insert(key, (to, n));
+    n
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +193,7 @@ impl Model {
         if !only_if_uncovered {
             self.send_zone_lookups(retry_zones);
         }
-        let days = week_days(end_day);
+        let days = week_days(end_day, self.week_day_count());
         let window = (
             day_bounds(days[0], self.tz).0,
             day_bounds(end_day, self.tz).1,
@@ -179,25 +226,32 @@ impl Model {
                 requests.push(Request::LoadWeekChanges { dag_ids, since });
             }
         }
-        for dag in counted {
-            let interval = interval_minutes(&schedule_of(dag, None))
-                .unwrap_or(1)
-                .max(1);
-            for day in days {
+        // Newest day first, for every DAG; past the newest week in the background
+        let mut later = Vec::new();
+        for (age, &day) in days.iter().rev().enumerate() {
+            for dag in &counted {
                 let known = instance.week.counts.get(&(dag.dag_id.clone(), tz, day));
                 let ask = match known {
                     Some(e) if e.finished => false,
                     Some(_) => !only_if_uncovered,
                     None => true,
                 };
-                if ask {
-                    requests.push(Request::LoadDayCounts {
-                        dag_id: dag.dag_id.clone(),
-                        day,
-                        zone: tz,
-                        interval_minutes: interval,
-                        finished: is_finished(day_bounds(day, tz).1, now),
-                    });
+                if !ask {
+                    continue;
+                }
+                let request = Request::LoadDayCounts {
+                    dag_id: dag.dag_id.clone(),
+                    day,
+                    zone: tz,
+                    interval_minutes: interval_minutes(&schedule_of(dag, None))
+                        .unwrap_or(1)
+                        .max(1),
+                    finished: is_finished(day_bounds(day, tz).1, now),
+                };
+                if age < week::MIN_DAYS {
+                    requests.push(request);
+                } else {
+                    later.push(request);
                 }
             }
         }
@@ -206,6 +260,9 @@ impl Model {
                 instance: self.selected,
                 request,
             });
+        }
+        for request in later {
+            self.send_background(request);
         }
     }
 
@@ -269,9 +326,12 @@ impl Model {
             Some(FirstRun::Since(t)) => Some(*t),
             _ => None,
         };
+        let expected_count = |s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>| {
+            remembered_count(&instance.week.expected, s, from, to)
+        };
         week::build_week_rows(
             &Inputs {
-                days: week_days(*end_day),
+                days: &week_days(*end_day, self.week_day_count()),
                 tz,
                 now: self.now,
                 late_after_minutes: self.late_after_minutes,
@@ -280,9 +340,35 @@ impl Model {
                 runs: &runs,
                 counts: &counts,
                 first_run: &first_run,
+                expected_count: &expected_count,
             },
             &instance.dags,
         )
+    }
+
+    /// How many days the Week shows at the current width.
+    pub fn week_day_count(&self) -> usize {
+        week::layout(self.ui.box_width).days
+    }
+
+    /// Sets `ui.box_width`. A change to the Week's day count while it is on
+    /// screen loads the new days once the width settles.
+    pub fn set_box_width(&mut self, width: u16) {
+        let before = self.week_day_count();
+        self.ui.box_width = width;
+        if self.week_day_count() != before && matches!(self.nav.base(), Screen::Week { .. }) {
+            self.note_schedule_move();
+        }
+    }
+
+    /// The column of the day under the cursor, from the left.
+    pub fn week_col(&self) -> usize {
+        let days = self.week_day_count();
+        let back = match self.nav.base() {
+            Screen::Week { back, .. } => *back,
+            _ => 0,
+        };
+        days - 1 - back.min(days - 1)
     }
 
     /// The rows the last frame drew, while they are for this instance, week

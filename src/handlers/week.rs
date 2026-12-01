@@ -3,7 +3,7 @@ use crossterm::event::KeyCode;
 
 use crate::handlers::today::show_run;
 use crate::logic::format::day_label;
-use crate::logic::week::{DAYS, week_days};
+use crate::logic::week::week_days;
 use crate::model::{Model, Screen, Toast};
 
 const PAGE: usize = 10;
@@ -47,12 +47,14 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
 
 fn move_day(model: &mut Model, by: i64) {
     let today = model.today_date();
-    let Screen::Week { end_day, col, .. } = model.nav.base_mut() else {
+    let days = model.week_day_count();
+    let Screen::Week { end_day, back, .. } = model.nav.base_mut() else {
         return;
     };
-    let target = *col as i64 + by;
-    if (0..DAYS as i64).contains(&target) {
-        *col = target as usize;
+    *back = (*back).min(days - 1);
+    let target = *back as i64 - by;
+    if (0..days as i64).contains(&target) {
+        *back = target as usize;
         return;
     }
     if by < 0 {
@@ -67,9 +69,9 @@ fn move_day(model: &mut Model, by: i64) {
 
 fn go_to_today(model: &mut Model) {
     let today = model.today_date();
-    if let Screen::Week { end_day, col, .. } = model.nav.base_mut() {
+    if let Screen::Week { end_day, back, .. } = model.nav.base_mut() {
         *end_day = today;
-        *col = DAYS - 1;
+        *back = 0;
     }
     model.request_week(true);
 }
@@ -98,9 +100,10 @@ pub fn zone_changed(model: &mut Model) {
 
 fn open_cell(model: &mut Model) {
     let rows = model.week_rows();
-    let Screen::Week { end_day, col, .. } = *model.nav.base() else {
+    let Screen::Week { end_day, .. } = *model.nav.base() else {
         return;
     };
+    let col = model.week_col();
     let Some(row) = rows.get(model.week_cursor(&rows)) else {
         return;
     };
@@ -112,7 +115,7 @@ fn open_cell(model: &mut Model) {
     match row.run_ids.get(col).cloned().flatten() {
         Some(run_id) => show_run(model, dag_id, run_id),
         None => {
-            let day = day_label(week_days(end_day)[col]);
+            let day = day_label(week_days(end_day, model.week_day_count())[col]);
             model
                 .ui
                 .toasts
@@ -252,7 +255,7 @@ mod tests {
             m.tick();
         }
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(24))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 6, .. } if *end_day == day(24))
         );
         assert!(
             week_loads(&sent(&mut m)).is_empty(),
@@ -522,7 +525,7 @@ mod tests {
         }
         press(&mut m, KeyCode::Left);
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 5, .. } if *end_day == day(28))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 1, .. } if *end_day == day(28))
         );
         assert!(
             sent(&mut m).is_empty(),
@@ -532,11 +535,11 @@ mod tests {
             press(&mut m, KeyCode::Left);
         }
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(28))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 6, .. } if *end_day == day(28))
         );
         press(&mut m, KeyCode::Left);
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 0, .. } if *end_day == day(27))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 6, .. } if *end_day == day(27))
         );
         settle(&mut m);
         let reqs = sent(&mut m);
@@ -559,7 +562,7 @@ mod tests {
         assert!(sent(&mut m).is_empty(), "the loaded window covers it");
         press(&mut m, KeyCode::Char('t'));
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 6, .. } if *end_day == day(28))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 0, .. } if *end_day == day(28))
         );
         let reqs = sent(&mut m);
         assert!(count_days(&reqs).is_empty(), "every day is known");
@@ -882,7 +885,7 @@ mod tests {
             press(&mut m, KeyCode::Right);
         }
         assert!(
-            matches!(m.nav.base(), Screen::Week { end_day, col: 6, .. } if *end_day == day(28))
+            matches!(m.nav.base(), Screen::Week { end_day, back: 0, .. } if *end_day == day(28))
         );
     }
 
@@ -899,10 +902,10 @@ mod tests {
         m.outbox.clear();
         press(&mut m, KeyCode::Char('z'));
         // 01:00 UTC is still the 27th in Toronto
-        let Screen::Week { end_day, col, .. } = m.nav.base() else {
+        let Screen::Week { end_day, back, .. } = m.nav.base() else {
             panic!()
         };
-        assert_eq!((*end_day, *col), (day(27), 6));
+        assert_eq!((*end_day, *back), (day(27), 0));
         let reqs = sent(&mut m);
         let zones: Vec<Tz> = reqs
             .iter()
@@ -1061,7 +1064,7 @@ mod tests {
         m.instances[1].dags = vec![dag("other", Some("0 13 * * *"))];
         m.nav.push(Screen::Week {
             end_day: day(28),
-            col: 2,
+            back: 4,
             scroll_row: 3,
         });
         m.select_instance(1);
@@ -1069,7 +1072,7 @@ mod tests {
             m.nav.base(),
             Screen::Week {
                 scroll_row: 0,
-                col: 2,
+                back: 4,
                 ..
             }
         ));
@@ -1164,5 +1167,168 @@ mod tests {
         assert!(m.shown_week_rows().is_some());
         m.selected = 1;
         assert!(m.shown_week_rows().is_none());
+    }
+
+    #[test]
+    fn expected_counts_are_kept_one_per_day_and_today_moves_by_the_minute() {
+        let mut m = on_week();
+        for d in 22..=28 {
+            feed(
+                &mut m,
+                ResponseBody::DayCounts {
+                    dag_id: "busy".into(),
+                    day: day(d),
+                    zone: Tz::UTC,
+                    counts: DayCounts {
+                        total: 700,
+                        failed: 0,
+                    },
+                    finished: d < 28,
+                },
+            );
+        }
+        let busy = crate::logic::schedule::parse_schedule(
+            Some(&crate::airflow::types::ScheduleInterval::Cron(
+                "*/2 * * * *".into(),
+            )),
+            None,
+            Some("UTC"),
+        );
+        let today = |m: &Model| {
+            m.instances[0]
+                .week
+                .expected
+                .borrow()
+                .get(&(busy.clone(), at(28, 0, 0)))
+                .copied()
+        };
+        let kept = |m: &Model| m.instances[0].week.expected.borrow().len();
+        m.now = at(28, 9, 10) + chrono::Duration::seconds(5);
+        let first = m.week_rows();
+        assert_eq!(kept(&m), 7);
+        let count = |to| crate::logic::week::expected_count(&busy, at(28, 0, 0), to);
+        assert_eq!(today(&m), Some((at(28, 9, 11), count(at(28, 9, 11)))));
+        m.now = at(28, 9, 10) + chrono::Duration::seconds(45);
+        assert_eq!(m.week_rows(), first);
+        m.now = at(28, 9, 11) + chrono::Duration::seconds(5);
+        m.week_rows();
+        assert_eq!(kept(&m), 7);
+        assert_eq!(today(&m), Some((at(28, 9, 12), count(at(28, 9, 12)))));
+    }
+
+    fn day_under_cursor(m: &Model) -> NaiveDate {
+        let Screen::Week { end_day, .. } = m.nav.base() else {
+            panic!("not on Week");
+        };
+        crate::logic::week::week_days(*end_day, m.week_day_count())[m.week_col()]
+    }
+
+    #[test]
+    fn a_wide_screen_shows_and_loads_more_days() {
+        let mut m = model();
+        m.ui.box_width = 300;
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        let reqs = sent(&mut m);
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::LoadWeekRuns { from, .. } if *from == at(6, 0, 0))),
+            "{reqs:?}"
+        );
+        assert_eq!(m.week_rows()[0].cells.len(), 23);
+        assert_eq!(day_under_cursor(&m), day(28));
+    }
+
+    #[test]
+    fn the_cursor_keeps_its_day_when_the_screen_widens() {
+        let mut m = on_week();
+        press(&mut m, KeyCode::Left);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(day_under_cursor(&m), day(26));
+        m.ui.box_width = 300;
+        assert_eq!(day_under_cursor(&m), day(26));
+        m.ui.box_width = 120;
+        assert_eq!(day_under_cursor(&m), day(26));
+    }
+
+    #[test]
+    fn left_past_the_oldest_day_moves_a_wide_window_by_a_day() {
+        let mut m = model();
+        m.ui.box_width = 300;
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        for _ in 0..22 {
+            press(&mut m, KeyCode::Left);
+        }
+        assert_eq!(day_under_cursor(&m), day(6));
+        press(&mut m, KeyCode::Left);
+        assert_eq!(day_under_cursor(&m), day(5));
+        assert!(matches!(m.nav.base(), Screen::Week { end_day, .. } if *end_day == day(27)));
+    }
+
+    #[test]
+    fn a_cursor_past_the_oldest_day_after_a_narrowing_sits_on_the_oldest() {
+        let mut m = model();
+        m.ui.box_width = 300;
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        for _ in 0..20 {
+            press(&mut m, KeyCode::Left);
+        }
+        m.ui.box_width = 120;
+        assert_eq!(day_under_cursor(&m), day(22));
+    }
+
+    #[test]
+    fn widening_the_screen_loads_the_new_days_once_it_settles() {
+        let mut m = on_week();
+        m.outbox.clear();
+        m.set_box_width(120);
+        assert!(m.ui.schedule_moved_at.is_none());
+        m.set_box_width(300);
+        m.tick_schedule();
+        assert!(sent(&mut m).is_empty(), "loads before it settles");
+        m.now += chrono::Duration::seconds(1);
+        m.tick_schedule();
+        let reqs = sent(&mut m);
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::LoadWeekRuns { from, .. } if *from == at(6, 0, 0))),
+            "{reqs:?}"
+        );
+    }
+
+    #[test]
+    fn the_day_count_comes_from_the_box_not_the_screen() {
+        let mut m = on_week();
+        m.ui.box_width = 300;
+        m.ui.width = 60;
+        assert_eq!(m.week_day_count(), 23);
+    }
+
+    #[test]
+    fn day_counts_ask_for_the_newest_week_first_and_the_rest_in_the_background() {
+        let mut m = model();
+        m.ui.box_width = 300;
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Tab);
+        let counted = |background: bool| -> Vec<NaiveDate> {
+            m.outbox
+                .iter()
+                .filter_map(|c| match c {
+                    WorkerCommand::Send {
+                        request: Request::LoadDayCounts { day, .. },
+                        ..
+                    } if !background => Some(*day),
+                    WorkerCommand::Background {
+                        request: Request::LoadDayCounts { day, .. },
+                        ..
+                    } if background => Some(*day),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(counted(false), (22..=28).rev().map(day).collect::<Vec<_>>());
+        assert_eq!(counted(true), (6..=21).rev().map(day).collect::<Vec<_>>());
     }
 }

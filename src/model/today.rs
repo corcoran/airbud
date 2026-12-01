@@ -100,9 +100,9 @@ impl Model {
                     *cell_minutes = cells;
                 }
             }
-            Screen::Week { end_day, col, .. } => {
+            Screen::Week { end_day, back, .. } => {
                 *end_day = today;
-                *col = crate::logic::week::DAYS - 1;
+                *back = 0;
             }
             _ => {}
         });
