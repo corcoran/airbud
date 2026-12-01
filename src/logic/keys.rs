@@ -158,8 +158,12 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("[ ]", "tries", "show an earlier or later try"),
         ],
         ScreenKind::Log => vec![
-            hint("e", "error", "jump to the first error"),
-            hint("n/N", "next/prev", "jump to the next or previous error"),
+            hint("/", "search", "search the log (n/N step through matches)"),
+            hint(
+                "n/N",
+                "next/prev",
+                "jump to the next or previous match, or error when no search is on",
+            ),
             hint("[ ]", "tries", "show an earlier or later try"),
             hint("f", "follow", "keep the end of a running log in view"),
             hint("w", "wrap", "wrap long lines (on by default)"),
@@ -529,6 +533,20 @@ mod tests {
             let view = screen_keys(ScreenKind::DagView, vim);
             assert_eq!((view[0].keys, view[0].label), ("L", "log"), "vim {vim}");
         }
+    }
+
+    #[test]
+    fn the_log_keys_start_with_search_and_n_steps_through_matches() {
+        let log = screen_keys(ScreenKind::Log, false);
+        assert_eq!(
+            log[0],
+            hint("/", "search", "search the log (n/N step through matches)")
+        );
+        assert_eq!(log[1].keys, "n/N");
+        assert_eq!(
+            log[1].help,
+            "jump to the next or previous match, or error when no search is on"
+        );
     }
 
     #[test]

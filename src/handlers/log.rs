@@ -7,9 +7,11 @@ use crossterm::event::KeyCode;
 use crate::airflow::client::{ClientError, TiKey};
 use crate::airflow::types::TiState;
 use crate::logic::banner::{Target, panel_banner};
+use crate::logic::log_search::{Step, step};
 use crate::logic::paths::{SourceMap, infer_remote_dags};
 use crate::logic::wrap::line_rows;
 use crate::model::log::writes_log;
+use crate::model::search::BoxKey;
 use crate::model::{LogState, Model, Screen, TerminalRequest, TiId, Toast};
 
 /// Rows a page key moves when no frame has said how many fit yet.
@@ -75,6 +77,11 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
     });
     match code {
         KeyCode::Char('?' | 'z' | 'i' | 'r' | 'S') => return false,
+        KeyCode::Char('/') => open_search(model),
+        KeyCode::Esc if model.log.search.is_kept() => {
+            model.log.search.clear();
+            model.log.refresh_matches();
+        }
         KeyCode::Esc | KeyCode::Char('q') => close(model),
         KeyCode::Up => move_cursor(model, -1),
         KeyCode::Down => move_cursor(model, 1),
@@ -84,9 +91,8 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::PageDown => move_cursor(model, page as isize),
         KeyCode::Home => model.log.cursor = 0,
         KeyCode::End | KeyCode::Char('G') => model.log.cursor = model.log.last(),
-        KeyCode::Char('e') => jump_to_error(model, Jump::First),
-        KeyCode::Char('n') => jump_to_error(model, Jump::Next),
-        KeyCode::Char('N') => jump_to_error(model, Jump::Previous),
+        KeyCode::Char('n') => jump(model, true),
+        KeyCode::Char('N') => jump(model, false),
         KeyCode::Char('[') => step_try(model, -1),
         KeyCode::Char(']') => step_try(model, 1),
         KeyCode::Char('f') => toggle_follow(model),
@@ -104,32 +110,76 @@ fn move_cursor(model: &mut Model, by: isize) {
     log.cursor = log.cursor.saturating_add_signed(by).min(log.last());
 }
 
-enum Jump {
-    First,
-    Next,
-    Previous,
-}
-
-fn jump_to_error(model: &mut Model, jump: Jump) {
+/// `n` or `N`: the next or previous match while a search is on, else error.
+fn jump(model: &mut Model, forward: bool) {
     let wrap = model.ui.log_wrap;
     let log = &mut model.log;
-    let errors = &log.scan.errors;
-    let (found, none) = match jump {
-        Jump::First => (errors.first(), "No errors in this log."),
-        Jump::Next => (errors.iter().find(|i| **i > log.cursor), "No later error."),
-        Jump::Previous => (
-            errors.iter().rev().find(|i| **i < log.cursor),
-            "No earlier error.",
-        ),
+    let searching = !log.search.text.is_empty();
+    let targets = if searching {
+        &log.matches
+    } else {
+        &log.scan.errors
     };
-    match found {
-        Some(at) => {
-            let at = *at;
-            log.cursor = at;
-            log.top.set(top_for_jump(log, wrap, at));
-        }
-        None => model.ui.toasts.push(Toast::info(none)),
+    let Some(Step { line, wrapped }) = step(targets, log.cursor, forward) else {
+        let text = if searching {
+            format!("No match for \"{}\".", log.search.text)
+        } else {
+            "No errors in this log.".into()
+        };
+        model.ui.toasts.push(Toast::info(text));
+        return;
+    };
+    log.cursor = line;
+    let top = if searching {
+        top_showing(log, wrap, line, line)
+    } else {
+        top_for_jump(log, wrap, line)
+    };
+    log.top.set(top);
+    if wrapped {
+        let text = if forward {
+            "Back to the top."
+        } else {
+            "Back to the bottom."
+        };
+        model.ui.toasts.push(Toast::info(text));
     }
+}
+
+fn open_search(model: &mut Model) {
+    model.log.search_from = model.log.cursor;
+    model.log.search.open();
+}
+
+/// What a key typed into the log's search box did. A change moves the cursor to the
+/// first match at or below where `/` was pressed, else the first one, else back.
+pub fn search_key(model: &mut Model, result: BoxKey) {
+    let wrap = model.ui.log_wrap;
+    let log = &mut model.log;
+    let from = log.search_from;
+    let at = match result {
+        BoxKey::Changed => {
+            log.refresh_matches();
+            let below = log.matches.iter().find(|&&m| m >= from);
+            below.or(log.matches.first()).copied().unwrap_or(from)
+        }
+        BoxKey::Cancel => {
+            log.refresh_matches();
+            from
+        }
+        // Enter on a blank box clears the text
+        BoxKey::Keep if log.search.text.is_empty() => {
+            log.matches.clear();
+            return;
+        }
+        BoxKey::Keep | BoxKey::Up | BoxKey::Down | BoxKey::Ignored => return,
+    };
+    if log.lines.is_empty() {
+        return;
+    }
+    let at = at.min(log.last());
+    log.cursor = at;
+    log.top.set(top_showing(log, wrap, at, at));
 }
 
 /// The first line on screen after a jump to the error at `at`. A few lines of context
@@ -527,35 +577,51 @@ mod tests {
     }
 
     #[test]
-    fn e_jumps_to_the_first_error_and_n_and_shift_n_walk_the_errors() {
+    fn n_and_shift_n_walk_the_errors_and_wrap() {
         let mut m = opened(FAILED);
         let errors = m.log.scan.errors.clone();
-        ch(&mut m, 'e');
+        ch(&mut m, 'n');
         assert_eq!(m.log.cursor, errors[0]);
         ch(&mut m, 'n');
         assert_eq!(m.log.cursor, errors[1]);
         ch(&mut m, 'N');
         assert_eq!(m.log.cursor, errors[0]);
         ch(&mut m, 'N');
-        assert_eq!(m.log.cursor, errors[0]);
-        assert!(toast(&m).contains("earlier"));
-        m.log.cursor = *errors.last().unwrap();
+        assert_eq!(m.log.cursor, *errors.last().unwrap());
+        assert!(toast(&m).contains("Back to the bottom."));
         ch(&mut m, 'n');
-        assert!(toast(&m).contains("later"));
+        assert_eq!(m.log.cursor, errors[0]);
+        assert!(toast(&m).contains("Back to the top."));
         assert!(m.log.lines[errors[0]].contains("ERROR"));
         assert!(m.log.lines[errors[2]].starts_with("ValueError"));
+    }
+
+    #[test]
+    fn e_no_longer_jumps() {
+        let mut m = opened(FAILED);
+        m.log.cursor = 1;
+        assert!(super::key(&mut m, KeyCode::Char('e')));
+        assert_eq!(m.log.cursor, 1);
+    }
+
+    #[test]
+    fn n_without_errors_says_so() {
+        let mut m = opened("host\nall fine\n");
+        ch(&mut m, 'n');
+        assert!(toast(&m).contains("No errors in this log."));
+        assert_eq!(m.log.cursor, 0);
     }
 
     #[test]
     fn a_jump_puts_the_error_near_the_top_so_its_traceback_shows_below() {
         let mut m = opened(FAILED);
         m.log.height.set(20);
-        ch(&mut m, 'e');
+        ch(&mut m, 'n');
         assert_eq!(m.log.top.get(), m.log.cursor, "no room for context");
         m.log.cursor = 0;
         m.log.top.set(0);
         m.log.height.set(20);
-        ch(&mut m, 'e');
+        ch(&mut m, 'n');
         assert!(m.log.top.get() <= m.log.cursor);
     }
 
@@ -564,7 +630,7 @@ mod tests {
         for rows in [30, 34, 40] {
             let mut m = opened(FAILED);
             m.log.height.set(rows);
-            ch(&mut m, 'e');
+            ch(&mut m, 'n');
             let top = m.log.top.get();
             let exception = m.log.scan.errors[2];
             assert!(top <= m.log.cursor, "{rows}");
@@ -1041,6 +1107,214 @@ mod tests {
         assert_eq!(m.log.cursor, 1);
         ch(&mut m, 'G');
         feed(&mut m, "a\nb\nc\nd\ne\nf\n");
+        assert_eq!(m.log.cursor, 5);
+    }
+
+    fn ctrl(m: &mut Model, c: char) -> crate::handlers::keyboard::KeyOutcome {
+        handle_key(m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    fn type_str(m: &mut Model, text: &str) {
+        for c in text.chars() {
+            ch(m, c);
+        }
+    }
+
+    /// Lines 39 and 101 of `FAILED` name db_helpers.py.
+    fn kept(query: &str) -> Model {
+        let mut m = opened(FAILED);
+        ch(&mut m, '/');
+        type_str(&mut m, query);
+        press(&mut m, KeyCode::Enter);
+        m
+    }
+
+    #[test]
+    fn slash_opens_the_box_and_letters_go_into_it() {
+        let mut m = opened(FAILED);
+        ch(&mut m, '/');
+        assert!(m.log.search.typing);
+        type_str(&mut m, "q1?gjkw");
+        assert_eq!(m.log.search.text, "q1?gjkw");
+        assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
+        assert!(m.ui.log_wrap);
+        assert!(!m.ui.pending_g);
+    }
+
+    #[test]
+    fn typing_jumps_to_the_first_match_below() {
+        let mut m = opened(FAILED);
+        m.log.cursor = 50;
+        ch(&mut m, '/');
+        type_str(&mut m, "db_helpers");
+        assert_eq!(m.log.matches, vec![39, 101]);
+        assert_eq!(m.log.cursor, 101);
+        assert!(m.log.top.get() <= 101);
+    }
+
+    #[test]
+    fn typing_wraps_to_the_first_match_above() {
+        let mut m = opened(FAILED);
+        m.log.cursor = 102;
+        ch(&mut m, '/');
+        type_str(&mut m, "db_helpers");
+        assert_eq!(m.log.cursor, 39);
+    }
+
+    #[test]
+    fn no_match_puts_the_cursor_back() {
+        let mut m = opened(FAILED);
+        m.log.cursor = 50;
+        ch(&mut m, '/');
+        type_str(&mut m, "db_h");
+        assert_eq!(m.log.cursor, 101);
+        type_str(&mut m, "zz");
+        assert!(m.log.matches.is_empty());
+        assert_eq!(m.log.cursor, 50);
+    }
+
+    #[test]
+    fn enter_keeps_and_n_walks_matches_with_a_wrap_toast() {
+        let mut m = kept("db_helpers");
+        assert!(m.log.search.is_kept());
+        assert_eq!(m.log.cursor, 39);
+        ch(&mut m, 'n');
+        assert_eq!(m.log.cursor, 101);
+        ch(&mut m, 'n');
+        assert_eq!(m.log.cursor, 39);
+        assert_eq!(toast(&m), "Back to the top.");
+        ch(&mut m, 'N');
+        assert_eq!(m.log.cursor, 101);
+        assert_eq!(toast(&m), "Back to the bottom.");
+    }
+
+    #[test]
+    fn esc_while_typing_restores_the_cursor_and_the_old_search() {
+        let mut m = kept("db_helpers");
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.log.cursor, 40);
+        ch(&mut m, '/');
+        ctrl(&mut m, 'u');
+        type_str(&mut m, "ValueError:");
+        assert_eq!(m.log.cursor, 41);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.log.search.text, "db_helpers");
+        assert!(m.log.search.is_kept());
+        assert_eq!(m.log.matches, vec![39, 101]);
+        assert_eq!(m.log.cursor, 40);
+        assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
+    }
+
+    #[test]
+    fn esc_clears_a_kept_search_then_closes() {
+        let mut m = kept("db_helpers");
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.current(), Screen::TaskLog { .. }));
+        assert_eq!(m.log.search.text, "");
+        assert!(m.log.matches.is_empty());
+        press(&mut m, KeyCode::Esc);
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
+    }
+
+    #[test]
+    fn q_closes_with_a_kept_search() {
+        let mut m = kept("db_helpers");
+        ch(&mut m, 'q');
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
+        assert_eq!(m.log.search.text, "");
+        assert!(m.log.matches.is_empty());
+    }
+
+    #[test]
+    fn ctrl_u_clears_the_box_but_pages_outside_it() {
+        let mut m = opened(FAILED);
+        m.log.shown.set(11);
+        m.log.cursor = 50;
+        ch(&mut m, '/');
+        type_str(&mut m, "db");
+        assert_eq!(m.log.cursor, 101);
+        ctrl(&mut m, 'u');
+        assert!(m.log.search.typing);
+        assert_eq!(m.log.search.text, "");
+        assert_eq!(m.log.cursor, 50);
+        press(&mut m, KeyCode::Enter);
+        ctrl(&mut m, 'u');
+        assert_eq!(m.log.cursor, 45);
+    }
+
+    #[test]
+    fn ctrl_c_quits_while_typing() {
+        let mut m = opened(FAILED);
+        ch(&mut m, '/');
+        assert_eq!(
+            ctrl(&mut m, 'c'),
+            crate::handlers::keyboard::KeyOutcome::Quit
+        );
+    }
+
+    #[test]
+    fn new_text_refreshes_matches() {
+        let mut m = opened("h\nr\nkey one\nb\nkey two\nc\nkey three\nend\n");
+        ch(&mut m, '/');
+        type_str(&mut m, "key");
+        press(&mut m, KeyCode::Enter);
+        ch(&mut m, 'N');
+        assert_eq!(m.log.matches.len(), 3);
+        assert_eq!(m.log.cursor, 6);
+        feed(&mut m, "h\nr\nb\nkey one\nend\n");
+        ch(&mut m, 'n');
+        assert_eq!(m.log.matches, vec![3]);
+        assert_eq!(m.log.cursor, 3);
+    }
+
+    #[test]
+    fn another_try_keeps_the_search() {
+        let mut m = on_cell();
+        let state = m.instances[0].details.get_mut("d").unwrap();
+        state.tries.insert(
+            TiId {
+                run_id: "r1".into(),
+                task_id: "plain".into(),
+                map_index: -1,
+            },
+            vec![plain_try(1, "failed"), plain_try(2, "failed")],
+        );
+        m.ui.try_pick = Some(1);
+        ch(&mut m, 'L');
+        feed_try(&mut m, 1, "h\nr\nkey one\nkey two\n");
+        ch(&mut m, '/');
+        type_str(&mut m, "key");
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.log.matches, vec![2, 3]);
+        ch(&mut m, ']');
+        assert!(matches!(
+            m.nav.current(),
+            Screen::TaskLog { try_number: 2, .. }
+        ));
+        assert_eq!(m.log.search.text, "key");
+        assert!(m.log.matches.is_empty());
+        feed_try(&mut m, 2, "h\nr\nb\nc\nkey\n");
+        assert_eq!(m.log.search.text, "key");
+        assert_eq!(m.log.matches, vec![4]);
+    }
+
+    #[test]
+    fn enter_on_a_blank_box_leaves_no_matches() {
+        let mut m = opened(FAILED);
+        ch(&mut m, '/');
+        type_str(&mut m, "  ");
+        assert!(!m.log.matches.is_empty());
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.log.search.text, "");
+        assert!(m.log.matches.is_empty());
+    }
+
+    #[test]
+    fn n_with_a_kept_search_and_no_matches_says_so() {
+        let mut m = kept("zzz");
+        m.log.cursor = 5;
+        ch(&mut m, 'n');
+        assert_eq!(toast(&m), "No match for \"zzz\".");
         assert_eq!(m.log.cursor, 5);
     }
 

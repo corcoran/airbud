@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
-use crate::handlers::{code, details, log, login, today, varconn, web, week};
+use crate::handlers::{code, details, log, login, search, today, varconn, web, week};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
@@ -18,10 +18,18 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.kind != KeyEventKind::Press {
         return KeyOutcome::Continue;
     }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == KeyCode::Char('c') {
+        return KeyOutcome::Quit;
+    }
+    // An open search box goes first: the Ctrl mapping and `second_g`
+    // below would eat its Ctrl-U, Ctrl-W and `g`
+    if search::take_key(model, key) {
+        return KeyOutcome::Continue;
+    }
     let half = |code| (KeyEvent::new(code, KeyModifiers::NONE), true);
     let (key, half_page) = match key.code {
-        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => match c {
-            'c' => return KeyOutcome::Quit,
+        KeyCode::Char(c) if ctrl => match c {
             'd' => half(KeyCode::PageDown),
             'u' => half(KeyCode::PageUp),
             _ => return KeyOutcome::Continue,

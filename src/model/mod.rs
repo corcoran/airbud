@@ -3,6 +3,7 @@ pub mod errors;
 pub mod log;
 pub mod nav;
 pub mod prefetch;
+pub mod search;
 pub mod today;
 pub mod ui;
 pub mod varconn;

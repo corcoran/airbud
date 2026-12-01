@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(30);
 
 #[test]
 #[ignore]
-fn e_jumps_to_error_and_enter_opens_editor() {
+fn n_jumps_to_error_and_enter_opens_editor() {
     let dir = std::env::temp_dir().join(format!("airbud-e2e-log-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let args_file = dir.join("args.txt");
@@ -80,7 +80,7 @@ fn e_jumps_to_error_and_enter_opens_editor() {
     tui.wait_for("Starting attempt 1 of 1", WAIT).unwrap();
     assert!(!tui.screen().contains("ValueError"), "{}", tui.screen());
 
-    tui.send("e").unwrap();
+    tui.send("n").unwrap();
     tui.wait_for("ValueError", WAIT).unwrap();
     assert!(
         tui.screen().contains("Task failed with exception"),
@@ -159,18 +159,18 @@ fn ctrl_c_in_the_pager_keeps_the_app_and_removes_the_temp_file() {
             .count()
     };
     tui.send("o").unwrap();
-    tui.wait_gone("e error", WAIT).unwrap();
+    tui.wait_gone("n/N next/prev", WAIT).unwrap();
     assert_eq!(temp_files(), 1, "the pager reads a temp file");
 
     tui.send("C-c").unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(
-        !tui.screen().contains("e error"),
+        !tui.screen().contains("n/N next/prev"),
         "less should still be showing:\n{}",
         tui.screen()
     );
     tui.send("q").unwrap();
-    tui.wait_for("e error", WAIT).unwrap();
+    tui.wait_for("n/N next/prev", WAIT).unwrap();
     assert_eq!(temp_files(), 0);
 
     // Still alive and responding
@@ -354,5 +354,71 @@ fn long_lines_wrap_and_w_cuts_them() {
     assert!(tui.screen().contains('…'), "{}", tui.screen());
     tui.send("w").unwrap();
     tui.wait_for("attempt 1 of 1", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn slash_finds_text_and_n_steps_with_a_count() {
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-log-search-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        80,
+        24,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("line 1 of", WAIT).unwrap();
+
+    tui.send("/ attempt").unwrap();
+    tui.wait_for("/ attempt█", WAIT).unwrap();
+    tui.wait_for("⏎ keep  Esc cancel  Ctrl-u clear", WAIT)
+        .unwrap();
+    assert_eq!(
+        tui.fg_at("attempt"),
+        Some(vt100::Color::Idx(0)),
+        "the match is highlighted:\n{}",
+        tui.screen()
+    );
+    tui.send("Enter").unwrap();
+    tui.wait_gone("█", WAIT).unwrap();
+    tui.wait_for("match 1 of 2", WAIT).unwrap();
+    tui.send("n").unwrap();
+    tui.wait_for("match 2 of 2", WAIT).unwrap();
+    assert!(tui.screen().contains("/ attempt"), "{}", tui.screen());
+    tui.send("n").unwrap();
+    tui.wait_for("Back to the top.", WAIT).unwrap();
+    tui.wait_for("match 1 of 2", WAIT).unwrap();
+
+    tui.send("Esc").unwrap();
+    tui.wait_gone("/ attempt", WAIT).unwrap();
+    tui.wait_for("line 3 of", WAIT).unwrap();
+    assert!(!tui.screen().contains("match"), "{}", tui.screen());
+
+    // Without a search, n steps through errors and wraps after the last one
+    tui.send("G").unwrap();
+    tui.wait_gone("Back to the top.", WAIT).unwrap();
+    tui.send("n").unwrap();
+    tui.wait_for("Back to the top.", WAIT).unwrap();
+    tui.wait_for("ERROR - Task failed", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }

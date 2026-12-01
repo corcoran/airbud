@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::airflow::types::TiState;
+use crate::logic::log_search::matching_lines;
 use crate::logic::paths::SourceMap;
 use crate::logic::traceback::{FileRef, LogScan, sanitize, scan};
+use crate::model::search::SearchBox;
 
 /// The log the task log screen shows. Only meaningful while `Screen::TaskLog` is open.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +39,11 @@ pub struct LogState {
     pub pending: bool,
     /// The state of the task instance, to know when follow can stop.
     pub ti_state: Option<TiState>,
+    pub search: SearchBox,
+    /// The lines that hold `search.text`, first to last.
+    pub matches: Vec<usize>,
+    /// The cursor when `/` opened the box. Esc and a text with no match go back to it.
+    pub search_from: usize,
     /// Length and hash of the text last scanned.
     fingerprint: Option<(usize, u64)>,
 }
@@ -90,7 +97,13 @@ impl LogState {
         };
         self.loaded = true;
         self.fingerprint = Some(print);
+        self.refresh_matches();
         true
+    }
+
+    /// Finds `search.text` again in the lines.
+    pub fn refresh_matches(&mut self) {
+        self.matches = matching_lines(&self.lines, &self.search.text);
     }
 
     pub fn last(&self) -> usize {
@@ -108,9 +121,10 @@ impl LogState {
             .map(|(r, local)| (r, local.as_ref()))
     }
 
-    /// Forgets the text, for another try. Follow and the source map stay.
+    /// Forgets the text, for another try. Follow, the search and the source map stay.
     pub fn clear_text(&mut self) {
         self.lines.clear();
+        self.matches.clear();
         self.scan = LogScan::default();
         self.local.clear();
         self.loaded = false;

@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use crate::logic::keys::{ScreenKind, fit, screen_keys};
+use crate::model::search::TypingIn;
 use crate::model::{Dialog, Model, Overlay};
 use crate::ui::theme;
 
@@ -15,7 +16,9 @@ pub fn key_rows(terminal_height: u16) -> u16 {
 }
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let text = if let Some(overlay) = &model.ui.overlay {
+    let text = if model.typing_in() == Some(TypingIn::Log) {
+        "⏎ keep  Esc cancel  Ctrl-u clear"
+    } else if let Some(overlay) = &model.ui.overlay {
         match overlay {
             Overlay::Mapped { .. } => "⏎ pick  ↑↓ move  PgUp/PgDn page  Esc close",
             Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close",
@@ -214,6 +217,27 @@ mod tests {
             rows[0].contains("Esc close") && rows[0].contains("q quit"),
             "{rows:?}"
         );
+    }
+
+    #[test]
+    fn keys_box_while_typing_in_the_log() {
+        use crate::handlers::keyboard::handle_key;
+        use crate::model::{GridCursor, Screen};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut m = crate::ui::testing::details_model();
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Cell { task: 0, run: 0 };
+        }
+        for c in ['L', '/'] {
+            handle_key(&mut m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            keys_box(&m, 100, 24),
+            vec!["⏎ keep  Esc cancel  Ctrl-u clear"]
+        );
+        handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let rows = keys_box(&m, 100, 24);
+        assert!(rows[0].starts_with("/ search  n/N next/prev"), "{rows:?}");
     }
 
     #[test]

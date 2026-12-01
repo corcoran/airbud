@@ -12,6 +12,7 @@ pub const SECONDARY: Style = Style::new().fg(GRAY);
 pub const BORDER: Style = Style::new().fg(GRAY);
 pub const FOCUS: Style = Style::new().fg(Color::Cyan);
 pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+pub const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 
 pub fn color(c: StateColor) -> Color {
     match c {

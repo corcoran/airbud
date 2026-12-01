@@ -7,6 +7,7 @@ pub mod keyboard;
 pub mod log;
 pub mod login;
 pub mod responses;
+pub mod search;
 pub mod switch;
 pub mod tags;
 pub mod terminal;

@@ -202,14 +202,14 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 
 | Key | Does |
 |---|---|
-| `e` | First error |
-| `n` `N` | Next or previous error |
+| `/` | Search the log. `n` `N` step through matches; `Esc` clears |
+| `n` `N` | Next or previous match, or error when no search is on. Wraps at the ends |
 | `[` `]` | Other tries |
 | `f` | Follow a running task |
 | `w` | Wrap long lines (on by default) |
 | `Enter` | Open the underlined file at that line |
 | `c` | Copy the selected line or block |
-| `o` | Open the whole log in your pager (search there) |
+| `o` | Open the whole log in your pager |
 | `↑` `↓` | Scroll (`PgUp` `PgDn` page, `gg` `G` top or end) |
 
 **Code**

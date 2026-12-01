@@ -1,5 +1,7 @@
 //! The task log: one line cursor over the text, errors in red, file references underlined.
 
+use std::ops::Range;
+
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -9,12 +11,14 @@ use ratatui::{
 };
 
 use crate::logic::format::short_duration;
+use crate::logic::log_search::{count_label, find_in_line, slide_start};
 use crate::logic::runs::run_time;
 use crate::logic::traceback::HEADER_LINES;
 use crate::logic::wrap::{INDENT, line_rows, window_top, wrap_line};
 use crate::model::log::writes_log;
 use crate::model::{LogState, Model, Screen, TiId};
-use crate::ui::theme;
+use crate::ui::frame::fit_spans;
+use crate::ui::{search_box, theme};
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     if !matches!(model.nav.base(), Screen::TaskLog { .. }) {
@@ -73,17 +77,21 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     log.shown.set(started);
     f.render_widget(Paragraph::new(shown), body);
 
-    let at = (log.loaded && !log.lines.is_empty())
-        .then(|| format!("line {} of {}", log.cursor + 1, log.lines.len()));
+    let search = &log.search;
+    let at = if search.text.is_empty() {
+        (log.loaded && !log.lines.is_empty())
+            .then(|| format!("line {} of {}", log.cursor + 1, log.lines.len()))
+    } else {
+        log.loaded.then(|| count_label(&log.matches, log.cursor))
+    };
     let room = width.saturating_sub(at.as_ref().map_or(0, |a| a.chars().count() + 2));
     let left = match (&log.error, log.loaded) {
-        (Some(error), true) => Span::styled(error.clone(), theme::WARNING),
-        _ => Span::styled(map_hint(model), theme::SECONDARY),
+        _ if search.typing => search_box::line(search, room),
+        (Some(error), true) => fit_spans(vec![Span::styled(error.clone(), theme::WARNING)], room),
+        _ if search.is_kept() => search_box::line(search, room),
+        _ => fit_spans(vec![Span::styled(map_hint(model), theme::SECONDARY)], room),
     };
-    f.render_widget(
-        Paragraph::new(crate::ui::frame::fit_spans(vec![left], room)),
-        hint,
-    );
+    f.render_widget(Paragraph::new(left), hint);
     if let Some(at) = at {
         f.render_widget(
             Paragraph::new(Line::styled(at, theme::SECONDARY)).alignment(Alignment::Right),
@@ -175,10 +183,12 @@ fn line_style(log: &LogState, index: usize) -> Style {
 }
 
 /// The screen rows of one log line. Wrapped, continuation rows start with `INDENT`
-/// spaces. Cut, the line is one row with `…` where text was lost. The line's style,
-/// underlines and cursor reversal apply to every row.
+/// spaces. Cut, the line is one row with `…` where text was lost. The cursor line,
+/// cut, starts at its first match when that would be past the edge. The line's
+/// style, underlines, matches and cursor reversal apply to every row.
 fn rows(log: &LogState, index: usize, width: usize, wrap: bool) -> Vec<Line<'static>> {
     let line = &log.lines[index];
+    let matched = find_in_line(line, &log.search.text);
     if wrap && width > 0 {
         return wrap_line(line, width)
             .into_iter()
@@ -186,19 +196,30 @@ fn rows(log: &LogState, index: usize, width: usize, wrap: bool) -> Vec<Line<'sta
             .map(|(n, range)| {
                 let chars: Vec<char> = line.chars().skip(range.start).take(range.len()).collect();
                 let indent = if n == 0 { 0 } else { INDENT.min(width) };
-                segment(log, index, &chars, range.start, indent, width)
+                segment(log, index, &chars, range.start, indent, width, &matched)
             })
             .collect();
     }
-    let mut chars: Vec<char> = line.chars().take(width + 1).collect();
+    let slide = match matched.first() {
+        Some(first) if index == log.cursor => slide_start(line.chars().count(), first, width),
+        _ => 0,
+    };
+    // A slid row's leading `…` stands for the char before `slide`
+    let (mut chars, start): (Vec<char>, usize) = if slide > 0 {
+        let rest = std::iter::once('…').chain(line.chars().skip(slide));
+        (rest.take(width + 1).collect(), slide - 1)
+    } else {
+        (line.chars().take(width + 1).collect(), 0)
+    };
     if chars.len() > width {
         chars.truncate(width.saturating_sub(1));
         chars.push('…');
     }
-    vec![segment(log, index, &chars, 0, 0, width)]
+    vec![segment(log, index, &chars, start, 0, width, &matched)]
 }
 
 /// One row: `indent` spaces, then `chars`, which begin at char `start` of the line.
+/// `matched` holds the char ranges of the whole line's matches.
 fn segment(
     log: &LogState,
     index: usize,
@@ -206,33 +227,39 @@ fn segment(
     start: usize,
     indent: usize,
     width: usize,
+    matched: &[Range<usize>],
 ) -> Line<'static> {
     let base = line_style(log, index);
     let end = start + chars.len();
-    let underlined: Vec<std::ops::Range<usize>> = log
+    let in_row = |r: &Range<usize>| {
+        let r = r.start.max(start)..r.end.min(end);
+        (r.start < r.end).then(|| r.start - start..r.end - start)
+    };
+    let mut styles = vec![base; chars.len()];
+    let underlined = log
         .refs_on(index)
         .filter(|(_, local)| local.is_some())
-        .map(|(r, _)| r.span.start.max(start)..r.span.end.min(end))
-        .filter(|r| r.start < r.end)
-        .map(|r| r.start - start..r.end - start)
-        .collect();
+        .filter_map(|(r, _)| in_row(&r.span));
+    for range in underlined {
+        for style in &mut styles[range] {
+            *style = style.add_modifier(Modifier::UNDERLINED);
+        }
+    }
+    for range in matched.iter().filter_map(in_row) {
+        for style in &mut styles[range] {
+            *style = style.patch(theme::MATCH);
+        }
+    }
     let mut spans = Vec::new();
     if indent > 0 {
         spans.push(Span::styled(" ".repeat(indent), base));
     }
     let mut at = 0;
-    for range in underlined {
-        if range.start > at {
-            spans.push(Span::styled(text(&chars[at..range.start]), base));
-        }
-        spans.push(Span::styled(
-            text(&chars[range.clone()]),
-            base.add_modifier(Modifier::UNDERLINED),
-        ));
-        at = range.end;
-    }
-    if at < chars.len() {
-        spans.push(Span::styled(text(&chars[at..]), base));
+    while at < chars.len() {
+        let style = styles[at];
+        let run = styles[at..].iter().take_while(|s| **s == style).count();
+        spans.push(Span::styled(text(&chars[at..at + run]), style));
+        at += run;
     }
     if index == log.cursor {
         spans.push(Span::raw(
@@ -507,6 +534,131 @@ mod tests {
             .unwrap_or_else(|| panic!("{out}"));
         assert!(top.ends_with(" running · following ┐"), "{top}");
         assert!(top.contains('…'), "{top}");
+    }
+
+    fn type_keys(m: &mut Model, keys: &str) {
+        for c in keys.chars() {
+            handle_key(m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    }
+
+    fn enter(m: &mut Model) {
+        handle_key(m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    }
+
+    fn last_row(out: &str) -> String {
+        out.lines().last().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn matches_are_highlighted() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/File");
+        enter(&mut m);
+        assert_eq!(m.log.cursor, 5);
+        let buf = render_to_buffer(100, 14, |f| render(f, f.area(), &m));
+        let lit = |row: u16, col: u16| buf[(col, row)].bg == Color::Yellow;
+        for row in [5, 7] {
+            assert!((3..7).all(|col| lit(row, col)), "row {row}");
+            assert!(!lit(row, 2) && !lit(row, 7), "row {row}");
+        }
+        assert_eq!(buf[(3, 7)].fg, Color::Black);
+        assert!(!lit(6, 4));
+    }
+
+    #[test]
+    fn a_match_split_across_wrapped_rows_is_highlighted_on_both() {
+        let mut m = opened(&format!("h\nr\n{} needle\n", "x".repeat(33)));
+        type_keys(&mut m, "/x needle");
+        enter(&mut m);
+        let buf = render_to_buffer(40, 10, |f| render(f, f.area(), &m));
+        let lit = |row: u16, col: u16| buf[(col, row)].bg == Color::Yellow;
+        assert!(lit(2, 33) && lit(2, 34), "the end of the first row");
+        assert!(lit(3, 3) && lit(3, 8), "the continuation row");
+        assert!(!lit(2, 32));
+    }
+
+    #[test]
+    fn typing_shows_the_box_on_the_hint_line() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/fail");
+        let out = draw(&m, 80, 14);
+        let hint = last_row(&out);
+        assert!(hint.contains("/ fail█"), "{out}");
+        assert!(hint.ends_with("match 1 of 1"), "{out}");
+        assert!(!out.contains("Set source.dags"), "{out}");
+    }
+
+    #[test]
+    fn a_kept_search_shows_its_count() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/File");
+        enter(&mut m);
+        let hint = last_row(&draw(&m, 80, 14));
+        assert!(hint.trim_start().starts_with("/ File "), "{hint}");
+        assert!(!hint.contains('█'), "{hint}");
+        assert!(hint.ends_with("match 1 of 2"), "{hint}");
+        handle_key(&mut m, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let hint = last_row(&draw(&m, 80, 14));
+        assert!(hint.ends_with("2 matches"), "{hint}");
+        assert!(!hint.contains("line "), "{hint}");
+    }
+
+    #[test]
+    fn a_load_error_wins_over_a_kept_search() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/File");
+        enter(&mut m);
+        m.log.error = Some("Couldn't load the log.".into());
+        let hint = last_row(&draw(&m, 80, 14));
+        assert!(hint.contains("Couldn't load the log."), "{hint}");
+        assert!(!hint.contains("/ File"), "{hint}");
+        assert!(hint.ends_with("match 1 of 2"), "{hint}");
+    }
+
+    #[test]
+    fn no_match_shows_on_the_right() {
+        let mut m = opened(TRACE);
+        type_keys(&mut m, "/zzz");
+        let hint = last_row(&draw(&m, 80, 14));
+        assert!(hint.ends_with("no match"), "{hint}");
+    }
+
+    #[test]
+    fn a_cut_cursor_line_slides_to_show_its_match() {
+        let mut m = opened(&format!(
+            "h\nr\n{}needle tail\n{}\n",
+            "x".repeat(60),
+            "y".repeat(60)
+        ));
+        m.ui.log_wrap = false;
+        type_keys(&mut m, "/needle");
+        enter(&mut m);
+        assert_eq!(m.log.cursor, 2);
+        let out = draw(&m, 40, 10);
+        let rows: Vec<&str> = out.lines().collect();
+        let cursor = rows[2].trim_start_matches(' ');
+        assert!(cursor.starts_with('…'), "{out}");
+        assert!(cursor.contains("needle"), "{out}");
+        assert!(rows[3].trim_start().starts_with("yyy"), "{out}");
+        assert!(rows[3].trim_end().ends_with('…'), "{out}");
+        let buf = render_to_buffer(40, 10, |f| render(f, f.area(), &m));
+        let at = 1 + 1 + crate::logic::log_search::SLIDE_CONTEXT as u16;
+        assert_eq!(buf[(at, 2)].bg, Color::Yellow, "{out}");
+        assert_ne!(buf[(at - 1, 2)].bg, Color::Yellow, "{out}");
+    }
+
+    #[test]
+    fn a_long_slid_line_is_cut_at_the_end_too() {
+        let line = format!("{}needle{}", "x".repeat(60), "z".repeat(60));
+        let mut m = opened(&format!("h\nr\n{line}\n"));
+        m.ui.log_wrap = false;
+        type_keys(&mut m, "/needle");
+        enter(&mut m);
+        let out = draw(&m, 40, 10);
+        let row = out.lines().nth(2).unwrap().trim_start_matches(' ');
+        assert!(row.starts_with('…') && row.ends_with('…'), "{out}");
+        assert_eq!(row.chars().count(), 38, "{out}");
     }
 
     #[test]
