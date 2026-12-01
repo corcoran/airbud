@@ -1,0 +1,124 @@
+#![cfg(feature = "e2e")]
+//! Runs the app against a fake Airflow that is slow to answer one request.
+
+use std::path::Path;
+use std::time::Duration;
+
+use airbud::dev::pty::Tui;
+use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const BIN: &str = env!("CARGO_BIN_EXE_airbud");
+const HEALTH: &str = include_str!("fixtures/v1/health.json");
+const VERSION: &str = include_str!("fixtures/v1/version.json");
+const RUNS_BATCH: &str = "/api/v1/dags/~/dagRuns/list";
+
+/// The Today load of DAGs that are not band DAGs: a start bound and nothing
+/// else. Week loads also set `start_date_lte` or `states`, and the 24 h
+/// failures batch sets `states`.
+fn is_today_load(request: &Request) -> bool {
+    request.body_json::<Value>().is_ok_and(|b| {
+        b.get("start_date_gte").is_some()
+            && b.get("start_date_lte").is_none()
+            && b.get("states").is_none()
+    })
+}
+
+fn ok(body: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+async fn get(server: &MockServer, route: &str, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1{route}")))
+        .respond_with(ok(body))
+        .mount(server)
+        .await;
+}
+
+/// One DAG with no schedule, and a Today load that takes 20 s.
+async fn slow_today_airflow() -> MockServer {
+    let server = MockServer::start().await;
+    let no_runs = json!({"dag_runs": [], "total_entries": 0});
+    let dag = json!({
+        "dag_id": "slow_dag", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+    });
+    get(&server, "/health", serde_json::from_str(HEALTH).unwrap()).await;
+    get(&server, "/version", serde_json::from_str(VERSION).unwrap()).await;
+    get(&server, "/dags", json!({"dags": [dag], "total_entries": 1})).await;
+    let none = |key: &str| json!({key: [], "total_entries": 0});
+    get(&server, "/importErrors", none("import_errors")).await;
+    get(&server, "/variables", none("variables")).await;
+    get(&server, "/connections", none("connections")).await;
+    get(&server, "/dags/slow_dag/dagRuns", no_runs.clone()).await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .and(is_today_load)
+        .respond_with(ok(no_runs.clone()).set_delay(Duration::from_secs(20)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(no_runs))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Waits until the fake has received a Today load.
+fn wait_for_today_load(runtime: &tokio::runtime::Runtime, server: &MockServer) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let received = runtime.block_on(server.received_requests());
+        if received.unwrap_or_default().iter().any(is_today_load) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no Today load reached the fake Airflow");
+}
+
+/// The first DAG list prefetches Today in the background. `2` asks for the
+/// same load while that prefetch is still running, so it joins it.
+#[test]
+fn a_slow_today_load_says_still_waiting() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(slow_today_airflow());
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-slow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("slow.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let cache = dir.join("cache");
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--cache-dir",
+            &cache.to_string_lossy(),
+        ],
+        100,
+        24,
+        &[],
+    )
+    .unwrap();
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    wait_for_today_load(&runtime, &server);
+    tui.send("2").unwrap();
+    tui.wait_for(
+        "Still waiting on Airflow for Today",
+        Duration::from_secs(14),
+    )
+    .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}

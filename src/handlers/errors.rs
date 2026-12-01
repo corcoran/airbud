@@ -1,4 +1,5 @@
-//! Records every failed request and decides whether it earns a toast.
+//! Records every failed request and decides whether it earns a toast, and
+//! toasts a request that is slow to answer.
 
 use chrono::Duration;
 
@@ -77,6 +78,28 @@ pub fn note_failure(
         }
     };
     model.ui.toasts.push(toast);
+}
+
+/// Toasts a request still waiting on Airflow, unless the same instance and
+/// request toasted in the last `TOAST_AGAIN_AFTER`. A slow request is not an
+/// error and is not recorded.
+pub fn note_slow(model: &mut Model, instance: usize, request: &RequestKey) {
+    let now = model.now;
+    let key = (instance, describe(request).text);
+    let toasts = &mut model.errors.slow_toasts;
+    toasts.retain(|_, at| now - *at < TOAST_AGAIN_AFTER);
+    if toasts.contains_key(&key) {
+        return;
+    }
+    let text = key.1.clone();
+    toasts.insert(key, now);
+    let place = match model.instances.get(instance) {
+        Some(i) if instance != model.selected => format!(" on {}", i.name),
+        _ => String::new(),
+    };
+    model.ui.toasts.push(Toast::info(format!(
+        "Still waiting on Airflow for {text}{place}…"
+    )));
 }
 
 #[cfg(test)]
@@ -213,6 +236,47 @@ mod tests {
         assert_eq!(
             m.ui.toasts[0].message,
             "Couldn't load Today: timed out after 30 s."
+        );
+    }
+
+    fn slow(m: &mut Model, instance: usize, request: RequestKey) {
+        apply(
+            m,
+            Response {
+                instance,
+                body: ResponseBody::Slow { request },
+            },
+        );
+    }
+
+    #[test]
+    fn a_slow_request_toasts_once() {
+        let mut m = model();
+        slow(&mut m, 0, event_log());
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Still waiting on Airflow for the event log of d…"
+        );
+        assert_eq!(m.ui.toasts[0].kind, ToastKind::Info);
+        assert!(m.errors.entries().is_empty(), "slow is not an error");
+        m.now += Duration::minutes(4);
+        slow(&mut m, 0, event_log());
+        assert_eq!(m.ui.toasts.len(), 1);
+        m.now += Duration::minutes(1);
+        slow(&mut m, 0, event_log());
+        assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
+    }
+
+    #[test]
+    fn a_slow_request_on_another_instance_names_it() {
+        let mut m = model();
+        slow(&mut m, 0, event_log());
+        slow(&mut m, 1, event_log());
+        assert_eq!(m.ui.toasts.len(), 2);
+        assert_eq!(
+            m.ui.toasts[1].message,
+            "Still waiting on Airflow for the event log of d on b…"
         );
     }
 

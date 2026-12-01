@@ -7,7 +7,11 @@
 //! - A background request (`send_background`) starts only when no call is
 //!   waiting for a permit. At most `MAX_BACKGROUND` run at once. A foreground
 //!   request with the same key as a queued background one takes its place and
-//!   starts at once.
+//!   starts at once. One with the same key as a started background one joins
+//!   it instead of being dropped: from then on that request counts as
+//!   foreground, with a `Slow` timer from this ask and `Error`, not
+//!   `BackgroundError`, if it fails. An ask that comes after the request has
+//!   fixed its answer is dropped.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
 //!   a permit, including the per-DAG run calls inside one refresh.
 //! - The worker starts paused. A successful `Check` unpauses it and starts a
@@ -44,6 +48,10 @@
 //! - `LoadVariables`, `LoadConnections` and `LoadConnection` answer one
 //!   request each, like the other loads. They never refresh by themselves.
 //! - `MintWebLogin` answers one `WebLogin` and never refreshes by itself.
+//! - A foreground request other than `Check` and `RefreshDagList` that has
+//!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
+//!   always before its answer. A background request no foreground ask joined
+//!   never does.
 //! - Failures in the last 24 h come from one batch call and are sent as
 //!   per-DAG counts. A refresh's last response is sent after its request key
 //!   is freed, so the app may re-send the request at once.
@@ -73,6 +81,8 @@ use crate::logic::startup::CheckReport;
 use crate::logic::week::day_bounds;
 
 pub const MAX_IN_FLIGHT: usize = 4;
+/// A foreground request still unanswered this long after the ask sends `Slow`.
+pub const SLOW_AFTER: Duration = Duration::from_secs(10);
 const MAX_BACKGROUND: usize = 2;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
 const EVENT_LOG_LIMIT: u32 = 100;
@@ -443,10 +453,15 @@ pub enum ResponseBody {
         request: RequestKey,
         error: ClientError,
     },
-    /// An `Error` for a request sent with `send_background`.
+    /// An `Error` for a request sent with `send_background` that no
+    /// foreground ask joined.
     BackgroundError {
         request: RequestKey,
         error: ClientError,
+    },
+    /// The request is still waiting on Airflow. Its answer comes later.
+    Slow {
+        request: RequestKey,
     },
 }
 
@@ -631,6 +646,58 @@ struct Finished {
     background: bool,
 }
 
+/// What a started request's task, its `Slow` timer and later foreground
+/// asks for its key share, under one lock. The timer checks `answered` and
+/// sends `Slow` while it holds the lock; the task sets `answered` and reads
+/// `foreground` under it just before it sends the answer. So a `Slow` reaches
+/// the channel before the answer or not at all, and an ask either joins in
+/// time to make the answer foreground or comes after the answer is fixed.
+#[derive(Clone, Default)]
+struct Watch(Arc<Mutex<Watched>>);
+
+#[derive(Default)]
+struct Watched {
+    answered: bool,
+    /// Asked for in the foreground, when sent or by joining later.
+    foreground: bool,
+    slow_timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Marks the request as asked for in the foreground and, unless it is a
+    /// `Check` or `RefreshDagList`, starts its `Slow` timer from now. Does
+    /// nothing once it is foreground or answered.
+    fn ask(&self, ctx: &Arc<Ctx>, request: RequestKey) {
+        let mut watched = self.0.lock().unwrap();
+        if watched.foreground || watched.answered {
+            return;
+        }
+        watched.foreground = true;
+        if matches!(request, RequestKey::Check | RequestKey::RefreshDagList) {
+            return;
+        }
+        let (ctx, watch) = (ctx.clone(), self.clone());
+        watched.slow_timer = Some(tokio::spawn(async move {
+            tokio::time::sleep(SLOW_AFTER).await;
+            let watched = watch.0.lock().unwrap();
+            if !watched.answered {
+                ctx.send(ResponseBody::Slow { request });
+            }
+        }));
+    }
+
+    /// Call just before sending the answer: no `Slow` can follow it. Returns
+    /// whether the request was asked for in the foreground.
+    fn answer(&self) -> bool {
+        let mut watched = self.0.lock().unwrap();
+        watched.answered = true;
+        if let Some(timer) = watched.slow_timer.take() {
+            timer.abort();
+        }
+        watched.foreground
+    }
+}
+
 impl Drop for Done {
     fn drop(&mut self) {
         let _ = self.tx.send(Finished {
@@ -645,24 +712,30 @@ impl Drop for Done {
 #[derive(Default)]
 struct Lanes {
     /// Started: running, or waiting for a permit.
-    in_flight: HashSet<RequestKey>,
+    in_flight: HashMap<RequestKey, Watch>,
     background_running: usize,
     queued: VecDeque<Request>,
 }
 
 enum Admit {
-    Start(Request),
+    Start(Request, Watch),
+    /// A foreground ask for a started key.
+    Join(RequestKey, Watch),
     Queued,
     Dropped,
 }
 
 impl Lanes {
-    /// A duplicate is dropped. A foreground request whose key is queued in
-    /// the background takes that place and starts now.
+    /// A duplicate is dropped, but a foreground one joins the started
+    /// request. A foreground request whose key is queued in the background
+    /// takes that place and starts now.
     fn admit(&mut self, request: Request, background: bool) -> Admit {
         let key = request.key();
-        if self.in_flight.contains(&key) {
-            return Admit::Dropped;
+        if let Some(watch) = self.in_flight.get(&key) {
+            if background {
+                return Admit::Dropped;
+            }
+            return Admit::Join(key, watch.clone());
         }
         let queued_at = self.queued.iter().position(|q| q.key() == key);
         if background {
@@ -675,15 +748,17 @@ impl Lanes {
         if let Some(i) = queued_at {
             self.queued.remove(i);
         }
-        self.in_flight.insert(key);
-        Admit::Start(request)
+        let watch = Watch::default();
+        self.in_flight.insert(key, watch.clone());
+        Admit::Start(request, watch)
     }
 
-    fn next_background(&mut self) -> Option<Request> {
+    fn next_background(&mut self) -> Option<(Request, Watch)> {
         let request = self.queued.pop_front()?;
-        self.in_flight.insert(request.key());
+        let watch = Watch::default();
+        self.in_flight.insert(request.key(), watch.clone());
         self.background_running += 1;
-        Some(request)
+        Some((request, watch))
     }
 
     fn finish(&mut self, finished: &Finished) {
@@ -780,7 +855,10 @@ async fn run(
         } in batch
         {
             match lanes.admit(request, background) {
-                Admit::Start(request) => spawn_request(&ctx, request, false, &done_tx),
+                Admit::Start(request, watch) => {
+                    spawn_request(&ctx, request, false, watch, &done_tx)
+                }
+                Admit::Join(key, watch) => watch.ask(&ctx, key),
                 Admit::Queued | Admit::Dropped => {}
             }
         }
@@ -804,11 +882,11 @@ async fn start_background(
         && ctx.waiting.load(Ordering::SeqCst) == 0
         && lanes.background_running < MAX_BACKGROUND
     {
-        let Some(request) = lanes.next_background() else {
+        let Some((request, watch)) = lanes.next_background() else {
             break;
         };
         free -= 1;
-        spawn_request(ctx, request, true, done_tx);
+        spawn_request(ctx, request, true, watch, done_tx);
     }
 }
 
@@ -816,6 +894,7 @@ fn spawn_request(
     ctx: &Arc<Ctx>,
     request: Request,
     background: bool,
+    watch: Watch,
     done_tx: &mpsc::UnboundedSender<Finished>,
 ) {
     let key = request.key();
@@ -824,6 +903,9 @@ fn spawn_request(
         background,
         tx: done_tx.clone(),
     };
+    if !background {
+        watch.ask(ctx, key.clone());
+    }
     let ctx = ctx.clone();
     tokio::spawn(BACKGROUND.scope(background, async move {
         let last = match request {
@@ -986,8 +1068,9 @@ fn spawn_request(
             ),
         };
         drop(guard);
+        let foreground = watch.answer();
         let last = match last {
-            ResponseBody::Error { request, error } if background => {
+            ResponseBody::Error { request, error } if !foreground => {
                 ResponseBody::BackgroundError { request, error }
             }
             last => last,
@@ -3045,5 +3128,141 @@ mod tests {
         run_ids(&mut rx, 4).await;
         assert_eq!(f.max_in_flight(), 2);
         assert_eq!(t0.elapsed(), Duration::from_secs(2));
+    }
+
+    fn event_log_request() -> Request {
+        Request::LoadEventLog { dag_id: "d".into() }
+    }
+
+    /// A fake whose event log and DAG list calls take `delay`.
+    fn slow_fake(delay: Duration) -> Arc<FakeClient> {
+        let f = fake(1);
+        f.set_event_logs(Ok(vec![]));
+        f.set_delay(delay);
+        f
+    }
+
+    fn is_slow(body: &ResponseBody) -> bool {
+        matches!(body, ResponseBody::Slow { .. })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_foreground_request_past_ten_seconds_says_it_is_slow() {
+        let f = slow_fake(Duration::from_secs(30));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(event_log_request());
+        let t0 = Instant::now();
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Slow {
+                    request: RequestKey::EventLog(ref d)
+                } if d == "d"
+            ),
+            "{body:?}"
+        );
+        assert_eq!(t0.elapsed(), SLOW_AFTER);
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::EventLog { .. }), "{body:?}");
+        assert_eq!(t0.elapsed(), Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_answered_within_ten_seconds_never_says_it_is_slow() {
+        let f = slow_fake(Duration::from_secs(5));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(event_log_request());
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::EventLog { .. }), "{body:?}");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_background_request_never_says_it_is_slow() {
+        let f = slow_fake(Duration::from_secs(30));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(event_log_request());
+        let t0 = Instant::now();
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::EventLog { .. }), "{body:?}");
+        assert_eq!(t0.elapsed(), Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_never_says_it_is_slow() {
+        let f = slow_fake(Duration::from_secs(30));
+        healthy(&f);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::Check);
+        let t0 = Instant::now();
+        let r = next(&mut rx).await;
+        assert!(is_check(&r, true), "{r:?}");
+        assert_eq!(t0.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_never_says_it_is_slow() {
+        let f = slow_fake(Duration::from_secs(30));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::RefreshDagList);
+        let t0 = Instant::now();
+        let out = until_refresh_done(&mut rx).await;
+        assert!(t0.elapsed() > SLOW_AFTER);
+        assert!(!out.iter().any(is_slow), "{out:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_foreground_ask_that_joins_a_running_background_load_gets_the_slow_notice() {
+        let f = slow_fake(Duration::from_secs(30));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(event_log_request());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        h.send(event_log_request());
+        let t0 = Instant::now();
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Slow {
+                    request: RequestKey::EventLog(ref d)
+                } if d == "d"
+            ),
+            "{body:?}"
+        );
+        assert_eq!(t0.elapsed(), SLOW_AFTER);
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::EventLog { .. }), "{body:?}");
+        assert_eq!(t0.elapsed(), Duration::from_secs(27));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(count(&f.calls(), "event_logs"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joined_background_load_that_fails_reports_a_foreground_error() {
+        let f = slow_fake(Duration::from_secs(5));
+        f.set_event_logs(Err(ClientError::Network("down".into())));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send_background(event_log_request());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        h.send(event_log_request());
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::EventLog(ref d),
+                    ..
+                } if d == "d"
+            ),
+            "{body:?}"
+        );
+        assert_eq!(count(&f.calls(), "event_logs"), 1);
     }
 }

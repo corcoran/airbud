@@ -38,6 +38,10 @@ pub fn apply(model: &mut Model, r: Response) {
             false,
         ),
     };
+    if let ResponseBody::Slow { request } = &r.body {
+        crate::handlers::errors::note_slow(model, r.instance, request);
+        return;
+    }
     let selected = r.instance == model.selected;
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
@@ -513,7 +517,8 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)
         | ResponseBody::Run { .. }
-        | ResponseBody::BackgroundError { .. } => {}
+        | ResponseBody::BackgroundError { .. }
+        | ResponseBody::Slow { .. } => {}
         ResponseBody::Error { request, error } => {
             // The startup panel already says why a never-loaded instance failed.
             if instance.last_refreshed.is_none()

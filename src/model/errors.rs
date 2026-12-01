@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 
 use crate::logic::errors::What;
@@ -21,6 +23,8 @@ pub struct ErrorLog {
     /// Newest first.
     entries: Vec<ErrorEntry>,
     pub last_background_toast: Option<DateTime<Utc>>,
+    /// When a slow request last toasted, by instance and what.
+    pub slow_toasts: HashMap<(usize, String), DateTime<Utc>>,
 }
 
 impl ErrorLog {

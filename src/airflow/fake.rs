@@ -110,8 +110,9 @@ impl FakeClient {
         FakeClient::default()
     }
 
-    /// Makes `list_dags`, `import_errors`, `list_dag_runs` and
-    /// `list_dag_runs_batch` wait this long (tokio clock) before answering.
+    /// Makes `list_dags`, `import_errors`, `list_dag_runs`,
+    /// `list_dag_runs_batch` and `event_logs` wait this long (tokio clock)
+    /// before answering.
     pub fn set_delay(&self, delay: Duration) {
         self.state.lock().unwrap().delay = delay;
     }
@@ -329,6 +330,7 @@ impl AirflowClient for FakeClient {
     }
 
     async fn event_logs(&self, dag_id: &str, limit: u32) -> Result<Vec<EventLog>, ClientError> {
+        self.delayed().await;
         self.record(format!("event_logs dag_id={dag_id} limit={limit}"), |s| {
             &s.event_logs
         })
