@@ -162,12 +162,12 @@ fn today_and_week_list_the_dags_in_one_order() {
     tui.send("2").unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     tui.wait_for("weather_6h", WAIT).unwrap();
-    let today = settled_names(&tui, 17);
+    let today = settled_names(&tui, 18);
     assert!(today.iter().all(|n| !n.is_empty()), "{}", tui.screen());
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Week", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
-    assert_eq!(settled_names(&tui, 17), today, "{}", tui.screen());
+    assert_eq!(settled_names(&tui, 18), today, "{}", tui.screen());
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -236,6 +236,45 @@ fn week_expects_nothing_before_a_dags_first_run() {
         assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
         std::thread::sleep(Duration::from_millis(200));
     }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
+    use chrono::TimeZone;
+    let (mut tui, cache) = spawn("week-zone");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Week", WAIT).unwrap();
+    // pacific_prices fires at 13:30 in Los Angeles, and Airflow reports its zone as UTC
+    let now = chrono::Utc::now();
+    let fire = chrono_tz::America::Los_Angeles
+        .from_local_datetime(&now.date_naive().and_hms_opt(13, 30, 0).unwrap())
+        .single()
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let fire_text = fire.format("%H:%M").to_string();
+    let row = |tui: &Tui| -> String {
+        let screen = tui.screen();
+        let line = screen.lines().find(|l| l.contains("pacific_prices"));
+        line.unwrap_or("").to_string()
+    };
+    let deadline = std::time::Instant::now() + WAIT;
+    while {
+        let r = row(&tui);
+        r.is_empty()
+            || r.contains('~')
+            || r.contains("missed")
+            || (now < fire && !r.contains(&fire_text))
+    } {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let r = row(&tui);
+    assert!(!r.contains('?'), "{r}");
     let _ = std::fs::remove_dir_all(cache);
 }
 

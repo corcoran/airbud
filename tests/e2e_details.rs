@@ -73,6 +73,16 @@ fn reports_ingest_grid_shows_failed_load_rows() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+#[test]
+#[ignore]
+fn a_dag_zoned_by_its_start_date_shows_the_zone_it_runs_in() {
+    let (mut tui, cache) = spawn("details-zone");
+    open(&mut tui, "pacific_prices");
+    tui.wait_for("UTC (runs as America/Los_Angeles)", WAIT)
+        .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
 /// The first `HH:MM` on the line, after the DAG name.
 fn first_clock(line: &str) -> Option<String> {
     line.split_whitespace()

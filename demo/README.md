@@ -89,7 +89,7 @@ Compare `demo/.run/shots/before.png` and `after.png` for the intended change and
 
 ## Seeded data
 
-The demo has 17 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
+The demo has 18 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
 
 | DAG | What it shows |
 |---|---|
@@ -102,6 +102,7 @@ The demo has 17 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of his
 | `sensor_wait` | A sensor that defers |
 | `manual_with_params` | Manual only, with declared params |
 | `cleanup_daily`, `digest_weekly`, `billing_monthly` | A `timedelta` schedule, a weekly and a monthly DAG |
+| `pacific_prices` | Daily at 13:30 in `America/Los_Angeles`, set through `start_date`. Airflow reports its zone as UTC, so the DAG view shows `UTC (runs as America/Los_Angeles)` |
 | `paused_legacy` | Paused. It stays paused after `up.sh` |
 | `broken_dag` | Not a DAG. It fails to import, which gives the `broken_dag.py` row at the top of "failing now" |
 

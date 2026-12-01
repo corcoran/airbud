@@ -26,9 +26,9 @@ echo "Scheduler is healthy."
 
 echo "Waiting for the DAG files to be parsed..."
 deadline=$((SECONDS + 120))
-until [[ "$(curl -fsu admin:admin "$URL/api/v1/dags?limit=100" | jq '.total_entries')" -ge 17 ]]; do
+until [[ "$(curl -fsu admin:admin "$URL/api/v1/dags?limit=100" | jq '.total_entries')" -ge 18 ]]; do
   if ((SECONDS >= deadline)); then
-    echo "ERROR: fewer than 17 DAGs after 120 s." >&2
+    echo "ERROR: fewer than 18 DAGs after 120 s." >&2
     exit 1
   fi
   sleep 3

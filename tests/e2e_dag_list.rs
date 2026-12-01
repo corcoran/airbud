@@ -177,7 +177,7 @@ fn the_main_box_title_counts_the_dags() {
     tui.wait_for_runs(WAIT).unwrap();
     let screen = tui.screen();
     let title = screen.lines().nth(3).unwrap();
-    assert!(title.starts_with("┌ DAGs · 17 · "), "{title}");
+    assert!(title.starts_with("┌ DAGs · 18 · "), "{title}");
     assert!(title.contains(" failing"), "{title}");
     assert!(title.contains("1 broken file"), "{title}");
     // The focused box has a cyan border, the others gray
