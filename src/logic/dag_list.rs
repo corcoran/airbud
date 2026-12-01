@@ -173,7 +173,7 @@ pub const NAME_MAX: usize = 40;
 fn display_name(dag: &Dag) -> Option<&str> {
     dag.dag_display_name
         .as_deref()
-        .filter(|n| !n.is_empty() && *n != dag.dag_id)
+        .filter(|n| !n.trim().is_empty() && *n != dag.dag_id)
 }
 
 /// How many characters the DAG list's name column needs, at most `NAME_MAX`.
@@ -587,6 +587,15 @@ mod tests {
         assert_eq!(name_width(&dags), NAME_MAX);
         assert_eq!(NAME_MAX, 40);
         assert_eq!(name_width(&dags[..2]), 0);
+    }
+
+    #[test]
+    fn a_blank_display_name_is_no_name() {
+        let mut d = dag("a", "/a.py");
+        d.dag_display_name = Some(" \t ".into());
+        assert_eq!(name_width(std::slice::from_ref(&d)), 0);
+        let groups = rows(&[d], &HashMap::new(), &[], &[], false);
+        assert_eq!(groups[0].1[0].display_name, None);
     }
 
     #[test]
