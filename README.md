@@ -206,6 +206,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `n` `N` | Next or previous error |
 | `[` `]` | Other tries |
 | `f` | Follow a running task |
+| `w` | Wrap long lines (on by default) |
 | `Enter` | Open the underlined file at that line |
 | `c` | Copy the selected line or block |
 | `o` | Open the whole log in your pager (search there) |

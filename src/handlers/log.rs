@@ -8,6 +8,7 @@ use crate::airflow::client::{ClientError, TiKey};
 use crate::airflow::types::TiState;
 use crate::logic::banner::{Target, panel_banner};
 use crate::logic::paths::{SourceMap, infer_remote_dags};
+use crate::logic::wrap::line_rows;
 use crate::model::log::writes_log;
 use crate::model::{LogState, Model, Screen, TerminalRequest, TiId, Toast};
 
@@ -68,9 +69,9 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         return false;
     };
     let vim = model.ui.vim_mode;
-    let page = model.ui.page(match model.log.height.get() {
+    let page = model.ui.page(match model.log.shown.get() {
         0 => PAGE,
-        rows => rows.saturating_sub(1).max(1),
+        lines => lines.saturating_sub(1).max(1),
     });
     match code {
         KeyCode::Char('?' | 'z' | 'i' | 'r' | 'S') => return false,
@@ -89,6 +90,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('[') => step_try(model, -1),
         KeyCode::Char(']') => step_try(model, 1),
         KeyCode::Char('f') => toggle_follow(model),
+        KeyCode::Char('w') => model.ui.log_wrap = !model.ui.log_wrap,
         KeyCode::Char('c') => copy_line(model),
         KeyCode::Char('o') => open_in_pager(model),
         KeyCode::Enter => open_file_ref(model),
@@ -109,6 +111,7 @@ enum Jump {
 }
 
 fn jump_to_error(model: &mut Model, jump: Jump) {
+    let wrap = model.ui.log_wrap;
     let log = &mut model.log;
     let errors = &log.scan.errors;
     let (found, none) = match jump {
@@ -123,7 +126,7 @@ fn jump_to_error(model: &mut Model, jump: Jump) {
         Some(at) => {
             let at = *at;
             log.cursor = at;
-            log.top.set(top_for_jump(log, at));
+            log.top.set(top_for_jump(log, wrap, at));
         }
         None => model.ui.toasts.push(Toast::info(none)),
     }
@@ -132,8 +135,7 @@ fn jump_to_error(model: &mut Model, jump: Jump) {
 /// The first line on screen after a jump to the error at `at`. A few lines of context
 /// show above it, but never so many that the end of its traceback (the exception line)
 /// falls off the bottom when the two fit on one screen.
-fn top_for_jump(log: &LogState, at: usize) -> usize {
-    let rows = log.height.get();
+fn top_for_jump(log: &LogState, wrap: bool, at: usize) -> usize {
     let errors = &log.scan.errors;
     let k = errors.iter().position(|i| *i == at).unwrap_or(0);
     let is_traceback = |i: usize| log.lines[i] == "Traceback (most recent call last):";
@@ -146,8 +148,24 @@ fn top_for_jump(log: &LogState, at: usize) -> usize {
     }
     .copied()
     .unwrap_or(at);
-    let room = rows.saturating_sub(1).saturating_sub(end - at);
-    at.saturating_sub((rows / 8).min(room))
+    top_showing(log, wrap, at, end)
+}
+
+/// The first line on screen to show line `at` near the top, with up to `rows / 8` rows
+/// of context above it, but never so much that the last row of line `end` falls off the
+/// bottom. Counts rows, so wrapped lines take their full height.
+fn top_showing(log: &LogState, wrap: bool, at: usize, end: usize) -> usize {
+    let rows = log.height.get();
+    let width = log.width.get();
+    let height = |i: usize| line_rows(&log.lines[i], width, wrap);
+    let span: usize = (at..=end.max(at)).map(height).sum();
+    let mut room = (rows / 8).min(rows.saturating_sub(span));
+    let mut top = at;
+    while top > 0 && height(top - 1) <= room {
+        room -= height(top - 1);
+        top -= 1;
+    }
+    top
 }
 
 fn step_try(model: &mut Model, delta: isize) {
@@ -555,6 +573,47 @@ mod tests {
                 "rows {rows}: top {top}, {exception}"
             );
         }
+    }
+
+    #[test]
+    fn w_toggles_wrapping_for_the_session() {
+        let mut m = opened(FAILED);
+        assert!(m.ui.log_wrap);
+        ch(&mut m, 'w');
+        assert!(!m.ui.log_wrap);
+        press(&mut m, KeyCode::Esc);
+        ch(&mut m, 'L');
+        assert!(!m.ui.log_wrap);
+        ch(&mut m, 'w');
+        assert!(m.ui.log_wrap);
+    }
+
+    #[test]
+    fn page_down_moves_by_the_lines_on_screen() {
+        let mut m = opened(FAILED);
+        m.log.shown.set(5);
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(m.log.cursor, 4);
+    }
+
+    #[test]
+    fn a_jump_counts_rows_when_lines_wrap() {
+        let text = format!(
+            "h\nr\nf1\nf2\nf3\n[t] ERROR - {}\nTraceback (most recent call last):\n  File \"/x/a.py\", line 1, in f\nValueError: {}\n",
+            "x".repeat(180),
+            "y".repeat(196)
+        );
+        let mut m = opened(&text);
+        m.log.width.set(30);
+        m.log.height.set(20);
+        ch(&mut m, 'n');
+        let top = m.log.top.get();
+        let exception = m.log.scan.errors[2];
+        let rows: usize = (top..=exception)
+            .map(|i| crate::logic::wrap::line_rows(&m.log.lines[i], 30, true))
+            .sum();
+        assert!(top < m.log.cursor, "some context shows");
+        assert_eq!(rows, 20, "top {top}");
     }
 
     #[test]

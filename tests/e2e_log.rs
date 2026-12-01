@@ -291,8 +291,11 @@ fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
     tui.wait_for("Try number", WAIT).unwrap();
     tui.send("L").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();
+    // Cut mode shows one line per row
+    tui.send("w").unwrap();
+    tui.wait_for("…", WAIT).unwrap();
 
-    // The page keys move one row less than the rows on screen
+    // The page keys move one line less than the lines on screen
     let half = (log_body_rows(&tui.screen()) - 1).div_ceil(2);
     assert!(half > 2, "{}", tui.screen());
     tui.send("C-d").unwrap();
@@ -300,5 +303,56 @@ fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
         .unwrap();
     tui.send("C-u").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn long_lines_wrap_and_w_cuts_them() {
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-log-wrap-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &cache_arg],
+        80,
+        30,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("↳ load_rows", WAIT).unwrap();
+    for _ in 0..60 {
+        if tui.inverse_at("reports_ingest") == Some(true) {
+            break;
+        }
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    tui.send("Enter").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
+    tui.wait_for("load_rows", WAIT).unwrap();
+    let on_failed = (0..100).any(|_| {
+        let ok = tui
+            .screen()
+            .lines()
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
+        if !ok {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        ok
+    });
+    assert!(on_failed, "{}", tui.screen());
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("▸ try 1", WAIT).unwrap();
+
+    tui.wait_for("attempt 1 of 1", WAIT).unwrap();
+    tui.send("w").unwrap();
+    tui.wait_gone("attempt 1 of 1", WAIT).unwrap();
+    assert!(tui.screen().contains('…'), "{}", tui.screen());
+    tui.send("w").unwrap();
+    tui.wait_for("attempt 1 of 1", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }

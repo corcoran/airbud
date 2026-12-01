@@ -25,6 +25,10 @@ pub struct LogState {
     pub top: Cell<usize>,
     /// Rows the last frame showed, for the page keys.
     pub height: Cell<usize>,
+    /// Text width in columns the last frame drew. 0 before the first frame.
+    pub width: Cell<usize>,
+    /// Log lines the last frame showed, whole or cut off at the bottom.
+    pub shown: Cell<usize>,
     /// Why the last load failed. Cleared by the next one that works.
     pub error: Option<String>,
     pub follow: bool,

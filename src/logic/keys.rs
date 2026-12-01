@@ -162,6 +162,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("n/N", "next/prev", "jump to the next or previous error"),
             hint("[ ]", "tries", "show an earlier or later try"),
             hint("f", "follow", "keep the end of a running log in view"),
+            hint("w", "wrap", "wrap long lines (on by default)"),
             hint("⏎", "open file", "open the file named on this line"),
             hint("c", "copy", "copy this line"),
             hint("o", "pager", "open the log in your pager"),

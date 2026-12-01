@@ -11,6 +11,7 @@ use ratatui::{
 use crate::logic::format::short_duration;
 use crate::logic::runs::run_time;
 use crate::logic::traceback::HEADER_LINES;
+use crate::logic::wrap::{INDENT, line_rows, window_top, wrap_line};
 use crate::model::log::writes_log;
 use crate::model::{LogState, Model, Screen, TiId};
 use crate::ui::theme;
@@ -36,9 +37,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
     let log = &model.log;
     let rows = usize::from(body.height);
+    let wrap = model.ui.log_wrap;
     log.height.set(rows);
-    let top = window_top(log, rows);
-    log.top.set(top);
+    log.width.set(width);
+    let mut started = 0;
     let shown: Vec<Line<'static>> = if !log.loaded {
         vec![Line::styled(
             log.error
@@ -49,10 +51,26 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     } else if log.lines.is_empty() {
         vec![Line::styled("The log is empty.", theme::SECONDARY)]
     } else {
-        (top..log.lines.len().min(top + rows))
-            .map(|i| row(log, i, width))
-            .collect()
+        let top = window_top(
+            log.top.get(),
+            log.cursor,
+            log.lines.len(),
+            rows.max(1),
+            &|i| line_rows(&log.lines[i], width, wrap),
+        );
+        log.top.set(top);
+        let mut out = Vec::new();
+        for i in top..log.lines.len() {
+            if out.len() >= rows {
+                break;
+            }
+            out.extend(self::rows(log, i, width, wrap));
+            started += 1;
+        }
+        out.truncate(rows);
+        out
     };
+    log.shown.set(started);
     f.render_widget(Paragraph::new(shown), body);
 
     let at = (log.loaded && !log.lines.is_empty())
@@ -72,18 +90,6 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             hint,
         );
     }
-}
-
-/// The first line on screen: where it was, moved only as far as the cursor needs.
-fn window_top(log: &LogState, rows: usize) -> usize {
-    let rows = rows.max(1);
-    let mut top = log.top.get();
-    if log.cursor < top {
-        top = log.cursor;
-    } else if log.cursor >= top + rows {
-        top = log.cursor + 1 - rows;
-    }
-    top.min(log.lines.len().saturating_sub(rows))
 }
 
 pub fn title(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32) -> Line<'static> {
@@ -168,20 +174,52 @@ fn line_style(log: &LogState, index: usize) -> Style {
     }
 }
 
-/// One screen row: cut to `width`, with `…` where text was lost.
-fn row(log: &LogState, index: usize, width: usize) -> Line<'static> {
-    let base = line_style(log, index);
-    let mut chars: Vec<char> = log.lines[index].chars().take(width + 1).collect();
+/// The screen rows of one log line. Wrapped, continuation rows start with `INDENT`
+/// spaces. Cut, the line is one row with `…` where text was lost. The line's style,
+/// underlines and cursor reversal apply to every row.
+fn rows(log: &LogState, index: usize, width: usize, wrap: bool) -> Vec<Line<'static>> {
+    let line = &log.lines[index];
+    if wrap && width > 0 {
+        return wrap_line(line, width)
+            .into_iter()
+            .enumerate()
+            .map(|(n, range)| {
+                let chars: Vec<char> = line.chars().skip(range.start).take(range.len()).collect();
+                let indent = if n == 0 { 0 } else { INDENT.min(width) };
+                segment(log, index, &chars, range.start, indent, width)
+            })
+            .collect();
+    }
+    let mut chars: Vec<char> = line.chars().take(width + 1).collect();
     if chars.len() > width {
         chars.truncate(width.saturating_sub(1));
         chars.push('…');
     }
+    vec![segment(log, index, &chars, 0, 0, width)]
+}
+
+/// One row: `indent` spaces, then `chars`, which begin at char `start` of the line.
+fn segment(
+    log: &LogState,
+    index: usize,
+    chars: &[char],
+    start: usize,
+    indent: usize,
+    width: usize,
+) -> Line<'static> {
+    let base = line_style(log, index);
+    let end = start + chars.len();
     let underlined: Vec<std::ops::Range<usize>> = log
         .refs_on(index)
         .filter(|(_, local)| local.is_some())
-        .map(|(r, _)| r.span.start.min(chars.len())..r.span.end.min(chars.len()))
+        .map(|(r, _)| r.span.start.max(start)..r.span.end.min(end))
+        .filter(|r| r.start < r.end)
+        .map(|r| r.start - start..r.end - start)
         .collect();
     let mut spans = Vec::new();
+    if indent > 0 {
+        spans.push(Span::styled(" ".repeat(indent), base));
+    }
     let mut at = 0;
     for range in underlined {
         if range.start > at {
@@ -197,8 +235,9 @@ fn row(log: &LogState, index: usize, width: usize) -> Line<'static> {
         spans.push(Span::styled(text(&chars[at..]), base));
     }
     if index == log.cursor {
-        let used = chars.len();
-        spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+        spans.push(Span::raw(
+            " ".repeat(width.saturating_sub(indent + chars.len())),
+        ));
         let reversed =
             |s: Span<'static>| Span::styled(s.content, s.style.add_modifier(Modifier::REVERSED));
         return Line::from(spans.into_iter().map(reversed).collect::<Vec<_>>());
@@ -328,11 +367,71 @@ mod tests {
 
     #[test]
     fn long_lines_are_cut_with_an_ellipsis() {
-        let m = opened(&format!("h\nr\n{}\n", "x".repeat(300)));
+        let mut m = opened(&format!("h\nr\n{}\n", "x".repeat(300)));
+        m.ui.log_wrap = false;
         let out = draw(&m, 40, 10);
         let row = out.lines().nth(2).unwrap();
         assert_eq!(row.chars().count(), 39);
         assert!(row.ends_with('…'), "{row}");
+    }
+
+    const LONG: &str =
+        "[t] {x.py:2} ERROR - Task failed but this line keeps going and going past the edge";
+
+    fn with_long() -> Model {
+        opened(&format!("host\nr\n{LONG}\nafter\n"))
+    }
+
+    #[test]
+    fn long_lines_wrap_with_an_indent_by_default() {
+        let m = with_long();
+        let out = draw(&m, 40, 14);
+        let rows: Vec<&str> = out.lines().collect();
+        let at = rows
+            .iter()
+            .position(|l| l.contains("[t] {x.py:2} ERROR - Task failed"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(rows[at + 1].starts_with("  "), "{out}");
+        assert!(rows[at + 1].trim().len() > 5, "{out}");
+        assert!(out.contains("the edge"), "{out}");
+        assert!(!rows[..=at + 2].iter().any(|l| l.contains('…')), "{out}");
+    }
+
+    #[test]
+    fn w_off_cuts_lines_with_an_ellipsis() {
+        let mut m = with_long();
+        m.ui.log_wrap = false;
+        let out = draw(&m, 40, 14);
+        let rows: Vec<&str> = out.lines().collect();
+        let at = rows
+            .iter()
+            .position(|l| l.contains("[t] {x.py:2} ERROR"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(rows[at].trim_end().ends_with('…'), "{out}");
+        assert!(rows[at + 1].trim().starts_with("after"), "{out}");
+    }
+
+    #[test]
+    fn every_row_of_the_cursor_line_is_reversed() {
+        let mut m = with_long();
+        m.log.cursor = 2;
+        let buf = render_to_buffer(40, 14, |f| render(f, f.area(), &m));
+        let reversed = |row: u16| buf[(1, row)].modifier.contains(Modifier::REVERSED);
+        assert!(reversed(2) && reversed(3) && reversed(4), "rows 2 to 4");
+        assert!(
+            buf[(1, 3)].modifier.contains(Modifier::REVERSED),
+            "the indent"
+        );
+        assert!(!reversed(1));
+        assert!(!reversed(5));
+    }
+
+    #[test]
+    fn errors_are_red_on_every_row() {
+        let m = with_long();
+        let buf = render_to_buffer(40, 14, |f| render(f, f.area(), &m));
+        assert_eq!(buf[(2, 2)].fg, Color::Red);
+        assert_eq!(buf[(4, 3)].fg, Color::Red, "the continuation row");
     }
 
     #[test]

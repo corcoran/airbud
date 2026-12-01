@@ -105,6 +105,8 @@ pub struct UiState {
     pub dialog: Option<Dialog>,
     pub terminal_requests: Vec<TerminalRequest>,
     pub vim_mode: bool,
+    /// Long log lines wrap. `w` turns it off for the session.
+    pub log_wrap: bool,
     /// `S` shows the startup panel even when the DAG list has loaded.
     pub startup_forced: bool,
     /// The key of the row the user moved the list cursor to. A refresh moves the cursor to follow it.
@@ -160,6 +162,7 @@ impl UiState {
             dialog: None,
             terminal_requests: Vec::new(),
             vim_mode,
+            log_wrap: true,
             startup_forced: false,
             selected_dag: None,
             list_offset: Cell::new(0),
