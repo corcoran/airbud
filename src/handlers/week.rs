@@ -660,7 +660,7 @@ mod tests {
         std::mem::take(&mut m.outbox)
             .into_iter()
             .filter_map(|c| match c {
-                WorkerCommand::Send {
+                WorkerCommand::Background {
                     request: Request::LoadDagDetails { dag_id },
                     ..
                 } => Some(dag_id),

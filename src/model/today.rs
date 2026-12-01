@@ -212,7 +212,7 @@ impl Model {
             let today = &mut self.instances[self.selected].today;
             *today.zone_asked.entry(dag_id.clone()).or_default() += 1;
             today.zone_pending.insert(dag_id.clone());
-            self.outbox.push(crate::model::WorkerCommand::Send {
+            self.outbox.push(crate::model::WorkerCommand::Background {
                 instance: self.selected,
                 request: Request::LoadDagDetails { dag_id },
             });

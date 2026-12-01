@@ -804,7 +804,7 @@ mod tests {
         std::mem::take(&mut m.outbox)
             .into_iter()
             .filter_map(|c| match c {
-                WorkerCommand::Send {
+                WorkerCommand::Background {
                     request: Request::LoadDagDetails { dag_id },
                     ..
                 } => Some(dag_id),
@@ -847,6 +847,56 @@ mod tests {
             },
         );
         assert!(zone_requests(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_zone_lookup_dropped_by_an_instance_switch_is_asked_again() {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.local_tz = "America/Toronto".parse().unwrap();
+        m.now = at(9, 10);
+        m.ui.width = 100;
+        m.instances[0].dags = vec![dag("daily", "0 13 * * *")];
+        m.instances[0].last_refreshed = Some(m.now);
+        press(&mut m, KeyCode::Char('2'));
+        assert_eq!(zone_requests(&mut m), ["daily"]);
+        // Still queued in the background lane: going inactive drops it, with no answer
+        m.select_instance(1);
+        m.select_instance(0);
+        assert_eq!(
+            zone_requests(&mut m),
+            ["daily"],
+            "asked again on coming back"
+        );
+        assert_eq!(
+            m.instances[0].today.zone_asked.get("daily").copied(),
+            Some(1),
+            "the dropped ask doesn't use up a try"
+        );
+    }
+
+    #[test]
+    fn zone_lookups_go_in_the_background() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        let background: Vec<bool> = m
+            .outbox
+            .iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send {
+                    request: Request::LoadDagDetails { .. },
+                    ..
+                } => Some(false),
+                WorkerCommand::Background {
+                    request: Request::LoadDagDetails { .. },
+                    ..
+                } => Some(true),
+                _ => None,
+            })
+            .collect();
+        assert!(!background.is_empty());
+        assert!(background.iter().all(|b| *b), "{background:?}");
     }
 
     #[test]

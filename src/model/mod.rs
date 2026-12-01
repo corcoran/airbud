@@ -458,6 +458,11 @@ impl Model {
         // The worker drops its queued background loads when it goes inactive
         if let Some(left) = self.instances.get_mut(self.selected) {
             left.failure_lines.retain(|_, line| line.settled);
+            for dag_id in std::mem::take(&mut left.today.zone_pending) {
+                if let Some(tries) = left.today.zone_asked.get_mut(&dag_id) {
+                    *tries = tries.saturating_sub(1);
+                }
+            }
         }
         self.selected = index;
         self.outbox.push(WorkerCommand::SetActive {
