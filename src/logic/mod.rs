@@ -13,6 +13,7 @@ pub mod highlight;
 pub mod imports;
 pub mod keys;
 pub mod log_search;
+pub mod mapped;
 pub mod nav;
 pub mod paths;
 pub mod runs;
