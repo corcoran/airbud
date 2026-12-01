@@ -9,8 +9,8 @@ use ratatui::{
 use crate::airflow::types::{DagRun, RunState};
 use crate::logic::format::{clock, next_run_label, short_duration};
 use crate::logic::grid::{
-    BAR_ROWS, COL_WIDTH, cell, duration_bars, label_width, run_duration, visible_run_count,
-    window_start,
+    BAR_ROWS, COL_WIDTH, MAPPED_MARK, cell, duration_bars, label_width, run_duration,
+    visible_run_count, window_start,
 };
 use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
@@ -230,7 +230,7 @@ fn grid(
     width: u16,
     height: usize,
 ) -> Vec<Line<'static>> {
-    let label = label_width(&state.order);
+    let label = label_width(state.task_labels());
     let visible = visible_run_count(width, label, COL_WIDTH).max(1);
     let start = window_start(scroll, cursor.run(), visible, state.runs.len());
     let columns: Vec<(usize, &DagRun)> = state
@@ -371,6 +371,27 @@ impl Grid<'_> {
         Line::from(spans)
     }
 
+    /// The task column of one row. A mapped task's name is cut, when it must
+    /// be, so that its gray mark still fits.
+    fn label(&self, task_id: &str, mapped: bool, style: Style) -> Vec<Span<'static>> {
+        let name = format!(" {task_id}");
+        if !mapped {
+            return vec![Span::styled(pad(&name, self.label_cols), style)];
+        }
+        let room = self.label_cols.saturating_sub(MAPPED_MARK.len() + 1);
+        let shown = if name.chars().count() > room {
+            pad(&name, room)
+        } else {
+            name
+        };
+        let used = shown.chars().count() + MAPPED_MARK.len();
+        vec![
+            Span::styled(shown, style),
+            Span::styled(MAPPED_MARK, theme::SECONDARY),
+            Span::raw(" ".repeat(self.label_cols.saturating_sub(used))),
+        ]
+    }
+
     /// One row per task that fits in `height` (counting the rows above them),
     /// scrolled so the cursor's task is the last one shown at most.
     fn task_rows(&self, height: usize) -> Vec<Line<'static>> {
@@ -385,17 +406,14 @@ impl Grid<'_> {
             rows.push(Line::styled(" loading…", theme::SECONDARY));
         }
         for (t, task_id) in state.order.iter().enumerate().skip(top).take(room) {
-            let is_mapped = state.task(task_id).and_then(|t| t.is_mapped) == Some(true);
+            let is_mapped = state.task_is_mapped(task_id);
             let on_row = matches!(self.cursor, GridCursor::Cell { task, .. } if task == t);
             let label_style = if on_row {
                 Style::new().add_modifier(Modifier::BOLD)
             } else {
                 Style::new()
             };
-            let mut spans = vec![Span::styled(
-                pad(&format!(" {task_id}"), self.label_cols),
-                label_style,
-            )];
+            let mut spans = self.label(task_id, is_mapped, label_style);
             if self.empty_and_loaded() {
                 column(&mut spans, "·", Style::new().fg(theme::GRAY));
             }
@@ -667,6 +685,52 @@ mod tests {
             }
         }
         panic!("{needle:?} not on screen:\n{out}");
+    }
+
+    #[test]
+    fn a_mapped_task_has_a_gray_marker_after_its_name() {
+        let m = reports_ingest();
+        let out = draw(&m, 120, 30);
+        let row = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start_matches(['│', ' ']).starts_with(name))
+                .unwrap_or_else(|| panic!("no {name} row:\n{out}"))
+                .to_string()
+        };
+        assert!(row("fan_out").contains("fan_out [ ]"), "{out}");
+        for plain in ["extract_reports", "validate_schema", "load_rows"] {
+            assert!(!row(plain).contains("[ ]"), "{out}");
+        }
+        let (y, x) = find(&out, "fan_out [ ]");
+        let buf = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let mark = (x + "fan_out ".len()) as u16;
+        assert_eq!(buf[(mark, y as u16)].symbol(), "[");
+        assert_eq!(buf[(mark, y as u16)].fg, theme::GRAY);
+        assert_ne!(buf[(x as u16, y as u16)].fg, theme::GRAY);
+    }
+
+    #[test]
+    fn a_long_mapped_name_is_cut_before_its_marker() {
+        let mut m = reports_ingest();
+        let long = "x".repeat(40);
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: serde_json::from_value(serde_json::json!({
+                    "dag_id": "reports_ingest", "is_paused": false, "fileloc": "/r.py",
+                    "file_token": "t",
+                }))
+                .unwrap(),
+                tasks: vec![task(&long, &[], true), task("short", &[], false)],
+            },
+        );
+        let out = draw(&m, 120, 30);
+        let row = out
+            .lines()
+            .find(|l| l.contains("xxxx"))
+            .unwrap_or_else(|| panic!("{out}"));
+        let label: String = row.chars().skip(1).take(34).collect();
+        assert!(label.ends_with("… [ ] "), "{label:?}\n{out}");
     }
 
     #[test]

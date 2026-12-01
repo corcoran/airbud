@@ -56,11 +56,15 @@ pub fn task_order(tasks: &[Task]) -> Vec<String> {
     order
 }
 
-/// Width of the task label column: the longest task id plus a gap, within limits.
-pub fn label_width(task_ids: &[String]) -> u16 {
-    let longest = task_ids
-        .iter()
-        .map(|t| t.chars().count())
+/// What follows a mapped task's name in the task column.
+pub const MAPPED_MARK: &str = " [ ]";
+
+/// Width of the task label column: the longest task id, with the mark of a
+/// mapped task, plus a gap, within limits. Each item is `(task id, mapped)`.
+pub fn label_width<'a>(tasks: impl IntoIterator<Item = (&'a str, bool)>) -> u16 {
+    let longest = tasks
+        .into_iter()
+        .map(|(id, mapped)| id.chars().count() + if mapped { MAPPED_MARK.len() } else { 0 })
         .max()
         .unwrap_or(0);
     (longest as u16 + 2).clamp(LABEL_MIN, LABEL_MAX)
@@ -244,11 +248,17 @@ mod tests {
 
     #[test]
     fn label_width_fits_the_longest_id_within_limits() {
-        let ids = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(label_width(&ids(&["a"])), LABEL_MIN);
-        assert_eq!(label_width(&ids(&["record_silver_refresh_task"])), 28);
-        assert_eq!(label_width(&ids(&[&"x".repeat(80)])), 34);
-        assert_eq!(label_width(&[]), LABEL_MIN);
+        assert_eq!(label_width([("a", false)]), LABEL_MIN);
+        assert_eq!(label_width([("record_silver_refresh_task", false)]), 28);
+        assert_eq!(label_width([(&*"x".repeat(80), false)]), 34);
+        assert_eq!(label_width([]), LABEL_MIN);
+    }
+
+    #[test]
+    fn a_mapped_task_counts_its_marker() {
+        // 26 + 4 + 2
+        assert_eq!(label_width([("record_silver_refresh_task", true)]), 32);
+        assert_eq!(label_width([(&*"x".repeat(80), true)]), 34);
     }
 
     #[test]

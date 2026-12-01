@@ -311,9 +311,21 @@ impl DetailsState {
         self.tasks.iter().find(|t| t.task_id == task_id)
     }
 
+    /// Airflow says the task is mapped.
+    pub fn task_is_mapped(&self, task_id: &str) -> bool {
+        self.task(task_id).and_then(|t| t.is_mapped) == Some(true)
+    }
+
+    /// Each grid row's task id and whether it is mapped, for `grid::label_width`.
+    pub fn task_labels(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.order
+            .iter()
+            .map(|id| (id.as_str(), self.task_is_mapped(id)))
+    }
+
     /// A mapped task, or a cell whose instances have map indexes.
     pub fn cell_is_mapped(&self, run_id: &str, task_id: &str) -> bool {
-        self.task(task_id).and_then(|t| t.is_mapped) == Some(true)
+        self.task_is_mapped(task_id)
             || self
                 .task_tis(run_id, task_id)
                 .iter()
@@ -710,7 +722,7 @@ impl Model {
     pub fn visible_runs(&self, dag_id: &str) -> usize {
         let label = self
             .details(dag_id)
-            .map_or(grid::LABEL_MIN, |d| grid::label_width(&d.order));
+            .map_or(grid::LABEL_MIN, |d| grid::label_width(d.task_labels()));
         grid::visible_run_count(self.ui.width, label, COL_WIDTH).max(1)
     }
 

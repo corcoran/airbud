@@ -15,7 +15,7 @@ expression: "draw(&reports_ingest(), 160, 30)"
 │ run                  ■     ■     ■     ■     ■     ■     ■     ■     ■     ✗                 ││ Display name                    reports_ingest               │
 │ extract_reports      ■     ■     ■     ■     ■     ■     ■     ■     ■     ■                 ││ Description                     —                            │
 │ validate_schema      ■     ■     ■     ■     ■     ■     ■     ■     ■     ■                 ││ Owners                          data-eng                     │
-│ fan_out              ■     ■     ■     ■     ■     ■     ■     ■     ■     1✗/12             ││ Tags                            —                            │
+│ fan_out [ ]          ■     ■     ■     ■     ■     ■     ■     ■     ■     1✗/12             ││ Tags                            —                            │
 │ load_rows            ■     ■     ■     ■     ■     ■     ■     ■     ■     ✗                 ││ Schedule                        manual (At 06:00)            │
 │                                                                                              ││ Is paused                       no                           │
 │                                                                                              ││ Is active                       —                            │
