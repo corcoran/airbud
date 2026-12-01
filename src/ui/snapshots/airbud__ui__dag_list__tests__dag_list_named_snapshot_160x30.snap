@@ -1,0 +1,34 @@
+---
+source: src/ui/dag_list.rs
+expression: "draw(&named(), 160, 30)"
+---
+┌ airbud ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 DAGs   2 Schedule   3 Variables   4 Connections                                                                                demo   UTC · updated 0s ago │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ DAGs · 7 · 2 failing · 1 broken file ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ tags  all  weather 2  coast 1  dwh 1  geo 1  isle 1  pricing 1                                                                                               │
+│   DAG                                sched     last run       last 10     next run     name                                     tags                         │
+│ failing now                                                                                                                                                  │
+│ ✗ broken_dag.py                      —         import error   —           —            —                                        —                            │
+│     ↳ line 2: ModuleNotFoundError: No module named 'module_that_does_not_exist'                                                                              │
+│ ✗ daily_raw_ingestion                06:00     ✗ 11-27 41m    ■■■✗■■■✗    tmrw 06:00   Raw vendor ingestion                     dwh                          │
+│ ✗ weather_historical_daily           02:05     ✗ 02:05 3m     ■■■✗        tmrw 02:05                                            weather                      │
+│ failed in the last 24h, ok now                                                                                                                               │
+│ ! price_data_5_mins                  2m        ■ 09:08 1m     ■           09:12                                                 ✗2 24h  coast pricing        │
+│ everything else                                                                                                                                              │
+│   address_geocoding                  04:00     ■ 04:00 52m    ■           tmrw 04:00                                            geo                          │
+│   never_run                          manual    —              —           —                                                                                  │
+│ ▶ price_projected                    1h :05    ▶ 09:05 5m…    ■▶          10:05        Projected prices                         isle                         │
+│ ⏸ weather_sync_forecast_prod_to_sta… manual    ■ 11-20 4m     ■           —            Forecast sync from production into stag… weather                      │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ⏎ open  W web UI  / search  ↑↓ move  Tab next tag  # tags  T edit tags  P paused  r recheck  S startup  │  1-4 tabs  i instance  I instances  z time zone    │
+│ ? help  q quit                                                                                                                                               │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -166,6 +166,27 @@ pub fn build_rows(
         .collect()
 }
 
+/// The longest a display name in the DAG list gets before it is cut.
+pub const NAME_MAX: usize = 40;
+
+/// The DAG's display name, when it says something its id does not.
+fn display_name(dag: &Dag) -> Option<&str> {
+    dag.dag_display_name
+        .as_deref()
+        .filter(|n| !n.is_empty() && *n != dag.dag_id)
+}
+
+/// How many characters the DAG list's name column needs, at most `NAME_MAX`.
+/// `0` when no DAG has a display name.
+pub fn name_width(dags: &[Dag]) -> usize {
+    dags.iter()
+        .filter_map(display_name)
+        .map(|n| n.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(NAME_MAX)
+}
+
 fn row(
     dag: &Dag,
     group: DagGroup,
@@ -184,11 +205,7 @@ fn row(
     });
     DagRow {
         dag_id: dag.dag_id.clone(),
-        display_name: dag
-            .dag_display_name
-            .as_ref()
-            .filter(|n| !n.is_empty() && **n != dag.dag_id)
-            .cloned(),
+        display_name: display_name(dag).map(Into::into),
         description: dag.description.clone().filter(|d| !d.is_empty()),
         group,
         paused: dag.is_paused,
@@ -551,6 +568,25 @@ mod tests {
             "2026-11-28T02:00:00Z".parse::<DateTime<Utc>>().unwrap()
         );
         assert_eq!(secs, Some(1800.0));
+    }
+
+    #[test]
+    fn name_width_is_the_longest_differing_name_capped() {
+        let named = |id: &str, name: Option<&str>| {
+            let mut d = dag(id, &format!("/{id}.py"));
+            d.dag_display_name = name.map(Into::into);
+            d
+        };
+        let dags = [
+            named("a", None),
+            named("b", Some("b")),
+            named("c", Some("Nightly load")),
+            named("d", Some(&"x".repeat(50))),
+        ];
+        assert_eq!(name_width(&dags[..3]), 12);
+        assert_eq!(name_width(&dags), NAME_MAX);
+        assert_eq!(NAME_MAX, 40);
+        assert_eq!(name_width(&dags[..2]), 0);
     }
 
     #[test]

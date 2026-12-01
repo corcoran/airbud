@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::airflow::types::RunState;
-use crate::logic::dag_list::{DagGroup, DagRow, ListRow, import_summary};
+use crate::logic::dag_list::{DagGroup, DagRow, ListRow, import_summary, name_width};
 use crate::logic::dag_search::{MatchField, RowMatch};
 use crate::logic::failing::failing_dags;
 use crate::logic::failure::{FailureLine, newest_failed_run};
@@ -25,26 +25,42 @@ const LAST_TEN: usize = 12;
 /// Wide enough for `Mon 30 06:00` and a space.
 const NEXT_RUN: usize = 13;
 const TAGS_MIN: usize = 8;
+const NAME_MIN: usize = 8;
 const ID_MIN: usize = 12;
 
 /// A group of rows, each with what the DAG filter matched in it.
 type Group = (DagGroup, Vec<(ListRow, Option<RowMatch>)>);
 
-/// Which columns fit. Tags go first when the terminal narrows, then next run,
-/// then schedule; after that the DAG id shrinks.
+/// Which columns fit. When the terminal narrows, tags go first, then the
+/// name shrinks and goes, then next run, then schedule; after that the DAG id shrinks.
 #[derive(Debug, PartialEq, Eq)]
 struct Columns {
     id: usize,
     schedule: bool,
     next_run: bool,
+    /// The name cell's width with its trailing space. `0` when hidden.
+    name: usize,
     tags: bool,
 }
 
-fn columns(width: usize) -> Columns {
+/// `longest` is the longest display name, `0` when there are none.
+fn columns(width: usize, longest: usize) -> Columns {
     let base = MARK + ID + LAST_RUN + LAST_TEN;
     let schedule = width >= base + SCHEDULE;
     let next_run = schedule && width >= base + SCHEDULE + NEXT_RUN;
-    let tags = next_run && width >= base + SCHEDULE + NEXT_RUN + TAGS_MIN;
+    let room = if next_run {
+        width - (base + SCHEDULE + NEXT_RUN)
+    } else {
+        0
+    };
+    let natural = if longest == 0 {
+        0
+    } else {
+        longest.max("name".len()) + 1
+    };
+    let fit = natural.min(room);
+    let name = if fit >= natural.min(NAME_MIN) { fit } else { 0 };
+    let tags = next_run && room - name >= TAGS_MIN;
     let id = if width >= base {
         ID
     } else {
@@ -54,8 +70,16 @@ fn columns(width: usize) -> Columns {
         id,
         schedule,
         next_run,
+        name,
         tags,
     }
+}
+
+/// `text` with each control character as a space, so it stays on one line.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// `text` cut to `width` characters with `…`, then padded with spaces to `width`.
@@ -152,9 +176,9 @@ pub fn title(model: &Model) -> Line<'static> {
 }
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    if model.selected_instance().is_none() {
+    let Some(instance) = model.selected_instance() else {
         return;
-    }
+    };
     let [tag_row, header, list] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -172,7 +196,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         Paragraph::new(tag_row_line(model, tag_row.width as usize)),
         tag_row,
     );
-    let cols = columns(header.width as usize);
+    let cols = columns(header.width as usize, name_width(&instance.dags));
     f.render_widget(Paragraph::new(header_line(&cols)), header);
 
     let list = if model.ui.dag_search.typing {
@@ -374,6 +398,9 @@ fn header_line(cols: &Columns) -> Line<'static> {
     if cols.next_run {
         text += &cell("next run", NEXT_RUN);
     }
+    if cols.name > 0 {
+        text += &cell("name", cols.name);
+    }
     if cols.tags {
         text += "tags";
     }
@@ -412,11 +439,7 @@ fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
 fn match_detail(text: &str, positions: &[u32], width: usize) -> Line<'static> {
     const HEAD: &str = "    ↳ ";
     // Each control char becomes one space, so the match positions still line up
-    let flat: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let full = format!("{HEAD}{flat}");
+    let full = format!("{HEAD}{}", one_line(text));
     let shown = shown_chars(full.chars().count(), width);
     let marks: Vec<usize> = positions
         .iter()
@@ -448,6 +471,9 @@ fn broken_file_line<'a>(
     spans.push(Span::styled(cell("—", LAST_TEN), theme::SECONDARY));
     if cols.next_run {
         spans.push(Span::styled(cell("—", NEXT_RUN), theme::SECONDARY));
+    }
+    if cols.name > 0 {
+        spans.push(Span::styled(cell("—", cols.name), theme::SECONDARY));
     }
     if cols.tags {
         spans.push(Span::styled("—", theme::SECONDARY));
@@ -582,6 +608,14 @@ fn row_line<'a>(
             next_run_label(at, model.now, model.tz)
         });
         spans.push(Span::styled(cell(&text, NEXT_RUN), dim(Style::new())));
+    }
+    if cols.name > 0 {
+        let name = row
+            .display_name
+            .as_deref()
+            .map(one_line)
+            .unwrap_or_default();
+        spans.push(Span::styled(cell(&name, cols.name), dim(Style::new())));
     }
     if cols.tags {
         if row.group == DagGroup::RecoveredRecently {
@@ -894,6 +928,125 @@ mod tests {
         assert!(!h.contains("sched") && h.contains("last 10"), "{h}");
         body(&m, 40, 10);
         body(&m, 20, 5);
+    }
+
+    /// `loaded()` with display names on two DAGs and a 53-character one on the paused DAG.
+    fn named() -> Model {
+        let mut m = loaded();
+        let dags = &mut m.instances[0].dags;
+        dags[0].dag_display_name = Some("Raw vendor ingestion".into());
+        dags[3].dag_display_name = Some("Projected prices".into());
+        dags[6].dag_display_name =
+            Some("Forecast sync from production into staging, kept long".into());
+        m
+    }
+
+    /// The character column where `needle` starts in `line`.
+    fn col(line: &str, needle: &str) -> usize {
+        let at = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} not in {line:?}"));
+        line[..at].chars().count()
+    }
+
+    fn line_with<'a>(out: &'a str, needle: &str) -> &'a str {
+        out.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not in\n{out}"))
+    }
+
+    fn header_of(out: &str) -> &str {
+        out.lines()
+            .find(|l| l.trim_start().starts_with("DAG "))
+            .unwrap_or_else(|| panic!("no header in\n{out}"))
+    }
+
+    #[test]
+    fn dag_list_named_snapshot_160x30() {
+        insta::assert_snapshot!(draw(&named(), 160, 30));
+    }
+
+    #[test]
+    fn columns_give_the_name_room_before_tags() {
+        // Without the name, everything up to next run takes 87 characters
+        assert_eq!(columns(140, 20).name, 21);
+        assert!(columns(140, 20).tags);
+        assert_eq!(columns(110, 20).name, 21);
+        assert!(!columns(110, 20).tags);
+        assert_eq!(columns(97, 20).name, 10);
+        assert_eq!(columns(94, 20).name, 0);
+        assert_eq!(columns(140, 0).name, 0);
+        assert!(columns(140, 0).tags);
+        assert_eq!(columns(90, 2).name, 0);
+        assert_eq!(columns(92, 2).name, 5);
+    }
+
+    #[test]
+    fn the_name_column_sits_between_next_run_and_tags() {
+        let out = body(&named(), 160, 30);
+        let header = header_of(&out);
+        let (next, name, tags) = (
+            col(header, "next run"),
+            col(header, "name"),
+            col(header, "tags"),
+        );
+        assert!(next < name && name < tags, "{header}");
+        assert_eq!(
+            col(line_with(&out, "price_projected"), "Projected prices"),
+            name
+        );
+        let geo = line_with(&out, "address_geocoding");
+        let last = geo.rfind("geo").unwrap();
+        assert_eq!(geo[..last].chars().count(), tags, "{geo}");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_forty_and_a_paused_one_is_dim() {
+        let m = named();
+        let b = render_to_buffer(160, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "Forecast sync");
+        assert_eq!(b[(x + 39, y)].symbol(), "…");
+        assert_eq!(b[(x + 40, y)].symbol(), " ");
+        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        let (x, y) = find(&b, "Projected prices");
+        assert_ne!(b[(x, y)].fg, theme::GRAY);
+    }
+
+    #[test]
+    fn a_name_with_a_newline_stays_on_one_row() {
+        let mut m = named();
+        m.instances[0].dags[4].dag_display_name = Some("Geocode\naddresses".into());
+        let out = body(&m, 160, 30);
+        assert!(
+            line_with(&out, "address_geocoding").contains("Geocode addresses"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_tag_filter_keeps_the_name_column_width() {
+        let before = body(&named(), 160, 30);
+        let mut m = named();
+        m.tags.pick("geo");
+        m.sync_list_selection();
+        let after = body(&m, 160, 30);
+        assert!(!after.contains("price_projected"), "{after}");
+        assert_eq!(header_of(&after), header_of(&before));
+    }
+
+    #[test]
+    fn a_broken_file_shows_a_dash_for_its_name() {
+        let out = body(&named(), 160, 30);
+        let name = col(header_of(&out), "name");
+        let row = line_with(&out, "broken_dag.py");
+        assert_eq!(row.chars().nth(name), Some('—'), "{row}");
+    }
+
+    #[test]
+    fn the_recovered_marker_sits_before_the_tags() {
+        let out = body(&named(), 160, 30);
+        let tags = col(header_of(&out), "tags");
+        assert_eq!(col(line_with(&out, "price_data_5_mins"), "✗2 24h"), tags);
     }
 
     #[test]
