@@ -59,12 +59,15 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
             .map(|n| Line::styled(format!(" {n}"), theme::SECONDARY)),
     );
     let mut cursor_line = None;
+    // The list's heading, one line below where the list starts
+    let mut heading = 0;
     if let Some(list) = &content.list {
         let focus = model
             .ui
             .instance_list
-            .map(|c| c.min(list.len().saturating_sub(1)));
+            .map(|c| c.min(list.rows.len().saturating_sub(1)));
         let (list_lines, at) = instance_lines(list, width, focus);
+        heading = lines.len() + 1;
         cursor_line = at.map(|i| lines.len() + i);
         lines.extend(list_lines);
     }
@@ -80,6 +83,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
             top = c;
         } else if c >= top + room {
             top = (c + 1).saturating_sub(room);
+        }
+        if top > heading && c < heading + room {
+            top = heading;
         }
     }
     model.ui.panel_scroll.set(top);
@@ -105,7 +111,13 @@ struct Content {
     status_row: String,
     notes: Vec<String>,
     /// A mapped cell's instances, listed under the fields.
-    list: Option<Vec<InstanceRow>>,
+    list: Option<InstanceList>,
+}
+
+struct InstanceList {
+    rows: Vec<InstanceRow>,
+    /// No task instance of any run has arrived yet.
+    loading: bool,
 }
 
 fn zone_here(model: &Model, dag_id: &str) -> Zone {
@@ -212,11 +224,10 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
             fields: mapped_fields(&task_def, &tis),
             status_row: "Overall status".into(),
             notes: Vec::new(),
-            list: Some(instance_rows(
-                &model.mapped_refs(),
-                &model.mapped_labels(),
-                model.now,
-            )),
+            list: Some(InstanceList {
+                rows: instance_rows(&model.mapped_refs(), &model.mapped_labels(), model.now),
+                loading: state.tis.is_empty(),
+            }),
         };
     }
     let Some((ti, tries)) = model.panel_ti() else {
@@ -277,16 +288,22 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
 /// The instance list: a heading, a header and one row per instance, each on
 /// one line `width` wide at most, and which of these lines `focus` is on.
 fn instance_lines(
-    list: &[InstanceRow],
+    list: &InstanceList,
     width: usize,
     focus: Option<usize>,
 ) -> (Vec<Line<'static>>, Option<usize>) {
+    let (list, loading) = (&list.rows[..], list.loading);
     let mut lines = vec![
         Line::raw(""),
         Line::styled(" Instances · Tab to pick", theme::SECONDARY),
     ];
     if list.is_empty() {
-        lines.push(Line::styled(" No instances yet.", theme::SECONDARY));
+        let empty = if loading {
+            " loading…"
+        } else {
+            " No instances yet."
+        };
+        lines.push(Line::styled(empty, theme::SECONDARY));
         return (lines, None);
     }
     let state_of = |r: &InstanceRow| r.state.as_str().unwrap_or("none").to_string();
@@ -668,6 +685,43 @@ mod tests {
         assert!(out.contains("· fan · instance 1 · item=2"), "{out}");
         assert!(out.contains("Hostname"), "{out}");
         assert!(!out.contains("Instances · Tab to pick"), "{out}");
+    }
+
+    #[test]
+    fn the_heading_comes_back_into_view_at_the_top_of_the_list() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        feed_fan(
+            &mut m,
+            fan_tis(30, |i| serde_json::json!({"op_kwargs": {"item": i}})),
+        );
+        let small = |m: &Model| render_to_string(100, 24, |f| crate::ui::render(f, m));
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        small(&m);
+        press(&mut m, KeyCode::Home);
+        let out = small(&m);
+        for want in ["Instances · Tab to pick", "#  state", "  0  success"] {
+            assert!(out.contains(want), "{want}\n{out}");
+        }
+    }
+
+    #[test]
+    fn the_list_says_loading_until_the_grid_has_instances() {
+        let mut m = details_model();
+        m.instances[0].details.get_mut("d").unwrap().tis.clear();
+        on_fan(&mut m);
+        let out = draw(&m);
+        assert!(out.contains("loading…"), "{out}");
+        assert!(!out.contains("No instances yet."), "{out}");
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "failed")],
+            },
+        );
+        assert!(draw(&m).contains("No instances yet."), "{}", draw(&m));
     }
 
     #[test]

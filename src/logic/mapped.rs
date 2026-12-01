@@ -78,10 +78,10 @@ pub fn instance_labels(tis: &[TaskInstance]) -> Vec<Option<String>> {
     tis.iter()
         .zip(&leaves)
         .map(|(t, leaves)| {
-            if let Some(name) = t.rendered_map_index.as_deref().map(str::trim)
+            if let Some(name) = t.rendered_map_index.as_deref().map(one_line)
                 && !name.is_empty()
             {
-                return Some(name.to_string());
+                return Some(name);
             }
             let parts: Vec<String> = leaves
                 .iter()
@@ -89,7 +89,7 @@ pub fn instance_labels(tis: &[TaskInstance]) -> Vec<Option<String>> {
                 .filter(|(path, value)| differing.contains(path) && shown(path, value))
                 .map(|(path, value)| format!("{}={}", name_of(path), text_of(value)))
                 .collect();
-            (!parts.is_empty()).then(|| parts.join(", "))
+            (!parts.is_empty()).then(|| one_line(&parts.join(", ")))
         })
         .collect()
 }
@@ -165,6 +165,15 @@ fn name_of(path: &Path) -> String {
             Step::Index(i) => format!("[{i}]"),
         })
         .collect()
+}
+
+/// `text` with each run of whitespace and control characters made one space,
+/// since a label is drawn on one line.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn text_of(value: &Value) -> String {
@@ -289,6 +298,36 @@ mod tests {
     fn instances_without_fields_are_left_out_of_the_comparison() {
         let f = |i: i64| json!({"rendered_fields": {"op_kwargs": {"item": i}}});
         let labels = instance_labels(&[ti(0, f(1)), ti(1, json!({})), ti(2, f(3))]);
+        assert_eq!(labels, [Some("item=1".into()), None, Some("item=3".into())]);
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_in_a_label_become_single_spaces() {
+        let f = |c: &str| json!({"rendered_fields": {"bash_command": c}});
+        let labels = instance_labels(&[
+            ti(0, f("echo a\n  echo b")),
+            ti(1, f("echo c\techo d\r\n")),
+            ti(2, json!({"rendered_map_index": "site\nA"})),
+        ]);
+        assert_eq!(
+            labels,
+            [
+                Some("bash_command=echo a echo b".into()),
+                Some("bash_command=echo c echo d".into()),
+                Some("site A".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn instances_with_empty_fields_are_left_out_of_the_comparison() {
+        // Airflow sends `{}` for an instance that has not started
+        let f = |i: i64| json!({"rendered_fields": {"op_kwargs": {"item": i}}});
+        let labels = instance_labels(&[
+            ti(0, f(1)),
+            ti(1, json!({"rendered_fields": {}})),
+            ti(2, f(3)),
+        ]);
         assert_eq!(labels, [Some("item=1".into()), None, Some("item=3".into())]);
     }
 
