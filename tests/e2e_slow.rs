@@ -1,7 +1,8 @@
 #![cfg(feature = "e2e")]
-//! Runs the app against a fake Airflow that is slow to answer one request.
+//! Runs the app against a fake Airflow that is slow to answer one request,
+//! or fails one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use airbud::dev::pty::Tui;
@@ -37,8 +38,9 @@ async fn get(server: &MockServer, route: &str, body: Value) {
         .await;
 }
 
-/// One DAG with no schedule, and a Today load that takes 20 s.
-async fn slow_today_airflow() -> MockServer {
+/// One DAG with no schedule. Every load but the runs batch and the import
+/// errors answers at once with nothing in it.
+async fn one_dag_airflow() -> MockServer {
     let server = MockServer::start().await;
     let no_runs = json!({"dag_runs": [], "total_entries": 0});
     let dag = json!({
@@ -48,10 +50,22 @@ async fn slow_today_airflow() -> MockServer {
     get(&server, "/version", serde_json::from_str(VERSION).unwrap()).await;
     get(&server, "/dags", json!({"dags": [dag], "total_entries": 1})).await;
     let none = |key: &str| json!({key: [], "total_entries": 0});
-    get(&server, "/importErrors", none("import_errors")).await;
     get(&server, "/variables", none("variables")).await;
     get(&server, "/connections", none("connections")).await;
-    get(&server, "/dags/slow_dag/dagRuns", no_runs.clone()).await;
+    get(&server, "/dags/slow_dag/dagRuns", no_runs).await;
+    server
+}
+
+/// A Today load that takes 20 s.
+async fn slow_today_airflow() -> MockServer {
+    let server = one_dag_airflow().await;
+    let no_runs = json!({"dag_runs": [], "total_entries": 0});
+    get(
+        &server,
+        "/importErrors",
+        json!({"import_errors": [], "total_entries": 0}),
+    )
+    .await;
     Mock::given(method("POST"))
         .and(path(RUNS_BATCH))
         .and(is_today_load)
@@ -65,6 +79,52 @@ async fn slow_today_airflow() -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// An import errors load that fails with HTTP 500 on every refresh.
+async fn failing_import_errors_airflow() -> MockServer {
+    let server = one_dag_airflow().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/importErrors"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(json!({"dag_runs": [], "total_entries": 0})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The app against `server` as the one instance `fake`, with its own cache.
+fn spawn(server: &MockServer, name: &str, cols: u16, rows: u16) -> (Tui, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("fake.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let cache = dir.join("cache");
+    let tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            &config.to_string_lossy(),
+            "--cache-dir",
+            &cache.to_string_lossy(),
+        ],
+        cols,
+        rows,
+        &[],
+    )
+    .unwrap();
+    (tui, dir)
 }
 
 /// Waits until the fake has received a Today load.
@@ -86,31 +146,7 @@ fn wait_for_today_load(runtime: &tokio::runtime::Runtime, server: &MockServer) {
 fn a_slow_today_load_says_still_waiting() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(slow_today_airflow());
-    let dir = std::env::temp_dir().join(format!("airbud-e2e-slow-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let config = dir.join("slow.yaml");
-    std::fs::write(
-        &config,
-        format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
-            server.uri()
-        ),
-    )
-    .unwrap();
-    let cache = dir.join("cache");
-    let mut tui = Tui::spawn(
-        Path::new(BIN),
-        &[
-            "--config",
-            &config.to_string_lossy(),
-            "--cache-dir",
-            &cache.to_string_lossy(),
-        ],
-        100,
-        24,
-        &[],
-    )
-    .unwrap();
+    let (mut tui, dir) = spawn(&server, "slow", 100, 24);
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     wait_for_today_load(&runtime, &server);
     tui.send("2").unwrap();
@@ -119,6 +155,26 @@ fn a_slow_today_load_says_still_waiting() {
         Duration::from_secs(14),
     )
     .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_error_count_shows_at_80_columns_for_a_loaded_instance() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(failing_import_errors_airflow());
+    let (mut tui, dir) = spawn(&server, "count-80", 80, 24);
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.wait_for("1 error", Duration::from_secs(5)).unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("fake   1 error   UTC"),
+        "{screen}"
+    );
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

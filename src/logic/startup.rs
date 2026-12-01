@@ -32,6 +32,10 @@ pub struct CheckReport {
     pub version: Option<String>,
     pub version_warning: Option<String>,
     pub dag_count: Option<usize>,
+    /// The short reason for the errors page. Empty when `ok`.
+    pub why: String,
+    /// The failure may pass on its own.
+    pub transient: bool,
 }
 
 /// The client call that failed. An MWAA `Version` failure is classified by its

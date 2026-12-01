@@ -5,6 +5,7 @@ use chrono::Duration;
 
 use crate::airflow::client::ClientError;
 use crate::logic::errors::{describe, reason, transient};
+use crate::logic::startup::CheckReport;
 use crate::model::{Model, Toast};
 use crate::services::instance::RequestKey;
 
@@ -80,6 +81,24 @@ pub fn note_failure(
     model.ui.toasts.push(toast);
 }
 
+/// Records a failed instance check. The startup panel and the banner already
+/// say it, so it never toasts.
+pub fn note_check_failure(model: &mut Model, instance: usize, report: &CheckReport) {
+    if report.ok {
+        return;
+    }
+    let what = describe(&RequestKey::Check);
+    let name = model
+        .instances
+        .get(instance)
+        .map_or("", |i| i.name.as_str());
+    crate::debug_log(&format!("failed: {name}: {}: {}", what.text, report.why));
+    let now = model.now;
+    model
+        .errors
+        .record(now, instance, what, report.why.clone(), report.transient);
+}
+
 /// Toasts a request still waiting on Airflow, unless the same instance and
 /// request toasted in the last `TOAST_AGAIN_AFTER`. A slow request is not an
 /// error and is not recorded.
@@ -132,6 +151,10 @@ mod tests {
         } else {
             ResponseBody::Error { request, error }
         };
+        apply(m, Response { instance, body });
+    }
+
+    fn send(m: &mut Model, instance: usize, body: ResponseBody) {
         apply(m, Response { instance, body });
     }
 
@@ -278,6 +301,34 @@ mod tests {
             m.ui.toasts[1].message,
             "Still waiting on Airflow for the event log of d on b…"
         );
+    }
+
+    #[test]
+    fn a_failed_check_report_is_recorded_but_not_toasted() {
+        use crate::logic::startup::{CheckReport, CheckStep};
+        let mut m = model();
+        let report = |ok: bool| CheckReport {
+            ok,
+            failed_step: (!ok).then_some(CheckStep::Webserver),
+            message: "a:1 not answering".into(),
+            version: None,
+            version_warning: None,
+            dag_count: None,
+            why: if ok { "" } else { "can't reach Airflow" }.into(),
+            transient: !ok,
+        };
+        send(&mut m, 0, ResponseBody::Checked(report(true)));
+        assert!(m.errors.entries().is_empty());
+        send(&mut m, 0, ResponseBody::Checked(report(false)));
+        send(&mut m, 0, ResponseBody::Checked(report(false)));
+        assert!(m.ui.toasts.is_empty());
+        let [entry] = m.errors.entries() else {
+            panic!("one entry")
+        };
+        assert_eq!(entry.what.text, "the instance check");
+        assert_eq!(entry.why, "can't reach Airflow");
+        assert!(entry.transient);
+        assert_eq!(entry.count, 2);
     }
 
     #[test]

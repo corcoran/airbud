@@ -22,9 +22,11 @@ pub fn path_for(screen: &Screen) -> String {
         Screen::Code { dag_id, .. } => format!("{}?tab=code", grid(dag_id)),
         Screen::Variables { .. } => "/variable/list/".into(),
         Screen::Connections { .. } => "/connection/list/".into(),
-        Screen::DagList { .. } | Screen::Today { .. } | Screen::Week { .. } | Screen::Help => {
-            "/home".into()
-        }
+        Screen::DagList { .. }
+        | Screen::Today { .. }
+        | Screen::Week { .. }
+        | Screen::Help
+        | Screen::Errors => "/home".into(),
     }
 }
 

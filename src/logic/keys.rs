@@ -86,6 +86,7 @@ const HELP: KeyHint = hint("?", "help", "show or hide this help");
 const QUIT: KeyHint = hint("q", "quit", "quit");
 const WEB: KeyHint = hint("W", "web UI", "open this page in the Airflow web UI");
 const LOGIN: KeyHint = hint("A", "log in", "run the instance's login command");
+pub const ERRORS: KeyHint = hint("!", "errors", "show the errors since airbud started");
 
 /// The keys that work everywhere, the way back first among the ones that stay.
 pub fn everywhere_keys(top_level: bool) -> Vec<KeyHint> {
@@ -256,17 +257,19 @@ pub enum HelpLine {
 }
 
 /// What `?` shows: the screen's keys, then the ones that work everywhere.
-/// `A` works everywhere but stays out of the keys box outside the startup
-/// panel, so it is added here when `everywhere` lacks it.
+/// `A` and `!` work everywhere but stay out of the keys box, so they are added
+/// here when `everywhere` lacks them.
 pub fn help_lines(screen: &[KeyHint], everywhere: &[KeyHint]) -> Vec<HelpLine> {
     let mut lines = vec![HelpLine::Heading("On this screen")];
     lines.extend(screen.iter().copied().map(HelpLine::Key));
     lines.push(HelpLine::Blank);
     lines.push(HelpLine::Heading("Everywhere"));
     let mut all = everywhere.to_vec();
-    if !all.contains(&LOGIN) {
-        let at = all.iter().position(|k| k.keys == "?").unwrap_or(all.len());
-        all.insert(at, LOGIN);
+    for extra in [LOGIN, ERRORS] {
+        if !all.contains(&extra) {
+            let at = all.iter().position(|k| k.keys == "?").unwrap_or(all.len());
+            all.insert(at, extra);
+        }
     }
     lines.extend(all.into_iter().map(HelpLine::Key));
     lines
@@ -405,6 +408,23 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn help_lists_bang_errors_under_everywhere() {
+        for top in [true, false] {
+            let lines = help_lines(&[], &everywhere_keys(top));
+            assert!(lines.contains(&HelpLine::Key(ERRORS)), "top level {top}");
+            assert!(
+                !everywhere_keys(top).contains(&ERRORS),
+                "keys box, top level {top}"
+            );
+        }
+        let startup = help_lines(&[], &ScreenKind::Startup.everywhere());
+        assert!(startup.contains(&HelpLine::Key(ERRORS)));
+        assert_eq!(ERRORS.keys, "!");
+        assert_eq!(ERRORS.label, "errors");
+        assert_eq!(ERRORS.help, "show the errors since airbud started");
     }
 
     #[test]

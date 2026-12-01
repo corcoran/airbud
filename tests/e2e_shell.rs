@@ -199,6 +199,38 @@ fn help_opens_and_closes() {
 }
 
 #[test]
+fn bang_shows_the_errors_and_clears_the_count() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("not answering", WAIT).unwrap();
+    tui.wait_for("2 errors", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.lines().nth(1).unwrap().contains("2 errors"),
+        "{screen}"
+    );
+    tui.send("!").unwrap();
+    tui.wait_for("Errors", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.contains("alpha") && screen.contains("beta"),
+        "{screen}"
+    );
+    assert!(screen.contains("can't reach Airflow"), "{screen}");
+    assert_eq!(
+        tui.fg_at("can't reach Airflow"),
+        Some(vt100::Color::Idx(3)),
+        "{screen}"
+    );
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Errors", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(
+        !screen.lines().nth(1).unwrap().contains("errors"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn q_quits_cleanly() {
     let mut tui = spawn(100, 24);
     tui.wait_for("alpha", WAIT).unwrap();
@@ -241,6 +273,72 @@ fn a_long_instance_name_at_62_columns_gets_the_number_tabs() {
     assert!(top.starts_with("│ 1 2 3 4  "), "{top}");
     assert!(top.contains("  production-eu"), "{top}");
     drop(tui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_long_instance_name_is_cut_on_the_errors_page_at_80_columns() {
+    let dir = std::env::temp_dir().join(format!(
+        "airbud-e2e-errors-longname-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        "instances:\n  - name: analytics_platform_eu_west_1_stage\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+    )
+    .unwrap();
+    let mut tui = spawn_with(&config.to_string_lossy(), 80, 24);
+    tui.wait_for("1 error", WAIT).unwrap();
+    tui.send("!").unwrap();
+    tui.wait_for("┌ Errors ", WAIT).unwrap();
+    let screen = tui.screen();
+    let line = screen
+        .lines()
+        .find(|l| l.contains("analytics_platf…"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(line.contains("the instance check"), "{screen}");
+    assert!(line.contains("can't reach Airflow"), "{screen}");
+    drop(tui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_debug_log_names_the_instance_of_a_failed_check() {
+    let dir = std::env::temp_dir().join(format!(
+        "airbud-e2e-debug-log-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("debug.log");
+    let cache = dir.join("cache");
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &[
+            "--config",
+            CONFIG,
+            "--cache-dir",
+            &cache.to_string_lossy(),
+            "--debug",
+            "--debug-log",
+            &log.to_string_lossy(),
+        ],
+        100,
+        24,
+        &[],
+    )
+    .unwrap();
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    drop(tui);
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        text.lines()
+            .any(|l| l == "failed: alpha: the instance check: can't reach Airflow"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -46,6 +46,9 @@ pub fn apply(model: &mut Model, r: Response) {
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
     }
+    if let ResponseBody::Checked(report) = &r.body {
+        crate::handlers::errors::note_check_failure(model, r.instance, report);
+    }
     match &r.body {
         ResponseBody::Log {
             key,
@@ -629,6 +632,8 @@ mod tests {
             version: ok.then(|| "2.10.3".to_string()),
             version_warning: None,
             dag_count: ok.then_some(48),
+            why: String::new(),
+            transient: false,
         }
     }
 

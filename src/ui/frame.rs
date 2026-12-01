@@ -175,8 +175,9 @@ fn tab_spans(model: &Model, narrow: bool) -> Vec<Span<'static>> {
     spans
 }
 
-/// The selected instance, a mark for each other one with a problem, then the
-/// zone and the age. Each part is dropped, last first, until the rest fits `room`.
+/// The selected instance, a mark for each other one with a problem, the count
+/// of unseen errors, then the zone and the age. Parts are dropped until the
+/// rest fits `room`: the age, then the marks, then the count, and the zone last.
 fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
     let mut name = Vec::new();
     if let Some(instance) = model.selected_instance() {
@@ -211,7 +212,29 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
         })
         .unwrap_or_default();
     let tail = |text: String| Span::styled(format!("   {text}"), theme::SECONDARY);
-    let options: [Vec<Span<'static>>; 4] = [
+    let unseen = model.errors.unseen();
+    let count = if unseen == 0 || *model.nav.current() == Screen::Errors {
+        Vec::new()
+    } else {
+        let noun = if unseen == 1 { "error" } else { "errors" };
+        vec![Span::styled(format!("   {unseen} {noun}"), theme::WARNING)]
+    };
+    let options: [Vec<Span<'static>>; 7] = [
+        [
+            name.clone(),
+            marks.clone(),
+            count.clone(),
+            vec![tail(format!("{zone}{age}"))],
+        ]
+        .concat(),
+        [
+            name.clone(),
+            marks.clone(),
+            count.clone(),
+            vec![tail(zone.clone())],
+        ]
+        .concat(),
+        [name.clone(), count, vec![tail(zone.clone())]].concat(),
         [
             name.clone(),
             marks.clone(),
@@ -225,7 +248,7 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
     options
         .iter()
         .find(|spans| width_of(spans) <= room)
-        .unwrap_or(&options[3])
+        .unwrap_or(&options[6])
         .clone()
 }
 
@@ -407,6 +430,73 @@ mod tests {
         assert!(line.contains("demo"), "{out}");
         assert!(line.contains("UTC · updated 3s ago"), "{out}");
         assert!(line.starts_with("│ 1 DAGs"), "{out}");
+    }
+
+    fn fail(m: &mut Model, text: &str) {
+        let what = crate::logic::errors::What {
+            text: text.to_string(),
+            dag_id: None,
+        };
+        m.errors.record(m.now, 0, what, "timed out".into(), true);
+    }
+
+    #[test]
+    fn the_top_bar_counts_unseen_errors() {
+        let mut m = model();
+        assert!(!top(&m, 100).contains("error"));
+        fail(&mut m, "Today");
+        let out = top(&m, 100);
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.contains("1 error   UTC"), "{out}");
+        assert!(!line.contains("1 errors"), "{out}");
+        fail(&mut m, "the DAG list");
+        let out = top(&m, 100);
+        assert!(
+            out.lines().nth(1).unwrap().contains("2 errors   UTC"),
+            "{out}"
+        );
+        let buffer = render_to_buffer(100, 3, |f| render_top(f, f.area(), &m));
+        let row: String = (0..100).map(|x| buffer[(x, 1)].symbol()).collect();
+        let at = row[..row.find("2 errors").unwrap()].chars().count() as u16;
+        assert_eq!(buffer[(at, 1)].fg, Color::Yellow);
+
+        m.nav.push(Screen::Errors);
+        assert!(
+            !top(&m, 100).contains("error"),
+            "hidden while the page is open"
+        );
+        m.errors.mark_seen();
+        m.nav.pop();
+        assert!(!top(&m, 100).contains("error"), "cleared once seen");
+    }
+
+    #[test]
+    fn the_count_shows_at_80_columns_for_a_loaded_instance() {
+        let mut m = model();
+        fail(&mut m, "Today");
+        let out = top(&m, 80);
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.contains("demo   1 error   UTC"), "{out}");
+    }
+
+    #[test]
+    fn the_count_never_pushes_the_zone_off_at_80_columns() {
+        let mut dropped = false;
+        for len in 1..40 {
+            let mut m = model();
+            m.instances[0].name = "n".repeat(len);
+            let without = top(&m, 80);
+            fail(&mut m, "Today");
+            fail(&mut m, "the DAG list");
+            let with = top(&m, 80);
+            let line = with.lines().nth(1).unwrap();
+            if without.lines().nth(1).unwrap().contains("UTC") {
+                assert!(line.contains("UTC"), "name of {len}\n{with}");
+                dropped |= !line.contains("errors");
+            }
+            assert!(line.chars().count() <= 80, "{with}");
+        }
+        assert!(dropped, "some width must force the count out");
     }
 
     #[test]

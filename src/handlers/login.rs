@@ -190,6 +190,8 @@ mod tests {
             version: None,
             version_warning: None,
             dag_count: None,
+            why: String::new(),
+            transient: false,
         };
         apply(
             &mut m,

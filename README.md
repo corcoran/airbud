@@ -35,6 +35,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Schedule tab.** Today puts every DAG on one time axis. Week shows, per DAG and per day, whether each scheduled run happened, was late, failed or never started.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
+- **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
 ## Requirements
@@ -137,7 +138,7 @@ Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local
 
 ## Keys
 
-The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
+The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
 
 Press `?` for the full list for the screen you are on, then the keys that work everywhere.
 
@@ -149,6 +150,7 @@ Press `?` for the full list for the screen you are on, then the keys that work e
 | `i` | Next instance (`Alt-1` to `Alt-9` jump to one) |
 | `I` | List every instance and pick one |
 | `A` | Log in: run the instance's login command |
+| `!` | Show the errors since airbud started |
 | `z` | Switch between UTC and local time |
 | `?` | Help |
 | `q` | Quit |
@@ -160,6 +162,7 @@ Press `?` for the full list for the screen you are on, then the keys that work e
 | `Esc` | Back one screen (`q` does too) |
 | `i` / `I` | Next instance / instance list |
 | `A` | Log in: run the instance's login command |
+| `!` | Show the errors since airbud started |
 | `z` | Switch between UTC and local time |
 | `W` | Open this page in the Airflow web UI |
 | `?` | Help |

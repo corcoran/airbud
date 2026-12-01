@@ -64,6 +64,27 @@ fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         return KeyOutcome::Continue;
     }
+    if *model.nav.current() == Screen::Errors {
+        let vim = model.ui.vim_mode;
+        let page = model.ui.page(PAGE as usize);
+        let scroll = &model.ui.errors_scroll;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q' | '!') => {
+                model.nav.pop();
+                model.errors.mark_seen();
+            }
+            KeyCode::Up => scroll.set(scroll.get().saturating_sub(1)),
+            KeyCode::Down => scroll.set(scroll.get() + 1),
+            KeyCode::Char('k') if vim => scroll.set(scroll.get().saturating_sub(1)),
+            KeyCode::Char('j') if vim => scroll.set(scroll.get() + 1),
+            KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(page)),
+            KeyCode::PageDown => scroll.set(scroll.get() + page),
+            KeyCode::Home => scroll.set(0),
+            KeyCode::End | KeyCode::Char('G') => scroll.set(usize::MAX),
+            _ => {}
+        }
+        return KeyOutcome::Continue;
+    }
     let outcome = handle_screen_key(model, key);
     model.sync_list_selection();
     outcome
@@ -107,6 +128,11 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     }
     if key.code == KeyCode::Char('A') {
         login::start(model);
+        return KeyOutcome::Continue;
+    }
+    if key.code == KeyCode::Char('!') {
+        model.ui.errors_scroll.set(0);
+        model.nav.push(Screen::Errors);
         return KeyOutcome::Continue;
     }
     // The startup panel covers the screen, so its keys are the panel's
@@ -2027,6 +2053,58 @@ mod tests {
             assert!(m.ui.dialog.is_none() && m.tags.filter.is_none(), "{code:?}");
         }
         assert!(!m.nav.at_top_level());
+    }
+
+    #[test]
+    fn bang_opens_the_errors_page_and_closing_marks_them_seen() {
+        use crate::logic::errors::What;
+        let mut m = model(false);
+        let what = What {
+            text: "Today".into(),
+            dag_id: None,
+        };
+        m.errors.record(m.now, 0, what, "timed out".into(), true);
+        assert_eq!(m.errors.unseen(), 1);
+        key(&mut m, '!');
+        assert_eq!(*m.nav.current(), Screen::Errors);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.errors_scroll.get(), 1);
+        press(&mut m, KeyCode::Home);
+        assert_eq!(m.ui.errors_scroll.get(), 0);
+        key(&mut m, '!');
+        assert_ne!(*m.nav.current(), Screen::Errors);
+        assert_eq!(m.errors.unseen(), 0);
+        for close in [KeyCode::Esc, KeyCode::Char('q')] {
+            key(&mut m, '!');
+            assert_eq!(*m.nav.current(), Screen::Errors);
+            press(&mut m, close);
+            assert_ne!(*m.nav.current(), Screen::Errors, "{close:?}");
+        }
+    }
+
+    #[test]
+    fn bang_opens_the_errors_page_from_every_screen() {
+        for screen in [log_screen(), code_screen()] {
+            let mut m = loaded(false);
+            m.nav.push(screen.clone());
+            key(&mut m, '!');
+            assert_eq!(*m.nav.current(), Screen::Errors, "! on {screen:?}");
+            key(&mut m, '!');
+            assert_eq!(*m.nav.current(), screen, "! closes back to {screen:?}");
+        }
+        for tab in Tab::ALL {
+            let mut m = loaded(false);
+            m.open_tab(tab);
+            key(&mut m, '!');
+            assert_eq!(*m.nav.current(), Screen::Errors, "! on {tab:?}");
+        }
+        let mut m = loaded(false);
+        key(&mut m, '3');
+        variables_arrive(&mut m, 1);
+        press(&mut m, KeyCode::Enter);
+        assert!(m.varconn.detail.is_some());
+        key(&mut m, '!');
+        assert_eq!(*m.nav.current(), Screen::Errors, "! on a variable");
     }
 
     #[test]

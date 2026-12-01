@@ -52,7 +52,7 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
     }
 }
 
-fn frame<'a>(title: &str, hint: &'a str) -> Block<'a> {
+pub(super) fn frame<'a>(title: &str, hint: &'a str) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
         .title(format!(" {title} "))

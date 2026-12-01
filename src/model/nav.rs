@@ -86,6 +86,15 @@ pub enum Screen {
         selected: usize,
     },
     Help,
+    /// The errors since airbud started. Drawn over the screen under it, like help.
+    Errors,
+}
+
+impl Screen {
+    /// Help and the errors page sit on top of the screen under them.
+    pub fn is_overlay(&self) -> bool {
+        matches!(self, Screen::Help | Screen::Errors)
+    }
 }
 
 /// What a switch to another instance has sent for the screens it kept. Each
@@ -202,7 +211,7 @@ impl Nav {
     pub fn at_top_level(&self) -> bool {
         self.active_stack()
             .iter()
-            .filter(|s| **s != Screen::Help)
+            .filter(|s| !s.is_overlay())
             .count()
             == 1
     }
@@ -271,7 +280,7 @@ impl Nav {
         self.active_stack()
             .iter()
             .rev()
-            .find(|s| **s != Screen::Help)
+            .find(|s| !s.is_overlay())
             .expect("each stack holds its root screen")
     }
 
@@ -279,7 +288,7 @@ impl Nav {
         self.stacks[self.tab.index()]
             .iter_mut()
             .rev()
-            .find(|s| **s != Screen::Help)
+            .find(|s| !s.is_overlay())
             .expect("each stack holds its root screen")
     }
 

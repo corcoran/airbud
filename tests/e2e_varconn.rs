@@ -202,6 +202,21 @@ fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+#[test]
+#[ignore]
+fn bang_opens_the_errors_page_from_variables() {
+    let (mut tui, cache) = spawn("variables-errors");
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("3").unwrap();
+    tui.wait_for("demo_api_key", WAIT).unwrap();
+    tui.send("!").unwrap();
+    tui.wait_for("┌ Errors ", Duration::from_secs(5)).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("┌ Errors ", WAIT).unwrap();
+    assert!(tui.screen().contains("demo_api_key"), "{}", tui.screen());
+    let _ = std::fs::remove_dir_all(cache);
+}
+
 /// Waits until the row containing `needle` is the highlighted one.
 fn wait_selected(tui: &mut Tui, needle: &str) {
     for _ in 0..100 {

@@ -95,6 +95,8 @@ pub async fn check_instance(
             version: None,
             version_warning: None,
             dag_count: None,
+            why: crate::logic::errors::reason(&err),
+            transient: crate::logic::errors::transient(&err),
         }
     };
 
@@ -116,6 +118,8 @@ pub async fn check_instance(
         version_warning: startup::version_warning(&version),
         version: Some(version),
         dag_count: Some(dags.len()),
+        why: String::new(),
+        transient: false,
     }
 }
 
