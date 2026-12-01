@@ -512,7 +512,6 @@ impl Model {
         self.prefetched = false;
         self.rest = None;
         self.reload_base_screen();
-        self.prefetch_if_live();
     }
 
     /// Shows `tab` and asks for what it shows. The Schedule tab starts on

@@ -33,9 +33,11 @@ pub fn switch_instance(model: &mut Model, index: usize) {
     model.code = CodeState::default();
     model.resume = Some(Resume::default());
     resume(model);
+    // The background lane is first come, first served: the lines on screen go before the prefetch
     if model.selected_is_live() {
         crate::handlers::failure::request_lines(model);
     }
+    model.prefetch_if_live();
 }
 
 /// Checks the kept screens against the selected instance's data and sends
@@ -752,10 +754,18 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let lines = background.iter().position(|(i, r)| *i == 1
+                && matches!(r, Request::LoadFailedTask { dag_id, run_id } if dag_id == "etl" && run_id == "r9"));
+        let prefetch = background.iter().position(|(_, r)| {
+            matches!(
+                r,
+                Request::LoadToday { .. } | Request::LoadVariables | Request::LoadConnections
+            )
+        });
+        assert!(lines.is_some() && prefetch.is_some(), "{background:?}");
         assert!(
-            background.iter().any(|(i, r)| *i == 1
-                && matches!(r, Request::LoadFailedTask { dag_id, run_id } if dag_id == "etl" && run_id == "r9")),
-            "{background:?}"
+            lines < prefetch,
+            "the lines on screen go before the prefetch: {background:?}"
         );
 
         let mut m = model();
