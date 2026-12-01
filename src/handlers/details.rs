@@ -17,6 +17,7 @@ fn panel_page(model: &Model) -> isize {
 pub fn key(model: &mut Model, code: KeyCode) {
     match code {
         KeyCode::Enter => enter(model),
+        KeyCode::Tab => focus_list(model),
         KeyCode::PageUp => scroll(&model.ui.panel_scroll, -panel_page(model)),
         KeyCode::PageDown => scroll(&model.ui.panel_scroll, panel_page(model)),
         KeyCode::Char('R') => open_for_ti(model, Overlay::Rendered { selected: 0 }),
@@ -45,9 +46,7 @@ fn open_for_ti(model: &mut Model, overlay: Overlay) {
             .ui
             .toasts
             .push(Toast::info("Select a task instance first.")),
-        Some(sel) if sel.mapped_summary => model.ui.toasts.push(Toast::info(
-            "Pick one instance first: press Enter on the mapped cell.",
-        )),
+        Some(sel) if sel.mapped_summary => model.ui.toasts.push(Toast::info(PICK_FIRST)),
         Some(_) => {
             model.request_panel();
             open(model, overlay);
@@ -55,26 +54,90 @@ fn open_for_ti(model: &mut Model, overlay: Overlay) {
     }
 }
 
+/// What the toasts say when a key needs one mapped instance and none is picked.
+pub const PICK_FIRST: &str = "Pick an instance first: press Tab on the mapped cell.";
+
 fn enter(model: &mut Model) {
     let Some(sel) = model.selected_ti() else {
         return;
     };
-    let mapped = sel.mapped_summary || model.ui.mapped_pick.is_some();
-    if !mapped {
+    if sel.mapped_summary || sel.key.map_index.is_some() {
+        focus_list(model);
+    } else {
         model.request_panel();
+    }
+}
+
+/// Gives the panel's instance list the focus, with its cursor on the picked
+/// instance, and asks for the full list.
+pub fn focus_list(model: &mut Model) {
+    let mapped = model
+        .selected_ti()
+        .is_some_and(|s| s.mapped_summary || s.key.map_index.is_some());
+    if !mapped {
+        model
+            .ui
+            .toasts
+            .push(Toast::info("This task has no mapped instances."));
         return;
     }
     let at = model
         .ui
         .mapped_pick
-        .and_then(|pick| {
-            model
-                .mapped_instances()
-                .iter()
-                .position(|t| t.map_index == pick)
-        })
+        .and_then(|pick| model.mapped_refs().iter().position(|t| t.map_index == pick))
         .unwrap_or(0);
-    open(model, Overlay::Mapped { selected: at });
+    model.ui.instance_list = Some(at);
+    model.ui.panel_scroll.set(0);
+    model.request_mapped();
+}
+
+/// A key while the instance list has the focus. Returns false for a key the
+/// list leaves to the rest of the app. The grid and details keys do nothing.
+pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
+    let Some(at) = model.ui.instance_list else {
+        return false;
+    };
+    let rows: Vec<i64> = model.mapped_refs().iter().map(|t| t.map_index).collect();
+    let last = rows.len().saturating_sub(1);
+    let at = at.min(last);
+    let page = model.ui.page(OVERLAY_PAGE) as isize;
+    let vim = model.ui.vim_mode;
+    let to = match code {
+        KeyCode::Up => Some(at.saturating_sub(1)),
+        KeyCode::Down => Some(at + 1),
+        KeyCode::Char('k') if vim => Some(at.saturating_sub(1)),
+        KeyCode::Char('j') if vim => Some(at + 1),
+        KeyCode::PageUp => Some(at.saturating_add_signed(-page)),
+        KeyCode::PageDown => Some(at.saturating_add_signed(page)),
+        KeyCode::Home => Some(0),
+        KeyCode::End | KeyCode::Char('G') => Some(last),
+        _ => None,
+    };
+    if let Some(to) = to {
+        model.ui.instance_list = Some(to.min(last));
+        return true;
+    }
+    match code {
+        KeyCode::Enter => {
+            if let Some(&pick) = rows.get(at) {
+                model.ui.mapped_pick = Some(pick);
+                model.ui.try_pick = None;
+                model.ui.panel_scroll.set(0);
+                model.ui.instance_list = None;
+                model.request_panel();
+            }
+            true
+        }
+        KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => {
+            model.ui.instance_list = None;
+            model.ui.panel_scroll.set(0);
+            true
+        }
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Char('L' | 'R' | 'X' | 'E' | 'c' | '[' | ']' | 'h' | 'l' | 'j' | 'k') => true,
+        _ => false,
+    }
 }
 
 fn step_try(model: &mut Model, delta: i32) {
@@ -82,9 +145,7 @@ fn step_try(model: &mut Model, delta: i32) {
         return;
     };
     if sel.mapped_summary {
-        model.ui.toasts.push(Toast::info(
-            "Pick one instance first: press Enter on the mapped cell.",
-        ));
+        model.ui.toasts.push(Toast::info(PICK_FIRST));
         return;
     }
     let id = crate::model::TiId::of(&sel.key);
@@ -128,7 +189,6 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
         return;
     };
     let rows = match overlay {
-        Overlay::Mapped { .. } => model.mapped_instances().len(),
         Overlay::Xcom { .. } => model.xcom_entries().len(),
         Overlay::Rendered { .. } => model.rendered_fields().len(),
         Overlay::XcomValue { .. } | Overlay::Events => 0,
@@ -155,16 +215,6 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
             model.ui.overlay = Some(Overlay::Xcom { selected });
         }
         (_, KeyCode::Esc | KeyCode::Char('q')) => model.ui.close_overlay(),
-        (Overlay::Mapped { selected }, KeyCode::Enter) => {
-            let pick = model.mapped_instances().get(*selected).map(|t| t.map_index);
-            if pick.is_some() {
-                model.ui.mapped_pick = pick;
-                model.ui.try_pick = None;
-                model.ui.panel_scroll.set(0);
-                model.ui.close_overlay();
-                model.request_panel();
-            }
-        }
         (Overlay::Xcom { selected }, KeyCode::Enter) => {
             if let Some(entry) = model.xcom_entries().get(*selected) {
                 let key = entry.key.clone();
@@ -181,15 +231,9 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
         (Overlay::XcomValue { key }, KeyCode::Char('r')) if should_hide(key) => {
             model.ui.revealed.insert(format!("xcom/{key}"));
         }
-        (
-            Overlay::Mapped { selected }
-            | Overlay::Xcom { selected }
-            | Overlay::Rendered { selected },
-            _,
-        ) if by != 0 => {
+        (Overlay::Xcom { selected } | Overlay::Rendered { selected }, _) if by != 0 => {
             let to = selected.saturating_add_signed(by).min(last);
             model.ui.overlay = Some(match overlay {
-                Overlay::Mapped { .. } => Overlay::Mapped { selected: to },
                 Overlay::Xcom { .. } => Overlay::Xcom { selected: to },
                 _ => Overlay::Rendered { selected: to },
             });
@@ -330,8 +374,66 @@ mod tests {
         assert!(matches!(sent(&mut m).as_slice(), [Request::LoadTi(_)]));
     }
 
+    fn ctrl(m: &mut Model, c: char) {
+        handle_key(m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    fn fan_key() -> crate::airflow::client::TiKey {
+        crate::airflow::client::TiKey {
+            dag_id: "d".into(),
+            run_id: "r1".into(),
+            task_id: "fan".into(),
+            map_index: None,
+        }
+    }
+
     #[test]
-    fn mapped_list_opens_on_enter() {
+    fn the_list_follows_the_grid_without_asking_again() {
+        let mut m = model();
+        on_fan(&mut m);
+        let full: Vec<_> = (0..3)
+            .map(|i| {
+                let mut t = ti("fan", i, if i == 1 { "failed" } else { "success" });
+                t.rendered_fields = Some(serde_json::json!({"op_kwargs": {"item": i + 1}}));
+                t
+            })
+            .collect();
+        feed(
+            &mut m,
+            ResponseBody::Mapped {
+                key: fan_key(),
+                tis: full,
+            },
+        );
+        let mut grid = vec![ti("plain", -1, "failed")];
+        grid.extend((0..3).map(|i| ti("fan", i, if i == 0 { "success" } else { "failed" })));
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: grid,
+            },
+        );
+        sent(&mut m);
+        m.refresh_panel();
+        let requests = sent(&mut m);
+        assert!(
+            requests
+                .iter()
+                .all(|r| !matches!(r, Request::LoadMapped(_))),
+            "{requests:?}"
+        );
+        let shown = m.mapped_instances();
+        assert_eq!(shown[2].state, crate::airflow::types::TiState::Failed);
+        assert_eq!(
+            shown[2].rendered_fields,
+            Some(serde_json::json!({"op_kwargs": {"item": 3}})),
+            "the loaded inputs stay"
+        );
+    }
+
+    #[test]
+    fn tab_focuses_the_instance_list_and_enter_picks() {
         let mut m = model();
         on_fan(&mut m);
         let requests = sent(&mut m);
@@ -339,8 +441,8 @@ mod tests {
             requests.iter().all(|r| !matches!(r, Request::LoadTi(_))),
             "a mapped cell shows its summary, not one instance: {requests:?}"
         );
-        press(&mut m, KeyCode::Enter);
-        assert_eq!(m.ui.overlay, Some(Overlay::Mapped { selected: 0 }));
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.ui.instance_list, Some(0));
         let requests = sent(&mut m);
         let [Request::LoadMapped(key)] = requests.as_slice() else {
             panic!("{requests:?}")
@@ -353,13 +455,201 @@ mod tests {
         );
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
-        assert_eq!(m.ui.overlay, None);
-        assert_eq!(m.ui.mapped_pick, Some(1));
+        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(1)));
         let requests = sent(&mut m);
         let [Request::LoadTi(key)] = requests.as_slice() else {
             panic!("{requests:?}")
         };
         assert_eq!(key.map_index, Some(1));
+    }
+
+    #[test]
+    fn enter_on_a_mapped_cell_focuses_the_list_too() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.overlay, None);
+    }
+
+    #[test]
+    fn tab_returns_to_the_picked_row_and_esc_keeps_the_pick() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Enter);
+        let at = cursor(&m);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (Some(1), Some(1)));
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(1)));
+        assert_eq!(cursor(&m), at);
+        assert!(matches!(m.nav.base(), Screen::DagDetails { .. }));
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('q'));
+        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(1)));
+        assert!(matches!(m.nav.base(), Screen::DagDetails { .. }));
+    }
+
+    #[test]
+    fn j_and_k_move_the_list_only_in_vim_mode() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(m.ui.instance_list, Some(0));
+        m.ui.vim_mode = true;
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(m.ui.instance_list, Some(1));
+        press(&mut m, KeyCode::Char('k'));
+        assert_eq!(m.ui.instance_list, Some(0));
+    }
+
+    #[test]
+    fn list_keys_jump_and_page_like_the_dag_list() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(m.ui.instance_list, Some(2));
+        press(&mut m, KeyCode::Char('g'));
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(m.ui.instance_list, Some(0));
+        press(&mut m, KeyCode::End);
+        assert_eq!(m.ui.instance_list, Some(2));
+        press(&mut m, KeyCode::Home);
+        assert_eq!(m.ui.instance_list, Some(0));
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(m.ui.instance_list, Some(2));
+        ctrl(&mut m, 'u');
+        assert_eq!(m.ui.instance_list, Some(0));
+        ctrl(&mut m, 'd');
+        assert_eq!(m.ui.instance_list, Some(2));
+    }
+
+    #[test]
+    fn details_keys_do_nothing_while_the_list_has_focus() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let at = cursor(&m);
+        for code in [
+            KeyCode::Char('L'),
+            KeyCode::Char('R'),
+            KeyCode::Char('X'),
+            KeyCode::Char('E'),
+            KeyCode::Char('c'),
+            KeyCode::Char('['),
+            KeyCode::Char(']'),
+            KeyCode::Char('h'),
+            KeyCode::Char('l'),
+            KeyCode::Left,
+            KeyCode::Right,
+        ] {
+            press(&mut m, code);
+            assert!(
+                matches!(m.nav.current(), Screen::DagDetails { .. }),
+                "{code:?}"
+            );
+        }
+        assert_eq!(m.ui.overlay, None);
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
+        assert_eq!(cursor(&m), at);
+        assert_eq!(m.ui.instance_list, Some(0));
+        press(&mut m, KeyCode::Char('?'));
+        assert_eq!(m.nav.current(), &Screen::Help);
+    }
+
+    #[test]
+    fn tab_on_an_unmapped_cell_says_so() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.ui.instance_list, None);
+        assert_eq!(
+            m.ui.toasts.last().map(|t| t.message.as_str()),
+            Some("This task has no mapped instances.")
+        );
+    }
+
+    /// The grid refreshes with only instance 0 of `fan` left.
+    fn shrink_fan(m: &mut Model) {
+        feed(
+            m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "failed"), ti("fan", 0, "success")],
+            },
+        );
+    }
+
+    #[test]
+    fn enter_picks_the_last_row_left_when_the_list_shrinks() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        assert_eq!(m.ui.instance_list, Some(2));
+        shrink_fan(&mut m);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.mapped_pick, Some(0));
+    }
+
+    #[test]
+    fn the_cursor_clamps_when_the_list_shrinks() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        shrink_fan(&mut m);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.instance_list, Some(0));
+    }
+
+    #[test]
+    fn the_focus_is_dropped_when_the_cell_stops_being_mapped() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let task = |id: &str, mapped: bool| {
+            serde_json::from_value(serde_json::json!({"task_id": id, "is_mapped": mapped})).unwrap()
+        };
+        feed(
+            &mut m,
+            ResponseBody::DagDetails {
+                details: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+                    }))
+                    .unwrap(),
+                ),
+                tasks: vec![task("plain", false), task("fan", false)],
+            },
+        );
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "failed"), ti("fan", -1, "success")],
+            },
+        );
+        press(&mut m, KeyCode::Up);
+        assert_eq!(
+            cursor(&m),
+            GridCursor::Cell { task: 0, run: 0 },
+            "the grid moved"
+        );
+        assert_eq!(m.ui.instance_list, None);
+    }
+
+    #[test]
+    fn reset_panel_clears_the_list_focus() {
+        let mut m = model();
+        m.ui.instance_list = Some(1);
+        m.ui.reset_panel();
+        assert_eq!(m.ui.instance_list, None);
     }
 
     #[test]
@@ -371,6 +661,7 @@ mod tests {
         assert_eq!(m.ui.mapped_pick, Some(0));
         press(&mut m, KeyCode::Up);
         assert_eq!(m.ui.mapped_pick, None);
+        assert_eq!(m.ui.instance_list, None);
     }
 
     #[test]
@@ -455,7 +746,7 @@ mod tests {
         press(&mut m, KeyCode::Char('X'));
         assert_eq!(m.ui.overlay, None);
         assert_eq!(m.ui.toasts.len(), 2);
-        assert!(m.ui.toasts[0].message.contains("Enter"));
+        assert!(m.ui.toasts[0].message.contains("Tab"));
     }
 
     #[test]

@@ -11,10 +11,8 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-use crate::airflow::types::TiState;
-use crate::logic::details::{event_rows, json_lines, mapped_rows, wrap};
+use crate::logic::details::{event_rows, json_lines, wrap};
 use crate::logic::secrets::should_hide;
-use crate::logic::states::ti_symbol;
 use crate::model::{Model, Overlay, Screen, TiId};
 use crate::ui::theme;
 
@@ -89,7 +87,6 @@ fn build(model: &Model, overlay: &Overlay, width: usize) -> View {
         .map(|s| s.key.task_id)
         .unwrap_or_default();
     match overlay {
-        Overlay::Mapped { selected } => mapped(model, &task, *selected),
         Overlay::Rendered { selected } => rendered(model, &task, *selected, width),
         Overlay::Xcom { selected } => xcom(model, &task, *selected),
         Overlay::XcomValue { key } => xcom_value(model, key, width),
@@ -111,41 +108,6 @@ fn text_view(title: &str, lines: &[String]) -> View {
 fn error_line(model: &Model) -> Option<Line<'static>> {
     let error = model.current_error()?;
     Some(Line::styled(format!(" {error}"), theme::WARNING))
-}
-
-fn mapped(model: &Model, task: &str, selected: usize) -> View {
-    let tis = model.mapped_instances();
-    let title = format!("Mapped instances · {task} ({})", tis.len());
-    let mut lines: Vec<Line<'static>> = error_line(model).into_iter().collect();
-    let skip = lines.len();
-    lines.push(Line::styled(
-        format!(
-            " {:<6} {:<17} {:>8}  {:<19}  {:<19}  {}",
-            "index", "state", "duration", "started", "ended", "try"
-        ),
-        theme::SECONDARY,
-    ));
-    for row in mapped_rows(&tis, model.tz, model.now) {
-        let state = serde_json::from_value(serde_json::Value::String(row[1].clone()))
-            .unwrap_or(TiState::NoStatus);
-        let color = Style::new().fg(theme::color(ti_symbol(&state).1));
-        let [index, state_name, duration, started, ended, tries] = row;
-        lines.push(Line::from(vec![
-            Span::raw(format!(" {index:<6} ")),
-            Span::styled(format!("{state_name:<17}"), color),
-            Span::raw(format!(
-                " {duration:>8}  {started:<19}  {ended:<19}  {tries}"
-            )),
-        ]));
-    }
-    if tis.is_empty() {
-        lines.push(Line::styled(" No instances yet.", theme::SECONDARY));
-    }
-    View {
-        title,
-        lines,
-        selected: (!tis.is_empty()).then_some((selected + skip + 1, selected + skip + 1)),
-    }
 }
 
 fn rendered(model: &Model, task: &str, selected: usize, width: usize) -> View {
@@ -307,9 +269,8 @@ mod tests {
     use crate::handlers::responses::apply;
     use crate::model::Model;
     use crate::services::instance::{Response, ResponseBody};
-    use crate::ui::testing::{details_model, render_to_buffer, render_to_string, ti};
+    use crate::ui::testing::{details_model, render_to_string, ti};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::style::Modifier;
 
     fn press(m: &mut Model, code: KeyCode) {
         handle_key(m, KeyEvent::new(code, KeyModifiers::NONE));
@@ -417,39 +378,6 @@ mod tests {
         assert!(!draw(&m).contains("duration"), "the grid is hidden");
         press(&mut m, KeyCode::Esc);
         assert!(draw(&m).contains("duration"));
-    }
-
-    #[test]
-    fn mapped_list_shows_a_row_per_instance_and_marks_the_selection() {
-        let mut m = details_model();
-        for _ in 0..3 {
-            press(&mut m, KeyCode::Down);
-        }
-        press(&mut m, KeyCode::Enter);
-        press(&mut m, KeyCode::Down);
-        let out = draw(&m);
-        assert!(out.contains("Mapped instances · fan (3)"), "{out}");
-        for want in ["index", "state", "duration", "started", "ended", "try"] {
-            assert!(out.contains(want), "{want}\n{out}");
-        }
-        let rows: Vec<&str> = out
-            .lines()
-            .filter(|l| {
-                l.starts_with('│')
-                    && !l.contains("1 DAGs")
-                    && l.trim_start_matches(['│', ' '])
-                        .starts_with(['0', '1', '2'])
-            })
-            .collect();
-        assert_eq!(rows.len(), 3, "{out}");
-        assert!(rows[1].contains("failed"), "{rows:?}");
-        let buffer = render_to_buffer(100, 30, |f| crate::ui::render(f, &m));
-        let y = out.lines().position(|l| l == rows[1]).unwrap() as u16;
-        assert!(
-            buffer[(4, y)].modifier.contains(Modifier::REVERSED),
-            "{out}"
-        );
-        assert!(!buffer[(4, y - 1)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

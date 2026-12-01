@@ -4,13 +4,14 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
 
 use crate::airflow::types::{DagRun, Task, TiState};
 use crate::logic::details::{Fields, dag_fields, mapped_fields, run_fields, ti_fields, wrap};
+use crate::logic::mapped::{InstanceRow, instance_rows};
 use crate::logic::states::ti_symbol;
 use crate::logic::today::Zone;
 use crate::model::today::zone_of;
@@ -57,15 +58,34 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
             .iter()
             .map(|n| Line::styled(format!(" {n}"), theme::SECONDARY)),
     );
+    let mut cursor_line = None;
+    if let Some(list) = &content.list {
+        let focus = model
+            .ui
+            .instance_list
+            .map(|c| c.min(list.len().saturating_sub(1)));
+        let (list_lines, at) = instance_lines(list, width, focus);
+        cursor_line = at.map(|i| lines.len() + i);
+        lines.extend(list_lines);
+    }
 
     let room = usize::from(area.height.saturating_sub(2));
-    let top = model
+    let mut top = model
         .ui
         .panel_scroll
         .get()
         .min(lines.len().saturating_sub(room));
+    if let Some(c) = cursor_line {
+        if c < top {
+            top = c;
+        } else if c >= top + room {
+            top = (c + 1).saturating_sub(room);
+        }
+    }
     model.ui.panel_scroll.set(top);
-    let more = (lines.len() > room).then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
+    // A focused list pages its cursor with PgUp/PgDn, so the hint would mislead
+    let more = (lines.len() > room && !model.list_focused())
+        .then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
     let inner = crate::ui::frame::render_box(
         f,
         area,
@@ -84,6 +104,8 @@ struct Content {
     /// Label of the row whose value is a state, to color it.
     status_row: String,
     notes: Vec<String>,
+    /// A mapped cell's instances, listed under the fields.
+    list: Option<Vec<InstanceRow>>,
 }
 
 fn zone_here(model: &Model, dag_id: &str) -> Zone {
@@ -115,6 +137,7 @@ fn content(model: &Model) -> Content {
                     ),
                     status_row: String::new(),
                     notes: Vec::new(),
+                    list: None,
                 },
                 None => Content {
                     notes: if state.error.is_some() {
@@ -136,6 +159,7 @@ fn content(model: &Model) -> Content {
                 fields: run_fields(run, model.tz, model.now),
                 status_row: "Status".into(),
                 notes: Vec::new(),
+                list: None,
             }
         }
         GridCursor::Cell { task, run } => cell(model, dag_id, *task, *run),
@@ -159,6 +183,7 @@ fn empty(title: &str) -> Content {
         fields: Vec::new(),
         status_row: String::new(),
         notes: Vec::new(),
+        list: None,
     }
 }
 
@@ -180,13 +205,18 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
     let Some(sel) = model.selected_ti() else {
         return empty(&title);
     };
-    if sel.mapped_summary {
+    if model.instance_list_shown() {
         let tis = state.task_tis(&run.dag_run_id, task_id);
         return Content {
             title,
             fields: mapped_fields(&task_def, &tis),
             status_row: "Overall status".into(),
-            notes: vec!["Enter lists the mapped instances. Pick one for its details.".into()],
+            notes: Vec::new(),
+            list: Some(instance_rows(
+                &model.mapped_refs(),
+                &model.mapped_labels(),
+                model.now,
+            )),
         };
     }
     let Some((ti, tries)) = model.panel_ti() else {
@@ -222,7 +252,10 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
     }
     let loaded = state.ti_full.contains_key(&id) && !state.is_stale(&id);
     let mut title = if ti.map_index >= 0 {
-        format!("{title} · instance {}", ti.map_index)
+        match model.mapped_labels().get(&ti.map_index) {
+            Some(label) => format!("{title} · instance {} · {label}", ti.map_index),
+            None => format!("{title} · instance {}", ti.map_index),
+        }
     } else {
         title
     };
@@ -237,7 +270,79 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
         fields,
         status_row: "Status".into(),
         notes: Vec::new(),
+        list: None,
     }
+}
+
+/// The instance list: a heading, a header and one row per instance, each on
+/// one line `width` wide at most, and which of these lines `focus` is on.
+fn instance_lines(
+    list: &[InstanceRow],
+    width: usize,
+    focus: Option<usize>,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let mut lines = vec![
+        Line::raw(""),
+        Line::styled(" Instances · Tab to pick", theme::SECONDARY),
+    ];
+    if list.is_empty() {
+        lines.push(Line::styled(" No instances yet.", theme::SECONDARY));
+        return (lines, None);
+    }
+    let state_of = |r: &InstanceRow| r.state.as_str().unwrap_or("none").to_string();
+    let widest = |header: &str, values: Vec<usize>| {
+        values
+            .into_iter()
+            .chain([header.chars().count()])
+            .max()
+            .unwrap_or(0)
+    };
+    let iw = widest(
+        "#",
+        list.iter().map(|r| r.map_index.to_string().len()).collect(),
+    );
+    let sw = widest("state", list.iter().map(|r| state_of(r).len()).collect());
+    let dw = widest(
+        "duration",
+        list.iter().map(|r| r.duration.chars().count()).collect(),
+    );
+    let labelled = list.iter().any(|r| r.label.is_some());
+    let mut header = format!(" {:>iw$}  {:<sw$}  {:>dw$}", "#", "state", "duration");
+    if labelled {
+        header.push_str("  label");
+    }
+    lines.push(Line::styled(header, theme::SECONDARY));
+    let room = width.saturating_sub(1 + iw + 2 + sw + 2 + dw + 2);
+    let mut at = None;
+    for (i, r) in list.iter().enumerate() {
+        let color = Style::new().fg(theme::color(ti_symbol(&r.state).1));
+        let mut spans = vec![
+            Span::raw(format!(" {:>iw$}  ", r.map_index)),
+            Span::styled(format!("{:<sw$}", state_of(r)), color),
+            Span::raw(format!("  {:>dw$}", r.duration)),
+        ];
+        if let Some(label) = r.label.as_deref().filter(|_| room > 0) {
+            spans.push(Span::raw(format!("  {}", cut(label, room))));
+        }
+        if focus == Some(i) {
+            at = Some(lines.len());
+            spans = spans
+                .into_iter()
+                .map(|s| Span::styled(s.content, s.style.add_modifier(Modifier::REVERSED)))
+                .collect();
+        }
+        lines.push(Line::from(spans));
+    }
+    (lines, at)
+}
+
+/// `text` in `width` characters at most, ending in `…` when cut.
+fn cut(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
 }
 
 /// The label column and wrapped values. Values that are states are colored.
@@ -395,17 +500,265 @@ mod tests {
         assert_eq!(buffer[(x as u16, y as u16)].fg, Color::Red);
     }
 
-    #[test]
-    fn a_mapped_cell_shows_the_summary_and_how_to_open_it() {
-        let mut m = details_model();
+    fn on_fan(m: &mut Model) {
         for _ in 0..3 {
-            press(&mut m, KeyCode::Down);
+            press(m, KeyCode::Down);
         }
+    }
+
+    /// `n` instances of `fan`, the second one failed, each with `fields(i)` as its rendered fields.
+    fn fan_tis(
+        n: usize,
+        fields: impl Fn(usize) -> serde_json::Value,
+    ) -> Vec<crate::airflow::types::TaskInstance> {
+        (0..n)
+            .map(|i| {
+                let mut t = ti("fan", i as i64, if i == 1 { "failed" } else { "success" });
+                t.rendered_fields = Some(fields(i));
+                t
+            })
+            .collect()
+    }
+
+    /// The grid and the full list both get `tis` as `fan`'s instances.
+    fn feed_fan(m: &mut Model, tis: Vec<crate::airflow::types::TaskInstance>) {
+        let mut grid = vec![ti("plain", -1, "failed")];
+        grid.extend(tis.iter().cloned());
+        feed(
+            m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: grid,
+            },
+        );
+        feed(
+            m,
+            ResponseBody::Mapped {
+                key: key("fan"),
+                tis,
+            },
+        );
+    }
+
+    /// Three instances whose inputs are `item=1` to `item=3`.
+    fn labelled(m: &mut Model) {
+        feed_fan(
+            m,
+            fan_tis(3, |i| serde_json::json!({"op_kwargs": {"item": i + 1}})),
+        );
+    }
+
+    /// Screen rows that hold an instance-list row: they contain `needle`.
+    fn rows_with<'a>(out: &'a str, needle: &str) -> Vec<&'a str> {
+        out.lines().filter(|l| l.contains(needle)).collect()
+    }
+
+    #[test]
+    fn a_short_terminal_shows_the_focused_list_in_place_of_the_grid() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        let short = |m: &Model| render_to_string(100, 20, |f| crate::ui::render(f, m));
+        assert!(!short(&m).contains("Instances"), "no room for the panel");
+        press(&mut m, KeyCode::Tab);
+        let out = short(&m);
+        assert!(out.contains("Instances · Tab to pick"), "{out}");
+        assert!(out.contains(" 0  success"), "{out}");
+        press(&mut m, KeyCode::Esc);
+        assert!(!short(&m).contains("Instances"));
+    }
+
+    #[test]
+    fn labels_are_worked_out_once_per_data_change() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        labelled(&mut m);
+        let first = m.mapped_labels();
+        assert_eq!(first.get(&1).map(String::as_str), Some("item=2"));
+        draw(&m);
+        draw(&m);
+        assert!(std::rc::Rc::ptr_eq(&first, &m.mapped_labels()));
+        labelled(&mut m);
+        assert!(!std::rc::Rc::ptr_eq(&first, &m.mapped_labels()));
+        press(&mut m, KeyCode::Up);
+        assert!(m.mapped_labels().is_empty(), "plain is not mapped");
+    }
+
+    #[test]
+    fn a_mapped_cell_lists_its_instances_under_the_summary() {
+        let mut m = details_model();
+        on_fan(&mut m);
         let out = draw(&m);
-        assert!(out.contains("Mapped instances"), "{out}");
-        assert!(out.contains("2 success, 1 failed"), "{out}");
-        assert!(out.contains("Enter lists the mapped instances"), "{out}");
+        for want in [
+            "Mapped instances",
+            "2 success, 1 failed",
+            "Instances · Tab to pick",
+        ] {
+            assert!(out.contains(want), "{want}\n{out}");
+        }
+        assert!(!out.contains("Enter lists"), "{out}");
         assert!(!out.contains("Hostname"), "{out}");
+        assert!(!out.contains("label"), "no instance has a label:\n{out}");
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle}\n{out}"))
+        };
+        assert!(at("Task docs") < at("Instances · Tab to pick"), "{out}");
+        assert!(at(" 0  success") < at(" 1  failed"), "{out}");
+        assert!(at(" 1  failed") < at(" 2  success"), "{out}");
+    }
+
+    #[test]
+    fn labels_show_once_the_instances_have_rendered_fields() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        labelled(&mut m);
+        let out = draw(&m);
+        assert!(out.contains("label"), "{out}");
+        for want in ["item=1", "item=2", "item=3"] {
+            assert_eq!(rows_with(&out, want).len(), 1, "{want}\n{out}");
+        }
+        assert!(rows_with(&out, "item=2")[0].contains("failed"), "{out}");
+    }
+
+    #[test]
+    fn the_focused_list_reverses_its_cursor_row_and_takes_the_cyan_border() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        let out = draw(&m);
+        let buf = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
+        let (y, line) = out
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(" 1  failed"))
+            .unwrap_or_else(|| panic!("{out}"));
+        let x = line[..line.find(" 1  failed").unwrap()].chars().count() as u16 + 1;
+        assert!(
+            buf[(x, y as u16)].modifier.contains(Modifier::REVERSED),
+            "{out}"
+        );
+        let other = out.lines().position(|l| l.contains(" 0  success")).unwrap() as u16;
+        assert!(!buf[(x, other)].modifier.contains(Modifier::REVERSED));
+        let panel_corner = |buf: &ratatui::buffer::Buffer| {
+            let y = (4..40).find(|&y| buf[(0, y)].symbol() == "┌").unwrap();
+            buf[(0, y)].fg
+        };
+        assert_eq!(
+            buf[(0, 3)].fg,
+            crate::ui::theme::GRAY,
+            "the grid gives up the focus"
+        );
+        assert_eq!(panel_corner(&buf), Color::Cyan);
+        press(&mut m, KeyCode::Esc);
+        let buf = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
+        assert_eq!(buf[(0, 3)].fg, Color::Cyan);
+        assert_eq!(panel_corner(&buf), crate::ui::theme::GRAY);
+    }
+
+    #[test]
+    fn a_picked_instance_titles_the_panel_with_its_label() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        labelled(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Enter);
+        let out = draw(&m);
+        assert!(out.contains("· fan · instance 1 · item=2"), "{out}");
+        assert!(out.contains("Hostname"), "{out}");
+        assert!(!out.contains("Instances · Tab to pick"), "{out}");
+    }
+
+    #[test]
+    fn the_scroll_hint_leaves_while_the_list_has_focus() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        feed_fan(
+            &mut m,
+            fan_tis(30, |i| serde_json::json!({"op_kwargs": {"item": i}})),
+        );
+        let small = |m: &Model| render_to_string(100, 24, |f| crate::ui::render(f, m));
+        assert!(small(&m).contains("PgUp/PgDn scroll"), "{}", small(&m));
+        press(&mut m, KeyCode::Tab);
+        let out = small(&m);
+        assert!(!out.contains("PgUp/PgDn scroll"), "{out}");
+        assert!(
+            out.contains("PgUp/PgDn page"),
+            "the keys box still says it:\n{out}"
+        );
+        press(&mut m, KeyCode::Esc);
+        assert!(small(&m).contains("PgUp/PgDn scroll"));
+    }
+
+    #[test]
+    fn the_list_scrolls_to_keep_the_cursor_in_sight() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        feed_fan(
+            &mut m,
+            fan_tis(30, |i| serde_json::json!({"op_kwargs": {"item": i}})),
+        );
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        let small = |m: &Model| render_to_string(100, 24, |f| crate::ui::render(f, m));
+        let out = small(&m);
+        assert!(out.lines().any(|l| l.contains(" 29  success")), "{out}");
+        press(&mut m, KeyCode::Home);
+        let out = small(&m);
+        assert!(out.lines().any(|l| l.contains("  0  success")), "{out}");
+    }
+
+    #[test]
+    fn a_long_label_is_cut_to_one_line() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        feed_fan(
+            &mut m,
+            fan_tis(
+                3,
+                |i| serde_json::json!({"op_kwargs": {"item": format!("{}{i}", "x".repeat(200))}}),
+            ),
+        );
+        let out = draw(&m);
+        let rows = rows_with(&out, "item=xxx");
+        assert_eq!(rows.len(), 3, "one line each:\n{out}");
+        for row in rows {
+            assert!(row.trim_end_matches(['│', ' ']).ends_with('…'), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_shrunk_list_draws_without_panicking() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "failed"), ti("fan", 0, "success")],
+            },
+        );
+        let out = draw(&m);
+        assert!(out.contains(" 0  success"), "{out}");
+    }
+
+    #[test]
+    fn the_keys_box_shows_the_list_keys_while_it_has_focus() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let rows = crate::ui::testing::keys_box_rows(&draw(&m));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back")),
+            "{rows:?}"
+        );
+        m.ui.vim_mode = true;
+        let rows = crate::ui::testing::keys_box_rows(&draw(&m));
+        assert!(rows.iter().any(|r| r.contains("↑↓/jk move")), "{rows:?}");
     }
 
     #[test]
@@ -595,6 +948,17 @@ mod tests {
                 render_to_string(w, h, |f| crate::ui::render(f, &m));
             }
             press(&mut m, KeyCode::Esc);
+        }
+        let mut m = details_model();
+        on_fan(&mut m);
+        feed_fan(
+            &mut m,
+            fan_tis(30, |i| serde_json::json!({"op_kwargs": {"item": i}})),
+        );
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::End);
+        for (w, h) in [(80, 24), (40, 10), (20, 5), (1, 1), (120, 12), (200, 14)] {
+            render_to_string(w, h, |f| crate::ui::render(f, &m));
         }
     }
 }

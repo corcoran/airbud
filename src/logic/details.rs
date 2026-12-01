@@ -360,31 +360,6 @@ pub fn rendered_rows(v: &Value) -> Vec<(String, Value)> {
     }
 }
 
-/// Map index, state, duration, start, end and try of each mapped instance, by map index.
-pub fn mapped_rows(tis: &[TaskInstance], tz: Tz, now: DateTime<Utc>) -> Vec<[String; 6]> {
-    let mut sorted: Vec<&TaskInstance> = tis.iter().collect();
-    sorted.sort_by_key(|t| t.map_index);
-    sorted
-        .into_iter()
-        .map(|t| {
-            let secs = t.duration.or_else(|| {
-                let end = t
-                    .end_date
-                    .or_else(|| (t.state == TiState::Running).then_some(now))?;
-                Some((end - t.start_date?).num_milliseconds().max(0) as f64 / 1000.0)
-            });
-            [
-                t.map_index.to_string(),
-                t.state.as_str().unwrap_or("none").to_string(),
-                secs.map_or_else(|| "—".into(), short_duration),
-                when(t.start_date, tz),
-                when(t.end_date, tz),
-                t.try_number.to_string(),
-            ]
-        })
-        .collect()
-}
-
 /// Fixed order for the common states, then the rest by name.
 fn state_counts<'a>(states: impl Iterator<Item = &'a str>) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -785,18 +760,6 @@ mod tests {
         let keys: Vec<String> = rendered_rows(&v).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, vec!["a", "b"]);
         assert_eq!(rendered_rows(&serde_json::json!("x"))[0].0, "value");
-    }
-
-    #[test]
-    fn mapped_rows_are_sorted_by_map_index() {
-        let tis = vec![
-            ti(serde_json::json!({"map_index": 1, "state": "success", "duration": 2.0})),
-            ti(serde_json::json!({"map_index": 0, "state": "failed"})),
-        ];
-        let rows = mapped_rows(&tis, Tz::UTC, now());
-        assert_eq!(rows[0][0], "0");
-        assert_eq!(rows[0][1], "failed");
-        assert_eq!(rows[1][2], "2s");
     }
 
     #[test]

@@ -151,6 +151,14 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let top = !covered && model.nav.at_top_level();
     let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
+    if in_details && model.ui.instance_list.is_some() {
+        if !model.instance_list_shown() {
+            // The cell stopped being mapped under the list
+            model.ui.instance_list = None;
+        } else if details::list_key(model, key.code) {
+            return KeyOutcome::Continue;
+        }
+    }
     let vim = model.ui.vim_mode;
     let page = model.ui.page(PAGE as usize) as isize;
     let previous = model.selected.saturating_sub(1);
@@ -173,6 +181,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         KeyCode::Esc | KeyCode::Char('q') => return KeyOutcome::Quit,
         KeyCode::Enter
+        | KeyCode::Tab
         | KeyCode::PageUp
         | KeyCode::PageDown
         | KeyCode::Char('R' | 'X' | 'E' | '[' | ']')

@@ -73,8 +73,6 @@ pub enum Dialog {
 /// follows the selected task instance, which cannot change while it is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
-    /// The instances of a mapped task. Enter picks `selected`.
-    Mapped { selected: usize },
     /// The rendered template fields of the task instance.
     Rendered { selected: usize },
     /// The XCom keys of the task instance. Enter loads the value of `selected`.
@@ -128,6 +126,8 @@ pub struct UiState {
     pub week_selected: Option<String>,
     /// The Week rows the last frame drew. See `Model::shown_week_rows`.
     pub week_shown: RefCell<Option<ShownWeek>>,
+    /// See `Model::mapped_labels`.
+    pub label_cache: RefCell<Option<LabelCache>>,
     /// A run to put the details cursor on once it has loaded: `(dag id, run id)`.
     pub pending_run: Option<(String, String)>,
     /// Terminal width in columns. The main loop sets it; the details grid
@@ -146,6 +146,9 @@ pub struct UiState {
     pub panel_scroll: Cell<usize>,
     /// The mapped instance picked from the list, for the selected mapped cell.
     pub mapped_pick: Option<i64>,
+    /// The cursor of the panel's mapped-instance list while that list has
+    /// the focus. `None` while the grid has it.
+    pub instance_list: Option<usize>,
     /// The try the panel shows. `None` is the newest.
     pub try_pick: Option<u32>,
     /// `[` (-1) or `]` (1) pressed before the tries arrived. The arrival applies it.
@@ -183,6 +186,7 @@ impl UiState {
             week_offset: Cell::new(0),
             week_selected: None,
             week_shown: RefCell::new(None),
+            label_cache: RefCell::new(None),
             pending_run: None,
             width: 120,
             box_width: 120,
@@ -192,6 +196,7 @@ impl UiState {
             errors_scroll: Cell::new(0),
             panel_scroll: Cell::new(0),
             mapped_pick: None,
+            instance_list: None,
             try_pick: None,
             pending_try: None,
             pending_moves: Vec::new(),
@@ -215,6 +220,7 @@ impl UiState {
     pub fn reset_panel(&mut self) {
         self.panel_scroll.set(0);
         self.mapped_pick = None;
+        self.instance_list = None;
         self.try_pick = None;
         self.pending_try = None;
         self.close_overlay();
@@ -225,6 +231,14 @@ impl UiState {
         self.overlay_scroll.set(0);
         self.revealed.clear();
     }
+}
+
+/// The instance labels of one mapped cell, and what they were worked out for:
+/// the instance, the details' version and the cell's map-index -1 id.
+#[derive(Debug, Clone)]
+pub struct LabelCache {
+    pub key: (usize, u64, crate::model::TiId),
+    pub labels: std::rc::Rc<std::collections::HashMap<i64, String>>,
 }
 
 /// Week rows as a frame drew them, and what they were drawn for.

@@ -37,7 +37,7 @@ pub use errors::{ErrorEntry, ErrorLog};
 pub use log::LogState;
 pub use nav::{GridCursor, GridMove, Nav, Resume, RunCheck, Screen, Tab};
 pub use today::{TodayLoad, TodayState};
-pub use ui::{Dialog, Overlay, TerminalRequest, Toast, ToastKind, UiState};
+pub use ui::{Dialog, LabelCache, Overlay, TerminalRequest, Toast, ToastKind, UiState};
 pub use varconn::{Detail, Loaded, VarConnState};
 pub use web::WebState;
 pub use week::{DayEntry, WeekState};
@@ -268,6 +268,9 @@ pub struct DetailsState {
     pub panel_errors: HashMap<RequestKey, String>,
     /// Why a task instance has not run yet.
     pub deps: HashMap<TiId, Vec<(String, String)>>,
+    /// Goes up whenever `tis` or `mapped` change. Work derived from them,
+    /// such as the instance labels, is kept until it does.
+    pub version: u64,
 }
 
 impl DetailsState {
@@ -357,6 +360,17 @@ impl DetailsState {
             (Some(full), Some(grid)) => Self::differs(full, grid),
             _ => false,
         }
+    }
+
+    /// The loaded list of a mapped task's instances disagrees with the grid:
+    /// another count, or an instance with another state or try.
+    fn list_is_stale(full: &[TaskInstance], grid: &[&TaskInstance]) -> bool {
+        grid.len() != full.len()
+            || grid.iter().any(|g| {
+                full.iter()
+                    .find(|f| f.map_index == g.map_index)
+                    .is_none_or(|f| Self::differs(f, g))
+            })
     }
 
     fn differs(full: &TaskInstance, grid: &TaskInstance) -> bool {
@@ -876,18 +890,20 @@ impl Model {
             map_index: None,
             ..s.key.clone()
         };
+        let list = self.instance_list_shown();
         let keys: Vec<RequestKey> = match &self.ui.overlay {
             None => sel
                 .map(|s| {
-                    vec![
+                    let mut keys = vec![
                         RequestKey::Ti(s.key.clone()),
                         RequestKey::Tries(s.key.clone()),
-                        RequestKey::Deps(s.key),
-                    ]
+                        RequestKey::Deps(s.key.clone()),
+                    ];
+                    if list {
+                        keys.push(RequestKey::Mapped(task_key(&s)));
+                    }
+                    keys
                 })
-                .unwrap_or_default(),
-            Some(Overlay::Mapped { .. }) => sel
-                .map(|s| vec![RequestKey::Mapped(task_key(&s))])
                 .unwrap_or_default(),
             Some(Overlay::Rendered { .. }) => {
                 sel.map(|s| vec![RequestKey::Ti(s.key)]).unwrap_or_default()
@@ -927,12 +943,6 @@ impl Model {
         };
         let request = match overlay {
             Overlay::Events => Some(Request::LoadEventLog { dag_id }),
-            Overlay::Mapped { .. } => self.selected_ti().map(|s| {
-                Request::LoadMapped(TiKey {
-                    map_index: None,
-                    ..s.key
-                })
-            }),
             Overlay::Xcom { .. } => self.selected_ti().map(|s| Request::LoadXcom(s.key)),
             Overlay::XcomValue { key } => self
                 .selected_ti()
@@ -944,28 +954,109 @@ impl Model {
         }
     }
 
+    /// Asks for every instance of the selected mapped cell. Each call asks again.
+    pub fn request_mapped(&mut self) {
+        if let Some(s) = self.selected_ti() {
+            self.send_selected(Request::LoadMapped(TiKey {
+                map_index: None,
+                ..s.key
+            }));
+        }
+    }
+
+    /// The panel's instance list has the focus and is on screen.
+    pub fn list_focused(&self) -> bool {
+        self.ui.instance_list.is_some() && self.instance_list_shown()
+    }
+
+    /// The panel shows the selected mapped cell's instance list: no instance
+    /// is picked, or the list has the focus.
+    pub fn instance_list_shown(&self) -> bool {
+        self.selected_ti().is_some_and(|s| {
+            s.mapped_summary || (s.key.map_index.is_some() && self.ui.instance_list.is_some())
+        })
+    }
+
     /// The instances of the selected mapped cell by map index: the full list
-    /// when it has arrived, else what the grid has.
+    /// when it has arrived and the grid agrees with it, else what the grid
+    /// has, with the rendered fields the full list brought.
     pub fn mapped_instances(&self) -> Vec<TaskInstance> {
-        let Some(sel) = self.selected_ti() else {
+        let Some((state, id)) = self.selected_mapped_id() else {
             return Vec::new();
         };
-        let Some(state) = self.details(&sel.key.dag_id) else {
+        let grid = state.task_tis(&id.run_id, &id.task_id);
+        let mut tis: Vec<TaskInstance> = match state.mapped.get(&id) {
+            Some(full) if !DetailsState::list_is_stale(full, &grid) => full.clone(),
+            Some(full) => grid
+                .into_iter()
+                .map(|g| {
+                    let mut t = g.clone();
+                    if let Some(f) = full.iter().find(|f| f.map_index == g.map_index) {
+                        let empty = t
+                            .rendered_fields
+                            .as_ref()
+                            .is_none_or(|v| v.as_object().is_some_and(|o| o.is_empty()));
+                        if empty {
+                            t.rendered_fields = f.rendered_fields.clone();
+                        }
+                        t.rendered_map_index = t
+                            .rendered_map_index
+                            .or_else(|| f.rendered_map_index.clone());
+                    }
+                    t
+                })
+                .collect(),
+            None => grid.into_iter().cloned().collect(),
+        };
+        tis.sort_by_key(|t| t.map_index);
+        tis
+    }
+
+    /// The instances of the selected mapped cell by map index, as
+    /// `mapped_instances` picks them, without copying them.
+    pub fn mapped_refs(&self) -> Vec<&TaskInstance> {
+        let Some((state, id)) = self.selected_mapped_id() else {
             return Vec::new();
         };
+        let grid = state.task_tis(&id.run_id, &id.task_id);
+        let mut tis = match state.mapped.get(&id) {
+            Some(full) if !DetailsState::list_is_stale(full, &grid) => full.iter().collect(),
+            _ => grid,
+        };
+        tis.sort_by_key(|t| t.map_index);
+        tis
+    }
+
+    /// The labels of the selected mapped cell's instances by map index.
+    /// They are worked out once per change of the instances and kept.
+    pub fn mapped_labels(&self) -> std::rc::Rc<HashMap<i64, String>> {
+        let Some((state, id)) = self.selected_mapped_id() else {
+            return Default::default();
+        };
+        let key = (self.selected, state.version, id);
+        if let Some(cache) = self.ui.label_cache.borrow().as_ref()
+            && cache.key == key
+        {
+            return cache.labels.clone();
+        }
+        let labels = std::rc::Rc::new(crate::logic::mapped::label_map(&self.mapped_instances()));
+        *self.ui.label_cache.borrow_mut() = Some(LabelCache {
+            key,
+            labels: labels.clone(),
+        });
+        labels
+    }
+
+    /// The details of the selected cell's DAG, and the map-index -1 id that
+    /// keys its mapped instances.
+    fn selected_mapped_id(&self) -> Option<(&DetailsState, TiId)> {
+        let sel = self.selected_ti()?;
+        let state = self.details(&sel.key.dag_id)?;
         let id = TiId {
             map_index: -1,
             ..TiId::of(&sel.key)
         };
-        let mut tis = state.mapped.get(&id).cloned().unwrap_or_else(|| {
-            state
-                .task_tis(&id.run_id, &id.task_id)
-                .into_iter()
-                .cloned()
-                .collect()
-        });
-        tis.sort_by_key(|t| t.map_index);
-        tis
+        Some((state, id))
     }
 
     /// The XCom keys loaded for the selected task instance.

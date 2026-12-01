@@ -27,9 +27,10 @@ pub fn open(model: &mut Model) {
         return;
     };
     if sel.mapped_summary {
-        model.ui.toasts.push(Toast::info(
-            "Pick one instance first: press Enter on the mapped cell.",
-        ));
+        model
+            .ui
+            .toasts
+            .push(Toast::info(crate::handlers::details::PICK_FIRST));
         return;
     }
     let Some((shown, _)) = model.panel_ti() else {

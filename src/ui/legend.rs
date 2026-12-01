@@ -7,7 +7,7 @@ use ratatui::{
 
 use crate::logic::keys::{ScreenKind, fit, screen_keys};
 use crate::model::search::TypingIn;
-use crate::model::{Dialog, Model, Overlay};
+use crate::model::{Dialog, Model, Overlay, Screen};
 use crate::ui::theme;
 
 /// Rows of keys in the keys box: two when the terminal is tall enough.
@@ -22,11 +22,19 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         "⏎ keep  Esc cancel  Ctrl-u clear"
     } else if let Some(overlay) = &model.ui.overlay {
         match overlay {
-            Overlay::Mapped { .. } => "⏎ pick  ↑↓ move  PgUp/PgDn page  Esc close",
             Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close",
             Overlay::Xcom { .. } => "⏎ show value  ↑↓ move  Esc close",
             Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back",
             Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close",
+        }
+    } else if model.list_focused()
+        && model.ui.dialog.is_none()
+        && matches!(model.nav.current(), Screen::DagDetails { .. })
+    {
+        if model.ui.vim_mode {
+            "⏎ pick  ↑↓/jk move  PgUp/PgDn page  Tab/Esc back"
+        } else {
+            "⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back"
         }
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {

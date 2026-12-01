@@ -85,14 +85,20 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         })
         .map_or(0, |d| d.order.len());
     let (grid, panel) = boxes(area, head_rows(model), tasks);
+    let list = model.list_focused();
+    if list && panel.is_none() {
+        // Too short for both boxes: the focused list takes the grid's place
+        details_panel::render(f, area, model, true);
+        return;
+    }
     let (title, _) = crate::ui::frame::main_title(model);
-    let inner = crate::ui::frame::render_box(f, grid, title, None, true, Keep::Left);
+    let inner = crate::ui::frame::render_box(f, grid, title, None, !list, Keep::Left);
     f.render_widget(
         Paragraph::new(lines(model, inner.width, inner.height)),
         inner,
     );
     if let Some(panel) = panel {
-        details_panel::render(f, panel, model, false);
+        details_panel::render(f, panel, model, list);
     }
 }
 

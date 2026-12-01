@@ -1,7 +1,7 @@
 //! The rows of a mapped task's instance list, and the label that tells each
 //! instance apart.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -20,20 +20,31 @@ pub struct InstanceRow {
     pub label: Option<String>,
 }
 
-/// The rows of `tis`, by map index.
-pub fn instance_rows(tis: &[TaskInstance], now: DateTime<Utc>) -> Vec<InstanceRow> {
+/// The rows of `tis`, by map index, with their labels from `labels` (by map index).
+pub fn instance_rows(
+    tis: &[&TaskInstance],
+    labels: &HashMap<i64, String>,
+    now: DateTime<Utc>,
+) -> Vec<InstanceRow> {
     let mut rows: Vec<InstanceRow> = tis
         .iter()
-        .zip(instance_labels(tis))
-        .map(|(t, label)| InstanceRow {
+        .map(|t| InstanceRow {
             map_index: t.map_index,
             state: t.state.clone(),
             duration: seconds(t, now).map_or_else(|| "—".into(), short_duration),
-            label,
+            label: labels.get(&t.map_index).cloned(),
         })
         .collect();
     rows.sort_by_key(|r| r.map_index);
     rows
+}
+
+/// The labels of `tis` by map index, for the instances that have one.
+pub fn label_map(tis: &[TaskInstance]) -> HashMap<i64, String> {
+    tis.iter()
+        .zip(instance_labels(tis))
+        .filter_map(|(t, label)| Some((t.map_index, label?)))
+        .collect()
 }
 
 /// How long the instance ran. A running one counts up to `now`.
@@ -294,7 +305,8 @@ mod tests {
                 json!({"duration": 5.0, "rendered_fields": {"op_kwargs": {"item": 1}}}),
             ),
         ];
-        let rows = instance_rows(&tis, now);
+        let refs: Vec<&TaskInstance> = tis.iter().collect();
+        let rows = instance_rows(&refs, &label_map(&tis), now);
         assert_eq!(rows.iter().map(|r| r.map_index).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(
             (rows[0].duration.as_str(), rows[0].label.as_deref()),

@@ -437,6 +437,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
                 by_run.entry(ti.dag_run_id.clone()).or_default().push(ti);
             }
             state.tis.extend(by_run);
+            state.version += 1;
             state.forget_outdated_tries();
         }
         ResponseBody::Ti(ti) => {
@@ -455,6 +456,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             let state = instance.details.entry(key.dag_id.clone()).or_default();
             state.panel_errors.remove(&RequestKey::Mapped(key.clone()));
             state.mapped.insert(TiId::of(&key), tis);
+            state.version += 1;
         }
         ResponseBody::Tries { key, tries } => {
             let state = instance.details.entry(key.dag_id.clone()).or_default();

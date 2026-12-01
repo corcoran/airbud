@@ -176,10 +176,54 @@ fn the_details_header_shows_the_tags_without_hidden_ones() {
 
 #[test]
 #[ignore]
-fn mapped_fanout_shows_mapped_summary() {
-    let (mut tui, cache) = spawn("details-mapped");
+fn mapped_fanout_lists_instances_in_the_panel() {
+    let (mut tui, cache) = spawn_wide("details-mapped", 170);
     open(&mut tui, "mapped_fanout");
     tui.wait_for("1✗/12", WAIT).unwrap();
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for("item=1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab/Esc back", WAIT).unwrap();
+    tui.send("Down Enter").unwrap();
+    tui.wait_for("· instance 1 · item=2", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
+    let cache =
+        std::env::temp_dir().join(format!("airbud-e2e-mapped-short-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        100,
+        20,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    // The DAG list's runs marker is below the fold at 20 rows, so filter to the DAG
+    tui.wait_for("mapped_fanout", WAIT).unwrap();
+    tui.send("/ m a p p e d _ f a n o u t Enter Enter").unwrap();
+    tui.wait_for("DAGs ▸ mapped_fanout", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!tui.screen().contains("Instances"), "{}", tui.screen());
+    tui.send("Tab").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for("item=1", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("PgUp/PgDn scroll"), "{screen}");
+    assert!(screen.contains("PgUp/PgDn page"), "{screen}");
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
