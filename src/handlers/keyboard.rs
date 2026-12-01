@@ -63,11 +63,11 @@ fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
                 model.nav.pop();
             }
             KeyCode::Up => scroll.set(scroll.get().saturating_sub(1)),
-            KeyCode::Down => scroll.set(scroll.get() + 1),
+            KeyCode::Down => scroll.set(scroll.get().saturating_add(1)),
             KeyCode::Char('k') if vim => scroll.set(scroll.get().saturating_sub(1)),
-            KeyCode::Char('j') if vim => scroll.set(scroll.get() + 1),
+            KeyCode::Char('j') if vim => scroll.set(scroll.get().saturating_add(1)),
             KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(page)),
-            KeyCode::PageDown => scroll.set(scroll.get() + page),
+            KeyCode::PageDown => scroll.set(scroll.get().saturating_add(page)),
             _ => {}
         }
         return KeyOutcome::Continue;
@@ -82,11 +82,11 @@ fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
                 model.errors.mark_seen();
             }
             KeyCode::Up => scroll.set(scroll.get().saturating_sub(1)),
-            KeyCode::Down => scroll.set(scroll.get() + 1),
+            KeyCode::Down => scroll.set(scroll.get().saturating_add(1)),
             KeyCode::Char('k') if vim => scroll.set(scroll.get().saturating_sub(1)),
-            KeyCode::Char('j') if vim => scroll.set(scroll.get() + 1),
+            KeyCode::Char('j') if vim => scroll.set(scroll.get().saturating_add(1)),
             KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(page)),
-            KeyCode::PageDown => scroll.set(scroll.get() + page),
+            KeyCode::PageDown => scroll.set(scroll.get().saturating_add(page)),
             KeyCode::Home => scroll.set(0),
             KeyCode::End | KeyCode::Char('G') => scroll.set(usize::MAX),
             _ => {}
@@ -2063,6 +2063,24 @@ mod tests {
             assert!(m.ui.dialog.is_none() && m.tags.filter.is_none(), "{code:?}");
         }
         assert!(!m.nav.at_top_level());
+    }
+
+    #[test]
+    fn end_then_down_before_a_frame_stays_at_the_end() {
+        let mut m = model(false);
+        key(&mut m, '!');
+        for after in [KeyCode::Down, KeyCode::PageDown] {
+            press(&mut m, KeyCode::End);
+            press(&mut m, after);
+            assert_eq!(m.ui.errors_scroll.get(), usize::MAX, "{after:?}");
+        }
+        key(&mut m, '!');
+        key(&mut m, '?');
+        m.ui.help_scroll.set(usize::MAX);
+        for after in [KeyCode::Down, KeyCode::PageDown] {
+            press(&mut m, after);
+            assert_eq!(m.ui.help_scroll.get(), usize::MAX, "{after:?}");
+        }
     }
 
     #[test]

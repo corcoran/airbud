@@ -299,12 +299,63 @@ where
         if event::poll(POLL_INTERVAL)?
             && let Event::Key(key) = event::read()?
         {
-            debug_log(&format!("key: {key:?}"));
-            if handle_key(model, key) == KeyOutcome::Quit {
+            let waiting = || -> Result<Option<Event>> {
+                Ok(if event::poll(Duration::ZERO)? {
+                    Some(event::read()?)
+                } else {
+                    None
+                })
+            };
+            let after = |m: &mut Model| dispatch(m, workers, sender);
+            if handle_keys(model, key, waiting, after)? == KeyOutcome::Quit {
                 return Ok(());
             }
-            dispatch(model, workers, sender);
         }
+    }
+}
+
+/// The most events read between two frames, so a flood of input still lets a
+/// frame through.
+const MAX_EVENTS_PER_FRAME: usize = 64;
+
+/// Handles `first`, then the keys already waiting, with one frame for the lot.
+/// It stops at a quit, a terminal request, or a change of screen, which the
+/// next frame has to see first. `next` gives the next waiting event, and
+/// `after` runs after each key.
+fn handle_keys(
+    model: &mut Model,
+    first: crossterm::event::KeyEvent,
+    mut next: impl FnMut() -> Result<Option<Event>>,
+    mut after: impl FnMut(&mut Model),
+) -> Result<KeyOutcome> {
+    let screen = std::mem::discriminant(model.nav.base());
+    let mut key = first;
+    let mut seen = 0;
+    loop {
+        debug_log(&format!("key: {key:?}"));
+        if handle_key(model, key) == KeyOutcome::Quit {
+            return Ok(KeyOutcome::Quit);
+        }
+        after(model);
+        seen += 1;
+        if seen >= MAX_EVENTS_PER_FRAME
+            || !model.ui.terminal_requests.is_empty()
+            || std::mem::discriminant(model.nav.base()) != screen
+        {
+            return Ok(KeyOutcome::Continue);
+        }
+        key = loop {
+            match next()? {
+                Some(Event::Key(key)) => break key,
+                Some(_) => {
+                    seen += 1;
+                    if seen >= MAX_EVENTS_PER_FRAME {
+                        return Ok(KeyOutcome::Continue);
+                    }
+                }
+                None => return Ok(KeyOutcome::Continue),
+            }
+        };
     }
 }
 
@@ -414,6 +465,110 @@ where
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    mod key_batch {
+        use super::*;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::collections::VecDeque;
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent::new(code, KeyModifiers::NONE)
+        }
+
+        fn listed() -> Model {
+            let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+            let config = Config::from_yaml(yaml, &|_| None).unwrap();
+            let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+            let dags = (0..6)
+                .map(|i| {
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": format!("d{i}"), "is_paused": false,
+                        "fileloc": "/x.py", "file_token": "t",
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::DagList {
+                        dags,
+                        import_errors: vec![],
+                    },
+                },
+            );
+            m
+        }
+
+        /// The outcome, and how many times `after` ran.
+        fn run(m: &mut Model, first: KeyEvent, rest: &mut VecDeque<Event>) -> (KeyOutcome, usize) {
+            let mut after = 0;
+            let out = handle_keys(m, first, || Ok(rest.pop_front()), |_| after += 1).unwrap();
+            (out, after)
+        }
+
+        #[test]
+        fn keys_already_waiting_are_handled_in_one_go() {
+            let mut one_by_one = listed();
+            for _ in 0..3 {
+                handle_key(&mut one_by_one, key(KeyCode::Down));
+            }
+            let mut m = listed();
+            let mut rest = VecDeque::from([
+                Event::Resize(80, 24),
+                Event::Key(key(KeyCode::Down)),
+                Event::Key(key(KeyCode::Down)),
+            ]);
+            assert_eq!(
+                run(&mut m, key(KeyCode::Down), &mut rest),
+                (KeyOutcome::Continue, 3)
+            );
+            assert!(rest.is_empty());
+            assert_eq!(m.selected_dag_id(), one_by_one.selected_dag_id());
+        }
+
+        #[test]
+        fn a_key_that_changes_the_screen_leaves_the_rest_for_the_next_frame() {
+            let mut m = listed();
+            let mut rest = VecDeque::from([Event::Key(key(KeyCode::Down))]);
+            run(&mut m, key(KeyCode::Char('2')), &mut rest);
+            assert!(matches!(m.nav.base(), Screen::Today { .. }));
+            assert_eq!(rest.len(), 1);
+        }
+
+        #[test]
+        fn a_flood_of_other_events_still_lets_a_frame_through() {
+            let mut m = listed();
+            let mut rest: VecDeque<Event> = (0..200).map(|_| Event::Resize(80, 24)).collect();
+            rest.push_back(Event::Key(key(KeyCode::Down)));
+            assert_eq!(
+                run(&mut m, key(KeyCode::Down), &mut rest),
+                (KeyOutcome::Continue, 1)
+            );
+            assert_eq!(rest.len(), 201 - (MAX_EVENTS_PER_FRAME - 1));
+        }
+
+        #[test]
+        fn quit_stops_at_once() {
+            let mut m = listed();
+            let mut rest = VecDeque::from([Event::Key(key(KeyCode::Down))]);
+            assert_eq!(
+                run(&mut m, key(KeyCode::Char('q')), &mut rest),
+                (KeyOutcome::Quit, 0)
+            );
+            assert_eq!(rest.len(), 1);
+        }
+
+        #[test]
+        fn a_long_burst_still_lets_a_frame_through() {
+            let mut m = listed();
+            let mut rest: VecDeque<Event> =
+                (0..200).map(|_| Event::Key(key(KeyCode::Down))).collect();
+            run(&mut m, key(KeyCode::Down), &mut rest);
+            assert_eq!(rest.len(), 200 - (MAX_EVENTS_PER_FRAME - 1));
+        }
+    }
 
     #[tokio::test]
     async fn dispatch_highlights_off_the_ui_thread_and_answers() {
