@@ -165,6 +165,13 @@ pub struct BatchRunQuery {
     pub page_limit: Option<u32>,
 }
 
+/// Every call that changes Airflow. Kept apart from `AirflowClient` so code
+/// holding only the read client cannot write.
+#[async_trait]
+pub trait AirflowWriter: Send + Sync {
+    async fn set_paused(&self, dag_id: &str, paused: bool) -> Result<Dag, ClientError>;
+}
+
 #[async_trait]
 pub trait AirflowClient: Send + Sync {
     async fn health(&self) -> Result<Health, ClientError>;

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only. Search exists only on the DAG list and the task log.**
+A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds DAG actions, starting with pause. Search exists only on the DAG list and the task log.**
 
 The approved design is `docs/superpowers/specs/2026-11-28-airbud-design.md`. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
 
@@ -12,9 +12,11 @@ The approved design is `docs/superpowers/specs/2026-11-28-airbud-design.md`. Pro
 
 Write the failing test first, run it and see it fail, write the minimum code to pass, run it and see it pass, then commit. For a bug, write a test that reproduces it first.
 
-### v1 scope
+### Scope
 
-- **Read-only.** The app sends no request with a method other than GET. The only exceptions are the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, and the MWAA login `POST /aws_mwaa/login`. The client trait has no write methods.
+- **Reads and writes are separate.** The read client sends only GET, plus the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, plus the MWAA login `POST /aws_mwaa/login`. Writes go only through `AirflowWriter`, which has one call today: pause (`PATCH /api/v1/dags/{id}?update_mask=is_paused`). Each write names its DAG, sends every option and is never retried; the only resend is the MWAA re-login after a 401, which Airflow refuses before acting. An allow-list under both clients refuses anything else before it is sent.
+- `read_only` instances, the probe and `discover` have no writer.
+- Writes are tested only against the Docker demo, on the `write_*` DAGs. Never send a write to real MWAA.
 - `airbud discover` may call MWAA `ListEnvironments` and `GetEnvironment`. Nothing else in the app does.
 - **Search only on two screens.** `/` filters the DAG list (fuzzy, ranked) and searches the task log (plain text). No other screen has search, and there are no type-to-filter pickers.
 - MWAA is reached only through the web login token and the session cookie. Never `InvokeRestApi`.

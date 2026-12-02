@@ -7,6 +7,7 @@ pub mod fake;
 pub mod mwaa;
 pub mod types;
 pub mod v1;
+pub mod v1_writer;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,8 +17,32 @@ use anyhow::Context;
 use crate::config::{InstanceConfig, InstanceKind};
 use crate::logic::startup::{self, Call, CheckReport};
 
-/// Builds the client for one configured instance. Makes no network call.
+/// The read client, and the writer unless the instance is `read_only`.
+pub struct Clients {
+    pub read: Arc<dyn client::AirflowClient>,
+    pub write: Option<Arc<dyn client::AirflowWriter>>,
+}
+
+/// Builds the clients for one configured instance. Makes no network call.
+pub fn build_clients(cfg: &InstanceConfig) -> anyhow::Result<Clients> {
+    let v1 = build_v1(cfg)?;
+    let write: Option<Arc<dyn client::AirflowWriter>> = if cfg.read_only {
+        None
+    } else {
+        Some(Arc::new(v1_writer::V1Writer::sharing(&v1)))
+    };
+    Ok(Clients {
+        read: Arc::new(v1),
+        write,
+    })
+}
+
+/// Builds the read client for one configured instance. Makes no network call.
 pub fn build_client(cfg: &InstanceConfig) -> anyhow::Result<Arc<dyn client::AirflowClient>> {
+    Ok(Arc::new(build_v1(cfg)?))
+}
+
+fn build_v1(cfg: &InstanceConfig) -> anyhow::Result<v1::V1Client> {
     match &cfg.kind {
         InstanceKind::Airflow {
             url,
@@ -29,7 +54,7 @@ pub fn build_client(cfg: &InstanceConfig) -> anyhow::Result<Arc<dyn client::Airf
                 username: username.clone(),
                 password: password.clone(),
             };
-            Ok(Arc::new(v1::V1Client::new(base, auth)))
+            Ok(v1::V1Client::new(base, auth))
         }
         InstanceKind::Mwaa {
             environment,
@@ -38,7 +63,7 @@ pub fn build_client(cfg: &InstanceConfig) -> anyhow::Result<Arc<dyn client::Airf
         } => {
             let session = mwaa_session(environment, region, aws_profile)?;
             let base = url::Url::parse("https://mwaa.invalid")?;
-            Ok(Arc::new(v1::V1Client::new(base, auth::Auth::Mwaa(session))))
+            Ok(v1::V1Client::new(base, auth::Auth::Mwaa(session)))
         }
     }
 }
@@ -187,6 +212,28 @@ mod tests {
             }))
             .is_ok()
         );
+    }
+
+    fn plain_kind() -> InstanceKind {
+        InstanceKind::Airflow {
+            url: "http://localhost:8080".into(),
+            username: "a".into(),
+            password: "b".into(),
+        }
+    }
+
+    #[test]
+    fn read_only_instances_get_no_writer() {
+        let c = cfg(plain_kind());
+        assert!(c.read_only);
+        assert!(build_clients(&c).unwrap().write.is_none());
+    }
+
+    #[test]
+    fn other_instances_get_a_writer() {
+        let mut c = cfg(plain_kind());
+        c.read_only = false;
+        assert!(build_clients(&c).unwrap().write.is_some());
     }
 
     fn mwaa_cfg() -> InstanceConfig {

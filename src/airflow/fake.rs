@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use super::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin};
+use super::client::{
+    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
+};
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
     Task, TaskInstance, Variable, Version, XComEntry,
@@ -350,6 +352,40 @@ impl AirflowClient for FakeClient {
 
     async fn web_login(&self) -> Result<WebLogin, ClientError> {
         self.record("web_login".into(), |s| &s.web_login)
+    }
+}
+
+/// Answers `set_paused` with the canned result and records each call.
+#[derive(Default)]
+pub struct FakeWriter {
+    calls: Mutex<Vec<String>>,
+    set_paused: Mutex<Option<Result<Dag, ClientError>>>,
+}
+
+impl FakeWriter {
+    pub fn answer_set_paused(&self, result: Result<Dag, ClientError>) {
+        *self.set_paused.lock().unwrap() = Some(result);
+    }
+
+    /// Every call so far, oldest first, as `"method arg=value …"`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl AirflowWriter for FakeWriter {
+    async fn set_paused(&self, dag_id: &str, paused: bool) -> Result<Dag, ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("set_paused dag_id={dag_id} paused={paused}"));
+        match &*self.set_paused.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for set_paused".into(),
+            )),
+        }
     }
 }
 

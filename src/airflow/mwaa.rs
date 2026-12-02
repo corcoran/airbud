@@ -502,6 +502,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_401_write_logs_in_again_and_is_sent_twice_at_most() {
+        use crate::airflow::client::AirflowWriter;
+        use crate::airflow::v1_writer::V1Writer;
+        let h = harness().await;
+        Mock::given(method("POST"))
+            .and(path("/aws_mwaa/login"))
+            .and(body_string("token=abc"))
+            .respond_with(login_ok("first"))
+            .mount(&h.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/aws_mwaa/login"))
+            .and(body_string("token=abc2"))
+            .respond_with(login_ok("second"))
+            .mount(&h.server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/dags/d"))
+            .and(header("Cookie", "session=first"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/dags/d"))
+            .and(header("Cookie", "session=second"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"dag_id":"d","fileloc":"/d.py","file_token":"t","is_paused":true}"#,
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+        let dag = V1Writer::sharing(&v1(&h)).set_paused("d", true).await;
+        assert!(dag.is_ok(), "{dag:?}");
+        assert_eq!(h.source.calls.load(Ordering::SeqCst), 2);
+        let patches = h
+            .server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "PATCH")
+            .count();
+        assert_eq!(patches, 2);
+    }
+
+    #[tokio::test]
     async fn second_401_is_unauthorized_not_a_loop() {
         let h = harness().await;
         mount_login(&h, "xyz").await;
