@@ -83,6 +83,30 @@ pub fn note_failure(
         .push(Toast::error(format!("Couldn't load {text}{place}: {why}.")));
 }
 
+/// Records a failed write and always toasts `text`. A write is something the
+/// user just asked for, so the 5-minute rule for repeated toasts does not apply.
+pub fn note_write_failure(
+    model: &mut Model,
+    instance: usize,
+    request: &RequestKey,
+    error: &ClientError,
+    text: String,
+) {
+    let what = describe(request);
+    let why = reason(error);
+    let name = model
+        .instances
+        .get(instance)
+        .map_or("", |i| i.name.as_str());
+    crate::debug_log(&format!("failed: {name}: {}: {why}", what.text));
+    let now = model.now;
+    model
+        .errors
+        .record(now, instance, what, why, transient(error))
+        .toasted_at = Some(now);
+    model.ui.toasts.push(Toast::error(text));
+}
+
 /// Records a failed instance check. The startup panel and the banner already
 /// say it, so it never toasts.
 pub fn note_check_failure(model: &mut Model, instance: usize, report: &CheckReport) {
@@ -183,6 +207,26 @@ mod tests {
 
     fn event_log() -> RequestKey {
         RequestKey::EventLog("d".into())
+    }
+
+    #[test]
+    fn a_write_failure_toasts_every_time() {
+        let mut m = model();
+        let key = RequestKey::SetPaused {
+            dag_id: "d".into(),
+            paused: true,
+        };
+        for _ in 0..2 {
+            note_write_failure(&mut m, 0, &key, &ClientError::Forbidden, "No.".to_string());
+        }
+        assert_eq!(m.ui.toasts.len(), 2);
+        assert!(
+            m.ui.toasts
+                .iter()
+                .all(|t| t.message == "No." && t.kind == ToastKind::Error)
+        );
+        assert_eq!(m.errors.entries().len(), 1);
+        assert_eq!(m.errors.entries()[0].count, 2);
     }
 
     #[test]

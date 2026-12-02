@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod banner;
 pub mod clipboard;
 pub mod cursor;
