@@ -4,11 +4,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, Trigger, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, RunQuery, TiKey, Trigger,
+    WebLogin,
 };
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
-    Task, TaskInstance, Variable, Version, XComEntry,
+    Task, TaskInstance, TiRef, Variable, Version, XComEntry,
 };
 
 type Canned<T> = Option<Result<T, ClientError>>;
@@ -362,9 +363,14 @@ pub struct FakeWriter {
     calls: Mutex<Vec<String>>,
     set_paused: Mutex<Option<Result<Dag, ClientError>>>,
     trigger: Mutex<Option<Result<DagRun, ClientError>>>,
+    clear: Mutex<Option<Result<Vec<TiRef>, ClientError>>>,
 }
 
 impl FakeWriter {
+    pub fn answer_clear(&self, result: Result<Vec<TiRef>, ClientError>) {
+        *self.clear.lock().unwrap() = Some(result);
+    }
+
     pub fn answer_set_paused(&self, result: Result<Dag, ClientError>) {
         *self.set_paused.lock().unwrap() = Some(result);
     }
@@ -390,6 +396,27 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for set_paused".into(),
+            )),
+        }
+    }
+
+    async fn clear(
+        &self,
+        dag_id: &str,
+        clear: &Clear,
+        dry_run: bool,
+    ) -> Result<Vec<TiRef>, ClientError> {
+        self.calls.lock().unwrap().push(format!(
+            "clear dag_id={dag_id} run_id={} task_id={} downstream={} only_failed={} dry_run={dry_run}",
+            clear.run_id,
+            clear.task_id.as_deref().unwrap_or("none"),
+            clear.downstream,
+            clear.only_failed,
+        ));
+        match &*self.clear.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for clear".into(),
             )),
         }
     }

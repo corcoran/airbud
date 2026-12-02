@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
-    Task, TaskInstance, Variable, Version, XComEntry,
+    Task, TaskInstance, TiRef, Variable, Version, XComEntry,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,7 +170,24 @@ pub struct BatchRunQuery {
 #[async_trait]
 pub trait AirflowWriter: Send + Sync {
     async fn set_paused(&self, dag_id: &str, paused: bool) -> Result<Dag, ClientError>;
+    /// The task instances the clear covers. With `dry_run` Airflow changes nothing.
+    async fn clear(
+        &self,
+        dag_id: &str,
+        clear: &Clear,
+        dry_run: bool,
+    ) -> Result<Vec<TiRef>, ClientError>;
     async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError>;
+}
+
+/// What a clear covers, always inside one run. No task means every task of
+/// the run that matches `only_failed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clear {
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub downstream: bool,
+    pub only_failed: bool,
 }
 
 /// A new run of a DAG. `conf` holds every value to send, not only the changed ones.

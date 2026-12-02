@@ -3,9 +3,14 @@ use chrono::SecondsFormat;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
-use super::client::{AirflowWriter, ClientError, Trigger};
-use super::types::{Dag, DagRun};
+use super::client::{AirflowWriter, Clear, ClientError, Trigger};
+use super::types::{Dag, DagRun, TiRef};
 use super::v1::{V1Client, seg};
+
+#[derive(serde::Deserialize)]
+struct TiRefs {
+    task_instances: Vec<TiRef>,
+}
 
 /// The only client that sends writes. It shares the read client's MWAA login
 /// but runs in the write lane of the allow-list and follows no redirect.
@@ -31,6 +36,46 @@ impl AirflowWriter for V1Writer {
             .query(&[("update_mask", "is_paused")])
             .json(&json!({ "is_paused": paused }));
         self.client.json(req).await
+    }
+
+    async fn clear(
+        &self,
+        dag_id: &str,
+        clear: &Clear,
+        dry_run: bool,
+    ) -> Result<Vec<TiRef>, ClientError> {
+        let unbounded = |id: &str| id.is_empty() || id == "~";
+        if unbounded(&clear.run_id) || clear.task_id.as_deref() == Some("") {
+            return Err(ClientError::NotAllowed(format!(
+                "a clear of {dag_id} without one run"
+            )));
+        }
+        let mut body = json!({
+            "dag_run_id": clear.run_id,
+            "dry_run": dry_run,
+            "include_downstream": clear.downstream,
+            "only_failed": clear.only_failed,
+            "include_upstream": false,
+            "include_future": false,
+            "include_past": false,
+            "include_subdags": false,
+            "include_parentdag": false,
+            "only_running": false,
+            "reset_dag_runs": true,
+        });
+        if let Some(task) = &clear.task_id {
+            body["task_ids"] = json!([task]);
+        }
+        let req = self
+            .client
+            .request(
+                Method::POST,
+                &format!("/dags/{}/clearTaskInstances", seg(dag_id)),
+            )
+            .await?
+            .json(&body);
+        let refs: TiRefs = self.client.json(req).await?;
+        Ok(refs.task_instances)
     }
 
     async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError> {
@@ -64,7 +109,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::airflow::auth::Auth;
-    use crate::airflow::client::{AirflowWriter, ClientError, Trigger};
+    use crate::airflow::client::{AirflowWriter, Clear, ClientError, Trigger};
+    use crate::airflow::types::TiRef;
     use crate::airflow::v1::V1Client;
     use crate::airflow::v1_writer::V1Writer;
 
@@ -160,6 +206,114 @@ mod tests {
                 w.trigger(id, &trigger(json!({}))).await,
                 Err(ClientError::NotAllowed(_))
             ));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn clear_body(
+        task: Option<&str>,
+        downstream: bool,
+        only_failed: bool,
+        dry_run: bool,
+    ) -> serde_json::Value {
+        let mut body = json!({
+            "dag_run_id": "r",
+            "dry_run": dry_run,
+            "include_downstream": downstream,
+            "only_failed": only_failed,
+            "include_upstream": false,
+            "include_future": false,
+            "include_past": false,
+            "include_subdags": false,
+            "include_parentdag": false,
+            "only_running": false,
+            "reset_dag_runs": true
+        });
+        if let Some(task) = task {
+            body["task_ids"] = json!([task]);
+        }
+        body
+    }
+
+    const REFS: &str = r#"{"task_instances":[{"task_id":"load","dag_id":"a b","dag_run_id":"r","execution_date":"2026-12-01T06:00:00+00:00"}]}"#;
+
+    #[tokio::test]
+    async fn a_task_clear_sends_every_option() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/a%20b/clearTaskInstances"))
+            .and(body_json(clear_body(Some("load"), true, false, true)))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(REFS, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let clear = Clear {
+            run_id: "r".into(),
+            task_id: Some("load".into()),
+            downstream: true,
+            only_failed: false,
+        };
+        let refs = V1Writer::sharing(&read(&server))
+            .clear("a b", &clear, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            refs,
+            vec![TiRef {
+                dag_id: "a b".into(),
+                dag_run_id: "r".into(),
+                task_id: "load".into(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_clear_has_no_task_ids() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/a%20b/clearTaskInstances"))
+            .and(body_json(clear_body(None, false, true, false)))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(REFS, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let clear = Clear {
+            run_id: "r".into(),
+            task_id: None,
+            downstream: false,
+            only_failed: true,
+        };
+        let refs = V1Writer::sharing(&read(&server))
+            .clear("a b", &clear, false)
+            .await
+            .unwrap();
+        assert_eq!(refs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_clear_without_a_bounded_run_or_task_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let w = V1Writer::sharing(&read(&server));
+        let clear = |run: &str, task: Option<&str>| Clear {
+            run_id: run.into(),
+            task_id: task.map(Into::into),
+            downstream: false,
+            only_failed: false,
+        };
+        for (dag, c) in [
+            ("d", clear("", None)),
+            ("d", clear("~", None)),
+            ("d", clear("r", Some(""))),
+            ("", clear("r", None)),
+            ("~", clear("r", None)),
+        ] {
+            assert!(
+                matches!(
+                    w.clear(dag, &c, true).await,
+                    Err(ClientError::NotAllowed(_))
+                ),
+                "{dag:?} {c:?}"
+            );
         }
         assert!(server.received_requests().await.unwrap().is_empty());
     }

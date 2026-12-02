@@ -33,13 +33,15 @@ pub fn check(
             let pause = *method == Method::PATCH
                 && query == Some("update_mask=is_paused")
                 && path.strip_prefix("/dags/").is_some_and(one_dag);
-            let trigger = *method == Method::POST
-                && query.is_none()
-                && path
-                    .strip_prefix("/dags/")
-                    .and_then(|rest| rest.strip_suffix("/dagRuns"))
-                    .is_some_and(one_dag);
-            pause || trigger
+            let post_under_dag = |suffix: &str| {
+                *method == Method::POST
+                    && query.is_none()
+                    && path
+                        .strip_prefix("/dags/")
+                        .and_then(|rest| rest.strip_suffix(suffix))
+                        .is_some_and(one_dag)
+            };
+            pause || post_under_dag("/dagRuns") || post_under_dag("/clearTaskInstances")
         }
     };
     if ok {
@@ -108,7 +110,6 @@ mod tests {
             (Method::POST, "/dags/a%2Fb/dagRuns", None),
             (Method::POST, "/dags/x/dagRuns", Some("x=1")),
             (Method::POST, "/dags/x/dagRuns/list", None),
-            (Method::POST, "/dags/x/clearTaskInstances", None),
             (Method::DELETE, "/dags/x/dagRuns/r", None),
             (
                 Method::PATCH,
@@ -122,6 +123,35 @@ mod tests {
             Lane::Read,
             &Method::POST,
             "/dags/x/dagRuns",
+            None
+        )));
+    }
+
+    #[test]
+    fn the_write_lane_allows_pause_trigger_and_clear() {
+        assert!(
+            check(
+                Lane::Write,
+                &Method::POST,
+                "/dags/a%20b/clearTaskInstances",
+                None
+            )
+            .is_ok()
+        );
+        for (m, p, q) in [
+            (Method::POST, "/dags/~/clearTaskInstances", None),
+            (Method::POST, "/dags//clearTaskInstances", None),
+            (Method::POST, "/dags/a%2Fb/clearTaskInstances", None),
+            (Method::POST, "/dags/x/clearTaskInstances", Some("x=1")),
+            (Method::PATCH, "/dags/x/clearTaskInstances", None),
+            (Method::POST, "/dags/x/dagRuns/r/clear", None),
+        ] {
+            assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
+        }
+        assert!(refused(check(
+            Lane::Read,
+            &Method::POST,
+            "/dags/x/clearTaskInstances",
             None
         )));
     }

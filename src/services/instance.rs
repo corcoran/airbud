@@ -59,8 +59,9 @@
 //!   Only a failed DAG details call sends `Error`; any other failed call
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
-//! - `SetPaused` answers one `PausedSet` and `Trigger` one `Triggered`. Neither
-//!   is ever sent in the background lane or retried. A worker with no writer
+//! - `SetPaused` answers one `PausedSet`, `Trigger` one `Triggered`, and
+//!   `Clear` one `ClearPreview` or `Cleared`. None is ever sent in the
+//!   background lane or retried. A worker with no writer
 //!   answers `Error` with `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
@@ -212,6 +213,13 @@ pub enum Request {
         dag_id: String,
         trigger: crate::airflow::client::Trigger,
     },
+    /// Clears tasks in one run, or with `dry_run` only asks which. Needs the
+    /// instance's writer, because the dry run uses the write endpoint too.
+    Clear {
+        dag_id: String,
+        clear: crate::airflow::client::Clear,
+        dry_run: bool,
+    },
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
     /// and how many of those failed. `finished` says the day will not change
     /// any more; the answer carries it back.
@@ -291,6 +299,13 @@ pub enum RequestKey {
         paused: bool,
     },
     Trigger {
+        dag_id: String,
+    },
+    Clear {
+        dag_id: String,
+        task_id: Option<String>,
+    },
+    ClearPreview {
         dag_id: String,
     },
     Run {
@@ -375,6 +390,17 @@ impl Request {
             },
             Request::Trigger { dag_id, .. } => RequestKey::Trigger {
                 dag_id: dag_id.clone(),
+            },
+            Request::Clear {
+                dag_id,
+                dry_run: true,
+                ..
+            } => RequestKey::ClearPreview {
+                dag_id: dag_id.clone(),
+            },
+            Request::Clear { dag_id, clear, .. } => RequestKey::Clear {
+                dag_id: dag_id.clone(),
+                task_id: clear.task_id.clone(),
             },
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
@@ -508,6 +534,18 @@ pub enum ResponseBody {
     Triggered {
         dag_id: String,
         run: Box<DagRun>,
+    },
+    /// The task instances a clear would cover. Nothing changed.
+    ClearPreview {
+        dag_id: String,
+        clear: crate::airflow::client::Clear,
+        tis: Vec<crate::airflow::types::TiRef>,
+    },
+    /// The task instances Airflow cleared.
+    Cleared {
+        dag_id: String,
+        clear: crate::airflow::client::Clear,
+        tis: Vec<crate::airflow::types::TiRef>,
     },
     /// The run exists.
     Run {
@@ -1259,6 +1297,28 @@ fn spawn_request(
                         .map(|run| ResponseBody::Triggered {
                             dag_id,
                             run: Box::new(run),
+                        }),
+                ),
+            },
+            Request::Clear {
+                dag_id,
+                clear,
+                dry_run,
+            } => match &ctx.writer {
+                None => ResponseBody::Error {
+                    request: key,
+                    error: ClientError::NotAllowed("a write from a read-only instance".into()),
+                },
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.clear(&dag_id, &clear, dry_run))
+                        .await
+                        .map(|tis| {
+                            if dry_run {
+                                ResponseBody::ClearPreview { dag_id, clear, tis }
+                            } else {
+                                ResponseBody::Cleared { dag_id, clear, tis }
+                            }
                         }),
                 ),
             },
@@ -2529,6 +2589,121 @@ mod tests {
                 body,
                 ResponseBody::Error {
                     request: RequestKey::Trigger { .. },
+                    error: ClientError::Timeout,
+                }
+            ),
+            "{body:?}"
+        );
+        until_refresh_done(&mut rx).await;
+        assert_eq!(w.calls().len(), 1);
+    }
+
+    fn tiref(task: &str) -> crate::airflow::types::TiRef {
+        crate::airflow::types::TiRef {
+            dag_id: "a".into(),
+            dag_run_id: "r".into(),
+            task_id: task.into(),
+        }
+    }
+
+    fn a_clear() -> crate::airflow::client::Clear {
+        crate::airflow::client::Clear {
+            run_id: "r".into(),
+            task_id: Some("load".into()),
+            downstream: true,
+            only_failed: false,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clear_goes_through_the_writer() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_clear(Ok(vec![tiref("load")]));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::Clear {
+            dag_id: "a".into(),
+            clear: a_clear(),
+            dry_run: true,
+        });
+        let ResponseBody::ClearPreview { dag_id, clear, tis } = next(&mut rx).await.body else {
+            panic!("no ClearPreview")
+        };
+        assert_eq!(
+            (dag_id.as_str(), &clear, tis),
+            ("a", &a_clear(), vec![tiref("load")])
+        );
+        h.send(Request::Clear {
+            dag_id: "a".into(),
+            clear: a_clear(),
+            dry_run: false,
+        });
+        let ResponseBody::Cleared { dag_id, clear, tis } = next(&mut rx).await.body else {
+            panic!("no Cleared")
+        };
+        assert_eq!(
+            (dag_id.as_str(), &clear, tis),
+            ("a", &a_clear(), vec![tiref("load")])
+        );
+        assert_eq!(
+            w.calls(),
+            vec![
+                "clear dag_id=a run_id=r task_id=load downstream=true only_failed=false dry_run=true",
+                "clear dag_id=a run_id=r task_id=load downstream=true only_failed=false dry_run=false",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_clear() {
+        let f = fake(1);
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        for dry_run in [true, false] {
+            h.send(Request::Clear {
+                dag_id: "a".into(),
+                clear: a_clear(),
+                dry_run,
+            });
+            let body = next(&mut rx).await.body;
+            let ResponseBody::Error {
+                request,
+                error: ClientError::NotAllowed(_),
+            } = &body
+            else {
+                panic!("{body:?}")
+            };
+            let expected = if dry_run {
+                RequestKey::ClearPreview { dag_id: "a".into() }
+            } else {
+                RequestKey::Clear {
+                    dag_id: "a".into(),
+                    task_id: Some("load".into()),
+                }
+            };
+            assert_eq!(request, &expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_clear_answers_error() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_clear(Err(ClientError::Timeout));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(15));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::Clear {
+            dag_id: "a".into(),
+            clear: a_clear(),
+            dry_run: false,
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::Clear { .. },
                     error: ClientError::Timeout,
                 }
             ),

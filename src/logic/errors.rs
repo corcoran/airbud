@@ -69,6 +69,15 @@ pub fn describe(key: &RequestKey) -> What {
             format!("{} {d}", if *paused { "pausing" } else { "unpausing" }),
         ),
         RequestKey::Trigger { dag_id: d } => of_dag(d, format!("triggering {d}")),
+        RequestKey::Clear {
+            dag_id: d,
+            task_id: Some(t),
+        } => of_dag(d, format!("clearing {t} in {d}")),
+        RequestKey::Clear {
+            dag_id: d,
+            task_id: None,
+        } => of_dag(d, format!("clearing a run of {d}")),
+        RequestKey::ClearPreview { dag_id: d } => of_dag(d, format!("the clear preview for {d}")),
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("the run {run_id} of {d}")),
@@ -213,6 +222,27 @@ mod tests {
             (
                 RequestKey::Trigger { dag_id: "d".into() },
                 "triggering d",
+                d(),
+            ),
+            (
+                RequestKey::Clear {
+                    dag_id: "d".into(),
+                    task_id: Some("t".into()),
+                },
+                "clearing t in d",
+                d(),
+            ),
+            (
+                RequestKey::Clear {
+                    dag_id: "d".into(),
+                    task_id: None,
+                },
+                "clearing a run of d",
+                d(),
+            ),
+            (
+                RequestKey::ClearPreview { dag_id: "d".into() },
+                "the clear preview for d",
                 d(),
             ),
             (

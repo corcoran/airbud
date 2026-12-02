@@ -268,6 +268,15 @@ pub struct DagRun {
     pub last_scheduling_decision: Timestamp,
 }
 
+/// One task instance a clear covers. A mapped task appears once per instance,
+/// with no map index.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TiRef {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct TaskInstance {
     pub dag_id: String,

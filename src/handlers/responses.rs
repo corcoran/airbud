@@ -582,6 +582,8 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::WebLogin(_)
         | ResponseBody::PausedSet { .. }
         | ResponseBody::Triggered { .. }
+        | ResponseBody::ClearPreview { .. }
+        | ResponseBody::Cleared { .. }
         | ResponseBody::Run { .. }
         | ResponseBody::ForLlm(_)
         | ResponseBody::BrokenFileForLlm(_)
