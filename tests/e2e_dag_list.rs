@@ -131,6 +131,9 @@ fn paused_legacy_sits_in_everything_else() {
         row_of(&screen, "everything else") < row_of(&screen, "paused_legacy"),
         "{screen}"
     );
+    assert_eq!(tui.dim_at("paused_legacy"), Some(true), "{screen}");
+    assert_eq!(tui.fg_at("paused_legacy"), Some(vt100::Color::Default));
+    assert_eq!(tui.dim_at("backup_nightly"), Some(false), "{screen}");
 }
 
 #[test]

@@ -142,21 +142,24 @@ fn row_line(
     } else {
         Modifier::empty()
     };
-    let name_style = match (row.red, row.paused) {
-        (true, _) => Style::new().fg(Color::Red),
-        (_, true) => theme::SECONDARY,
-        _ => Style::new(),
+    let name_style = if row.red {
+        Style::new().fg(Color::Red)
+    } else {
+        Style::new()
     };
     let name_style = if selected {
         name_style.patch(theme::SELECTED)
     } else {
-        name_style
+        name_style.add_modifier(dim)
     };
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(fit(&row.dag_id, name_width), name_style),
         Span::raw(" "),
-        Span::styled(fit(&row.schedule, SCHEDULE_WIDTH), theme::SECONDARY),
+        Span::styled(
+            fit(&row.schedule, SCHEDULE_WIDTH),
+            theme::SECONDARY.add_modifier(dim),
+        ),
         Span::raw(" "),
     ];
     for (i, cell) in row.cells.iter().enumerate() {
@@ -551,7 +554,21 @@ mod tests {
         assert_eq!(buf[(2, line_of("internal_timescaledb"))].fg, Color::Red);
         assert_eq!(buf[(2, line_of("coast_price_data"))].fg, Color::Red);
         assert_ne!(buf[(2, line_of("sensors_forecast"))].fg, Color::Red);
-        assert_eq!(buf[(2, line_of("weather_sync"))].fg, theme::GRAY);
+        let y = line_of("weather_sync");
+        assert_eq!(buf[(2, y)].fg, Color::Reset);
+        let row: Vec<_> = (1..120 - 1)
+            .map(|x| &buf[(x, y)])
+            .filter(|cell| !cell.symbol().trim().is_empty())
+            .collect();
+        assert!(
+            row.iter().all(|cell| cell.modifier.contains(Modifier::DIM)),
+            "{row:?}"
+        );
+        assert!(
+            !buf[(2, line_of("daily_dwh_raw"))]
+                .modifier
+                .contains(Modifier::DIM)
+        );
     }
 
     #[test]

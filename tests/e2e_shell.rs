@@ -440,19 +440,24 @@ fn g_and_gg_jump_in_the_instance_list() {
 }
 
 #[test]
-fn a_modal_fades_the_screen_behind_it() {
+fn a_modal_dims_the_screen_behind_it_and_keeps_its_colors() {
     let mut tui = spawn(100, 30);
     tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
     assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.dim_at("beta   127"), Some(false));
     assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
     tui.send("?").unwrap();
     tui.wait_for("On this screen", WAIT).unwrap();
-    assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(244)));
+    assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.dim_at("beta   127"), Some(true));
     assert_eq!(tui.inverse_at("1 DAGs"), Some(false));
+    assert_eq!(tui.dim_at("1 DAGs"), Some(true));
     assert_eq!(tui.fg_at("On this screen"), Some(vt100::Color::Idx(6)));
+    assert_eq!(tui.dim_at("On this screen"), Some(false));
     tui.send("Esc").unwrap();
     tui.wait_gone("On this screen", WAIT).unwrap();
     assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.dim_at("beta   127"), Some(false));
     assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
 }
 

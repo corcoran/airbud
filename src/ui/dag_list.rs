@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -624,7 +624,6 @@ fn row_line<'a>(
     id_marks: &[u32],
     name_in_cell: &[usize],
 ) -> Line<'a> {
-    let dim = |style: Style| if row.paused { theme::SECONDARY } else { style };
     let mut spans: Vec<Span> = Vec::new();
     let mut bar_marks = Vec::new();
 
@@ -632,10 +631,10 @@ fn row_line<'a>(
         DagGroup::FailingNow => ("✗", theme::PRODUCTION),
         DagGroup::RecoveredRecently => ("!", theme::WARNING),
         DagGroup::Other if row.running => ("▶", theme::WARNING),
-        DagGroup::Other if row.paused => ("⏸", theme::SECONDARY),
+        DagGroup::Other if row.paused => ("⏸", Style::new()),
         DagGroup::Other | DagGroup::Matches => (" ", Style::new()),
     };
-    spans.push(Span::styled(format!("{mark} "), dim(mark_style)));
+    spans.push(Span::styled(format!("{mark} "), mark_style));
 
     let id_style = if row.group == DagGroup::FailingNow {
         theme::PRODUCTION
@@ -644,12 +643,9 @@ fn row_line<'a>(
     };
     let in_cell = cell_marks(id_marks, &row.dag_id, cols.id);
     bar_marks.extend(in_cell.iter().map(|at| MARK + at));
-    spans.extend(marked(&cell(&row.dag_id, cols.id), &in_cell, dim(id_style)));
+    spans.extend(marked(&cell(&row.dag_id, cols.id), &in_cell, id_style));
     if cols.schedule {
-        spans.push(Span::styled(
-            cell(&row.schedule, SCHEDULE),
-            dim(Style::new()),
-        ));
+        spans.push(Span::raw(cell(&row.schedule, SCHEDULE)));
     }
 
     spans.extend(last_run_spans(row, model));
@@ -659,7 +655,7 @@ fn row_line<'a>(
         let text = row.next_run.map_or("—".to_string(), |at| {
             next_run_label(at, model.now, model.tz)
         });
-        spans.push(Span::styled(cell(&text, NEXT_RUN), dim(Style::new())));
+        spans.push(Span::raw(cell(&text, NEXT_RUN)));
     }
     if cols.name > 0 {
         let name = row
@@ -669,17 +665,13 @@ fn row_line<'a>(
             .unwrap_or_default();
         let start = spans_width(&spans);
         bar_marks.extend(name_in_cell.iter().map(|at| start + at));
-        spans.extend(marked(
-            &cell(&name, cols.name),
-            name_in_cell,
-            dim(Style::new()),
-        ));
+        spans.extend(marked(&cell(&name, cols.name), name_in_cell, Style::new()));
     }
     if cols.tags {
         if row.group == DagGroup::RecoveredRecently {
             spans.push(Span::styled(
                 format!("✗{} 24h  ", row.failures_24h),
-                dim(theme::WARNING),
+                theme::WARNING,
             ));
         }
         let mut tags = Vec::new();
@@ -699,6 +691,12 @@ fn row_line<'a>(
     }
     if selected {
         return selected_bar(&spans, width, &bar_marks);
+    }
+    if row.paused {
+        return spans
+            .into_iter()
+            .map(|span| span.patch_style(Modifier::DIM))
+            .collect();
     }
     Line::from(spans)
 }
@@ -720,21 +718,9 @@ fn last_run_spans<'a>(row: &DagRow, model: &Model) -> Vec<Span<'a>> {
         _ => String::new(),
     };
     let rest = format!("{when} {took}");
-    let style = if row.paused {
-        theme::SECONDARY
-    } else {
-        state_style(color)
-    };
     vec![
-        Span::styled(format!("{symbol} "), style),
-        Span::styled(
-            fit(rest.trim_end(), LAST_RUN - 3) + " ",
-            if row.paused {
-                theme::SECONDARY
-            } else {
-                Style::new()
-            },
-        ),
+        Span::styled(format!("{symbol} "), state_style(color)),
+        Span::raw(fit(rest.trim_end(), LAST_RUN - 3) + " "),
     ]
 }
 
@@ -747,12 +733,7 @@ fn strip_spans<'a>(row: &DagRow) -> Vec<Span<'a>> {
         .iter()
         .map(|state| {
             let (symbol, color) = run_symbol(state);
-            let style = if row.paused {
-                theme::SECONDARY
-            } else {
-                state_style(color)
-            };
-            Span::styled(symbol.to_string(), style)
+            Span::styled(symbol.to_string(), state_style(color))
         })
         .collect();
     spans.push(Span::raw(" ".repeat(LAST_TEN - row.recent.len())));
@@ -1071,9 +1052,12 @@ mod tests {
         let (x, y) = find(&b, "Forecast sync");
         assert_eq!(b[(x + 39, y)].symbol(), "…");
         assert_eq!(b[(x + 40, y)].symbol(), " ");
-        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert_eq!(
+            (b[(x, y)].fg, b[(x, y)].modifier),
+            (Color::Reset, Modifier::DIM)
+        );
         let (x, y) = find(&b, "Projected prices");
-        assert_ne!(b[(x, y)].fg, theme::GRAY);
+        assert!(!b[(x, y)].modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -1165,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn failing_rows_are_red_and_paused_rows_dim() {
+    fn failing_rows_are_red_and_paused_rows_dim_with_their_colors() {
         let m = loaded();
         let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
         let at = |needle: &str| {
@@ -1178,10 +1162,41 @@ mod tests {
         };
         let (x, y) = at("weather_historical_daily");
         assert_eq!(b[(x + 3, y)].fg, Color::Red);
-        let (x, y) = at("weather_sync_forecast");
-        assert_eq!(b[(x, y)].fg, theme::GRAY);
+        assert!(!b[(x + 3, y)].modifier.contains(Modifier::DIM));
+        let (x, y) = find(&b, "weather_sync_forecast");
+        let row: Vec<_> = (x - 2..b.area.width - 1)
+            .map(|c| &b[(c, y)])
+            .filter(|cell| !cell.symbol().trim().is_empty())
+            .collect();
+        assert!(
+            row.iter().all(|cell| cell.modifier.contains(Modifier::DIM)),
+            "{row:?}"
+        );
+        assert_eq!((row[0].symbol(), row[0].fg), ("⏸", Color::Reset));
+        assert_eq!(b[(x, y)].fg, Color::Reset);
+        assert!(
+            row.iter().any(|cell| cell.fg == Color::Green),
+            "the last run keeps its color: {row:?}"
+        );
         let (x, y) = at("✗2 24h");
         assert_eq!(b[(x, y)].fg, Color::Yellow);
+    }
+
+    #[test]
+    fn the_cursor_on_a_paused_row_is_a_plain_bar() {
+        let mut m = loaded();
+        let paused = "weather_sync_forecast_prod_to_staging_long_name_x";
+        for _ in 0..20 {
+            if m.selected_dag_id().as_deref() == Some(paused) {
+                break;
+            }
+            press(&mut m, crossterm::event::KeyCode::Down);
+        }
+        assert_eq!(m.selected_dag_id().as_deref(), Some(paused));
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let (x, y) = find(&b, "weather_sync_forecast");
+        assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
+        assert!(!b[(x, y)].modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -1880,7 +1895,8 @@ mod tests {
                 assert_eq!(b[(at + i, y)].bg, Color::Yellow, "{name} at {i}");
             }
             assert!(!b[(x, y)].modifier.contains(Modifier::REVERSED), "{name}");
-            assert_eq!(b[(x, y)].fg == theme::GRAY, paused, "{name}");
+            assert_eq!(b[(x, y)].modifier.contains(Modifier::DIM), paused, "{name}");
+            assert_eq!(b[(x, y)].fg, Color::Reset, "{name}");
         }
     }
 

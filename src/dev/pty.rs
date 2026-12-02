@@ -187,6 +187,20 @@ impl Tui {
         None
     }
 
+    /// Whether the first cell of the first match of `needle` is drawn dim (faint).
+    pub fn dim_at(&self, needle: &str) -> Option<bool> {
+        let parser = self.parser.lock().unwrap();
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        for (row, text) in screen.rows(0, cols.get()).enumerate() {
+            if let Some(byte_idx) = text.find(needle) {
+                let col = text[..byte_idx].chars().count() as u16;
+                return screen.cell(row as u16, col).map(|cell| cell.dim());
+            }
+        }
+        None
+    }
+
     /// Whether the first cell of the first match of `needle` is drawn reversed.
     pub fn inverse_at(&self, needle: &str) -> Option<bool> {
         let parser = self.parser.lock().unwrap();

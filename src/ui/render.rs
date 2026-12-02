@@ -1,9 +1,14 @@
-use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{
+    Frame,
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier},
+};
 
 use crate::model::{Dialog, Model, Screen};
 use crate::ui::{
     code_view, connections, dag_details, dag_list, dialogs, errors, frame, legend, log_view,
-    overlay, schedule_today, schedule_week, startup, theme, toast, variables,
+    overlay, schedule_today, schedule_week, startup, toast, variables,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
@@ -53,11 +58,17 @@ pub fn render(f: &mut Frame, model: &Model) {
     }
 }
 
-/// Grays out what is drawn in `area`, so a box drawn over it stands out.
+/// Dims what is drawn in `area` and keeps its colors, so a box drawn over it stands out.
+/// Dim only darkens text, so a bar or a colored background becomes dim text in that color.
 fn fade(buffer: &mut Buffer, area: Rect) {
-    let faded = Style::reset().fg(theme::GRAY);
     for position in area.intersection(buffer.area).positions() {
-        buffer[position].set_style(faded);
+        let cell = &mut buffer[position];
+        if cell.bg != Color::Reset {
+            cell.fg = cell.bg;
+            cell.bg = Color::Reset;
+        }
+        cell.modifier.remove(Modifier::REVERSED);
+        cell.modifier.insert(Modifier::DIM);
     }
 }
 
@@ -67,7 +78,7 @@ mod tests {
     use crate::config::Config;
     use crate::model::Screen;
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use ratatui::style::{Color, Modifier};
+    use crate::ui::theme;
 
     fn model(production_second: bool) -> Model {
         let yaml = format!(
@@ -315,31 +326,65 @@ mod tests {
         panic!("no box titled {title:?}");
     }
 
-    /// Every drawn cell above the keys box and outside `modal` is plain gray.
-    fn assert_faded_around(b: &Buffer, modal: Rect) {
+    /// Every drawn cell above the keys box and outside `modal` is the cell from `plain`, dimmed.
+    /// A bar or background behind the box turns into dim text in that color.
+    fn assert_dimmed_around(b: &Buffer, plain: &Buffer, modal: Rect) {
         let keys = modal_box(b, "Keys").y;
-        let mut checked = 0;
+        let (mut checked, mut colored, mut bars) = (0, 0, 0);
         for y in 0..keys {
             for x in 0..b.area.width {
                 let cell = &b[(x, y)];
                 if modal.contains((x, y).into()) || cell.symbol().trim().is_empty() {
                     continue;
                 }
+                let under = &plain[(x, y)];
+                let fg = if under.bg == Color::Reset {
+                    under.fg
+                } else {
+                    under.bg
+                };
                 assert_eq!(
-                    (cell.fg, cell.bg, cell.modifier),
-                    (theme::GRAY, Color::Reset, Modifier::empty()),
-                    "{:?} at ({x}, {y})",
-                    cell.symbol()
+                    (cell.symbol(), cell.fg, cell.bg, cell.modifier),
+                    (
+                        under.symbol(),
+                        fg,
+                        Color::Reset,
+                        under.modifier.difference(Modifier::REVERSED) | Modifier::DIM
+                    ),
+                    "at ({x}, {y})"
                 );
                 checked += 1;
+                if ![Color::Reset, theme::GRAY].contains(&cell.fg) {
+                    colored += 1;
+                }
+                if under.modifier.contains(Modifier::REVERSED) {
+                    bars += 1;
+                }
             }
         }
         assert!(checked > 20, "only {checked} cells behind the box");
+        assert!(colored > 0, "no colored cell behind the box");
+        assert!(bars > 0, "no reversed bar behind the box");
     }
 
     #[test]
-    fn a_dialog_fades_the_screen_behind_it() {
+    fn a_colored_background_behind_a_modal_becomes_dim_text_in_that_color() {
+        let b = render_to_buffer(10, 3, |f| {
+            let area = f.area();
+            f.buffer_mut()[(1, 1)].set_style(theme::MATCH);
+            fade(f.buffer_mut(), area);
+        });
+        let cell = &b[(1, 1)];
+        assert_eq!(
+            (cell.fg, cell.bg, cell.modifier),
+            (Color::Yellow, Color::Reset, Modifier::DIM)
+        );
+    }
+
+    #[test]
+    fn a_dialog_dims_the_screen_behind_it_and_keeps_its_colors() {
         let mut m = model(false);
+        let plain = render_to_buffer(100, 30, |f| render(f, &m));
         m.ui.dialog = Some(Dialog::Text {
             title: "Boom".into(),
             lines: vec!["one".into(), "two".into()],
@@ -347,21 +392,23 @@ mod tests {
         });
         let b = render_to_buffer(100, 30, |f| render(f, &m));
         let modal = modal_box(&b, "Boom");
-        assert_faded_around(&b, modal);
+        assert_dimmed_around(&b, &plain, modal);
+        let corner = &b[(modal.x, modal.y)];
         assert_eq!(
-            b[(modal.x, modal.y)].fg,
-            Color::Cyan,
+            (corner.fg, corner.modifier.contains(Modifier::DIM)),
+            (Color::Cyan, false),
             "the dialog stays bright"
         );
     }
 
     #[test]
-    fn the_help_and_errors_fade_the_screen_behind_them() {
+    fn the_help_and_errors_dim_the_screen_behind_them() {
         for (screen, title) in [(Screen::Help, "Help"), (Screen::Errors, "Errors")] {
             let mut m = loaded(true);
+            let plain = render_to_buffer(100, 30, |f| render(f, &m));
             m.nav.push(screen);
             let b = render_to_buffer(100, 30, |f| render(f, &m));
-            assert_faded_around(&b, modal_box(&b, title));
+            assert_dimmed_around(&b, &plain, modal_box(&b, title));
         }
     }
 
