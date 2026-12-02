@@ -374,7 +374,7 @@ const NEW_CONFIG_HEAD: &str = r#"# airbud configuration, written by `airbud disc
 #   work:
 #     command: "your-login-command"
 
-# What `t` runs on a running task's log, when Airflow cannot reach the worker.
+# The command `t` runs to tail a running task's log in your terminal, shaped your way.
 # Every MWAA instance uses it, unless the instance sets its own `tail_command`.
 # The README lists the placeholders.
 # tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"

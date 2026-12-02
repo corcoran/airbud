@@ -205,7 +205,7 @@ pub fn apply(model: &mut Model, r: Response) {
         _ => {}
     }
     let ti_seen = match &r.body {
-        ResponseBody::Ti(ti) if selected => Some((TiId::of_ti(ti), ti.state.clone())),
+        ResponseBody::Ti(ti) if selected => Some((**ti).clone()),
         _ => None,
     };
     let refresh_details = selected && matches!(r.body, ResponseBody::DagList { .. });
@@ -239,8 +239,8 @@ pub fn apply(model: &mut Model, r: Response) {
                 | ResponseBody::DayCounts { .. }
         );
     let older_page = update_instance(model, r, background);
-    if let Some((id, state)) = ti_seen {
-        crate::handlers::log::note_ti(model, &id, &state);
+    if let Some(ti) = ti_seen {
+        crate::handlers::log::note_ti(model, &ti);
     }
     if tries_arrived {
         crate::handlers::details::apply_pending_try(model);

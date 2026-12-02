@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
-use crate::airflow::types::TiState;
+use crate::airflow::types::{TaskInstance, TiState};
 use crate::logic::log_search::matching_lines;
 use crate::logic::paths::SourceMap;
-use crate::logic::traceback::{FileRef, LogScan, sanitize, scan_with};
+use crate::logic::tail::served_log_path;
+use crate::logic::traceback::{
+    CloudWatchError, FileRef, LogScan, cloudwatch_error, hide_missing_stream_noise,
+    live_log_unreachable, sanitize, scan_with,
+};
 use crate::model::search::SearchBox;
 
 /// The log the task log screen shows. Only meaningful while `Screen::TaskLog` is open.
@@ -43,6 +47,16 @@ pub struct LogState {
     pub pending: bool,
     /// The state of the task instance, to know when follow can stop.
     pub ti_state: Option<TiState>,
+    /// The task instance as last loaded alone while the log is open. Follow loads it,
+    /// so it is newer than the grid's copy, which may be from before the task started.
+    pub ti: Option<TaskInstance>,
+    /// Why Airflow could not read the log from CloudWatch, read before
+    /// `hide_missing_stream_noise` drops the lines that say it.
+    pub cloudwatch: Option<CloudWatchError>,
+    /// Airflow could not reach the worker for the live log, read before hiding too.
+    pub live_log_unreachable: bool,
+    /// The log path in Airflow's `Could not read served logs` line, read before hiding too.
+    pub served_log_path: Option<String>,
     pub search: SearchBox,
     /// The lines that hold `search.text`, first to last.
     pub matches: Vec<usize>,
@@ -54,11 +68,24 @@ pub struct LogState {
     fingerprint: Option<(usize, u64)>,
 }
 
-/// Follow keeps going while the task can still write to its log.
+/// The task is writing its log, or is about to.
 pub fn writes_log(state: &TiState) -> bool {
     matches!(
         state,
         TiState::Running | TiState::Queued | TiState::UpForRetry | TiState::Deferred
+    )
+}
+
+/// The task is done and writes no more to its log. Follow keeps going until
+/// then, also while a task waits to start (scheduled, no status yet).
+pub fn has_ended(state: &TiState) -> bool {
+    matches!(
+        state,
+        TiState::Success
+            | TiState::Failed
+            | TiState::UpstreamFailed
+            | TiState::Skipped
+            | TiState::Removed
     )
 }
 
@@ -78,6 +105,7 @@ impl LogState {
 
     /// Takes a new copy of the whole text. Returns false when it is the text already shown.
     /// The cursor keeps its line, or stays on the last line when it was there.
+    /// The first text starts on the last line when following, else on the first.
     /// `exists` tells whether a mapped local file is there.
     pub fn set_text(&mut self, text: &str, exists: &dyn Fn(&Path) -> bool) -> bool {
         self.error = None;
@@ -86,7 +114,15 @@ impl LogState {
             return false;
         }
         let at_bottom = self.cursor + 1 >= self.lines.len();
-        self.lines = text.lines().map(sanitize).collect();
+        let mut lines: Vec<String> = text.lines().map(sanitize).collect();
+        self.cloudwatch = cloudwatch_error(&lines);
+        self.live_log_unreachable = live_log_unreachable(&lines);
+        self.served_log_path = served_log_path(&lines);
+        hide_missing_stream_noise(&mut lines);
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        self.lines = lines;
         self.scan = scan_with(&self.lines, self.dag_file.as_deref());
         let mut seen: HashMap<&str, Option<PathBuf>> = HashMap::new();
         let map = self.source_map.as_ref();
@@ -102,7 +138,7 @@ impl LogState {
             .collect();
         self.cursor = if self.loaded && !at_bottom {
             self.cursor.min(self.last())
-        } else if self.loaded {
+        } else if self.loaded || self.follow {
             self.last()
         } else {
             0
@@ -138,6 +174,9 @@ impl LogState {
         self.lines.clear();
         self.matches.clear();
         self.scan = LogScan::default();
+        self.cloudwatch = None;
+        self.live_log_unreachable = false;
+        self.served_log_path = None;
         self.local.clear();
         self.loaded = false;
         self.cursor = 0;
@@ -205,7 +244,8 @@ impl crate::model::Model {
 
 impl crate::model::Model {
     /// The tries that have a log: the loaded tries and every try up to the
-    /// newest one the task instance has started.
+    /// newest one the task instance has started. Try 0 is Airflow's number for
+    /// a task that has not started, so it has no log.
     pub fn log_tries(&self, key: &crate::airflow::client::TiKey) -> Vec<u32> {
         let id = crate::model::TiId::of(key);
         let Some(state) = self.details(&key.dag_id) else {
@@ -218,6 +258,7 @@ impl crate::model::Model {
             .into_iter()
             .flatten()
             .map(|t| t.try_number)
+            .filter(|n| *n > 0)
             .chain(1..=newest)
             .collect();
         numbers.sort_unstable();

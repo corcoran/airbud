@@ -9,9 +9,9 @@ use crate::airflow::types::TiState;
 use crate::logic::banner::{Target, panel_banner};
 use crate::logic::log_search::step;
 use crate::logic::paths::{SourceMap, infer_remote_dags};
-use crate::logic::tail::{FillError, TailValues, default_log_path, served_log_path};
+use crate::logic::tail::{FillError, TailValues, default_log_path};
 use crate::logic::wrap::line_rows;
-use crate::model::log::writes_log;
+use crate::model::log::has_ended;
 use crate::model::search::BoxKey;
 use crate::model::{LogState, Model, Screen, TerminalRequest, TiId, Toast};
 
@@ -42,13 +42,17 @@ pub fn open(model: &mut Model) {
         .details(&sel.key.dag_id)
         .and_then(|d| d.known_ti(&id))
         .map(|t| t.state.clone());
+    let try_number = shown.try_number.max(1);
+    let follow = latest_state.as_ref().is_some_and(|s| !has_ended(s))
+        && is_newest(model, &sel.key, try_number);
     let source_map = source_map(model);
     let dag_file = dag_file(model, &sel.key.dag_id);
     model.request_tries();
     model.log = LogState::new(source_map, latest_state, dag_file);
+    model.log.follow = follow;
     model.nav.push(Screen::TaskLog {
         key: sel.key,
-        try_number: shown.try_number.max(1),
+        try_number,
     });
     model.request_log();
 }
@@ -288,6 +292,7 @@ fn toggle_follow(model: &mut Model) {
     }
     model.log.follow = !model.log.follow;
     if model.log.follow {
+        model.log.cursor = model.log.last();
         model.log.last_poll = None;
         model.tick();
     }
@@ -337,14 +342,19 @@ fn tail(model: &mut Model) {
             .push(Toast::info("Only a running task can be tailed."));
         return;
     }
-    let known = model
-        .details(&key.dag_id)
-        .and_then(|d| d.known_ti(&TiId::of(&key)));
+    let known = model.log.ti.as_ref().or_else(|| {
+        model
+            .details(&key.dag_id)
+            .and_then(|d| d.known_ti(&TiId::of(&key)))
+    });
     let hostname = known
         .and_then(|t| t.hostname.clone())
         .filter(|h| !h.is_empty());
     let start = known.and_then(|t| t.start_date);
-    let log_path = served_log_path(&model.log.lines)
+    let log_path = model
+        .log
+        .served_log_path
+        .clone()
         .unwrap_or_else(|| default_log_path(&key, try_number, mwaa));
     let values = TailValues {
         dag_id: &key.dag_id,
@@ -483,7 +493,7 @@ pub fn apply_text(model: &mut Model, key: &TiKey, try_number: u32, text: &str) {
         }
     }
     let changed = model.log.set_text(text, &|path| path.exists());
-    let finished = model.log.ti_state.as_ref().is_none_or(|s| !writes_log(s));
+    let finished = model.log.ti_state.as_ref().is_some_and(has_ended);
     if model.log.follow && !changed && finished {
         model.log.follow = false;
         model
@@ -519,11 +529,12 @@ fn is_open(model: &Model, key: &TiKey, try_number: u32) -> bool {
 }
 
 /// The task instance was loaded again while its log is open.
-pub fn note_ti(model: &mut Model, id: &TiId, state: &TiState) {
+pub fn note_ti(model: &mut Model, ti: &crate::airflow::types::TaskInstance) {
     if let Screen::TaskLog { key, .. } = model.nav.base()
-        && TiId::of(key) == *id
+        && TiId::of(key) == TiId::of_ti(ti)
     {
-        model.log.ti_state = Some(state.clone());
+        model.log.ti_state = Some(ti.state.clone());
+        model.log.ti = Some(ti.clone());
     }
 }
 
@@ -1248,8 +1259,9 @@ mod tests {
     }
 
     fn set_state(m: &mut Model, state: TiState) {
-        let id = TiId::of(&key());
-        note_ti(m, &id, &state);
+        if matches!(m.nav.base(), Screen::TaskLog { .. }) {
+            m.log.ti_state = Some(state);
+        }
     }
 
     #[test]
@@ -1300,6 +1312,39 @@ mod tests {
         m.now += Duration::seconds(10);
         m.tick();
         assert!(m.outbox.is_empty());
+    }
+
+    #[test]
+    fn follow_keeps_waiting_for_a_task_that_has_not_started() {
+        for state in [
+            Some(TiState::Scheduled),
+            Some(TiState::NoStatus),
+            Some(TiState::UpForReschedule),
+            None,
+        ] {
+            let mut m = opened("a\n");
+            set_state(&mut m, TiState::Running);
+            ch(&mut m, 'f');
+            m.log.ti_state = state.clone();
+            feed(&mut m, "a\n");
+            feed(&mut m, "a\n");
+            assert!(m.log.follow, "{state:?}");
+            assert!(!toast(&m).contains("finished"), "{state:?}: {}", toast(&m));
+        }
+    }
+
+    #[test]
+    fn opening_a_scheduled_tasks_log_follows_it() {
+        let mut m = on_cell();
+        feed_body(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![crate::ui::testing::ti("plain", -1, "scheduled")],
+            },
+        );
+        ch(&mut m, 'L');
+        assert!(m.log.follow);
     }
 
     #[test]
@@ -1646,6 +1691,17 @@ mod tests {
     }
 
     #[test]
+    fn t_keeps_the_served_log_path_when_the_band_hides_its_line() {
+        let text = "host\n*** Unable to read remote logs from Cloudwatch (log_group: g, log_stream: s)\n*** An error occurred (ResourceNotFoundException) when calling the GetLogEvents operation: The specified log stream does not exist.\n\n*** Could not read served logs: Max retries exceeded with url: /log/custom/plain/attempt=1.log (Caused by X)\n";
+        let mut m = tailing("tail {log_path}", text);
+        ch(&mut m, 't');
+        assert_eq!(
+            tail_request(&m).0,
+            vec!["tail", "custom/plain/attempt=1.log"]
+        );
+    }
+
+    #[test]
     fn t_falls_back_to_airflows_log_path() {
         let mut m = tailing("tail {log_path}", "host\n");
         ch(&mut m, 't');
@@ -1697,6 +1753,83 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_running_tasks_log_follows_it() {
+        let mut m = on_cell();
+        feed_body(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![crate::ui::testing::ti("plain", -1, "running")],
+            },
+        );
+        ch(&mut m, 'L');
+        assert!(m.log.follow);
+    }
+
+    #[test]
+    fn opening_a_finished_tasks_log_does_not_follow() {
+        let mut m = on_cell();
+        ch(&mut m, 'L');
+        assert!(!m.log.follow);
+    }
+
+    /// The `plain` log of a running task, open, with `text` loaded.
+    fn following(text: &str) -> Model {
+        let mut m = on_cell();
+        feed_body(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![crate::ui::testing::ti("plain", -1, "running")],
+            },
+        );
+        ch(&mut m, 'L');
+        feed(&mut m, text);
+        m
+    }
+
+    #[test]
+    fn a_followed_log_opens_on_its_last_line() {
+        let m = following("a\nb\nc\n");
+        assert_eq!(m.log.cursor, 2);
+    }
+
+    #[test]
+    fn blank_lines_at_the_end_are_dropped_so_follow_lands_on_text() {
+        let m = following("a\nb\n\n  \n");
+        assert_eq!(m.log.lines, vec!["a", "b"]);
+        assert_eq!(m.log.cursor, 1);
+    }
+
+    #[test]
+    fn following_keeps_the_last_line_as_lines_arrive() {
+        let mut m = following("a\nb\nc\n");
+        feed(&mut m, "a\nb\nc\nd\ne\n");
+        assert_eq!(m.log.cursor, 4);
+    }
+
+    #[test]
+    fn moving_up_while_following_keeps_your_place_until_end() {
+        let mut m = following("a\nb\nc\n");
+        press(&mut m, KeyCode::Up);
+        feed(&mut m, "a\nb\nc\nd\n");
+        assert_eq!(m.log.cursor, 1);
+        press(&mut m, KeyCode::End);
+        feed(&mut m, "a\nb\nc\nd\ne\n");
+        assert_eq!(m.log.cursor, 4);
+    }
+
+    #[test]
+    fn turning_follow_on_moves_to_the_last_line() {
+        let mut m = opened("a\nb\nc\n");
+        set_state(&mut m, TiState::Running);
+        assert_eq!(m.log.cursor, 0);
+        ch(&mut m, 'f');
+        assert!(m.log.follow);
+        assert_eq!(m.log.cursor, 2);
+    }
+
+    #[test]
     fn tail_finished_reloads_the_log_and_the_task_instance() {
         use std::os::unix::process::ExitStatusExt;
         let mut m = tailing("tail {log_path}", SERVED);
@@ -1738,6 +1871,45 @@ mod tests {
             "This task's {hostname} looks unsafe, so tail_command won't run."
         );
         assert!(m.ui.terminal_requests.is_empty());
+    }
+
+    #[test]
+    fn t_uses_the_task_instance_follow_fetched_last() {
+        use chrono::TimeZone;
+        // The grid still has the task from before it started; follow has since
+        // fetched it running, with a start time and a host.
+        let mut m = tailing("tail {start} {hostname}", SERVED);
+        let mut ti = plain_try(1, "running");
+        ti.start_date = Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 1, 20, 30, 5)
+                .unwrap(),
+        );
+        ti.hostname = Some("ip-10-0-0-1".into());
+        feed_body(&mut m, ResponseBody::Ti(Box::new(ti)));
+        ch(&mut m, 't');
+        assert_eq!(
+            tail_request(&m).0,
+            vec!["tail", "2026-12-01T20:30:05Z", "ip-10-0-0-1"],
+            "{}",
+            toast(&m)
+        );
+    }
+
+    #[test]
+    fn a_try_that_has_not_happened_is_not_counted() {
+        let mut m = opened("a\n");
+        feed_body(
+            &mut m,
+            ResponseBody::Tries {
+                key: key(),
+                tries: vec![plain_try(0, "queued")],
+            },
+        );
+        feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(1, "running"))));
+        assert_eq!(m.log_tries(&key()), vec![1]);
+        ch(&mut m, '[');
+        assert_eq!(toast(&m), "No earlier try.");
     }
 
     #[test]

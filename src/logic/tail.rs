@@ -445,6 +445,15 @@ mod tests {
     }
 
     #[test]
+    fn served_log_path_reads_past_the_failed_cloudwatch_block() {
+        let lines = crate::logic::traceback::tests::mwaa_cloudwatch_and_worker_failed();
+        assert_eq!(
+            served_log_path(&lines).as_deref(),
+            Some("dag_id=d/run_id=r/task_id=t/attempt=1.log")
+        );
+    }
+
+    #[test]
     fn default_log_path_swaps_colons_only_on_mwaa() {
         let mut key = TiKey {
             dag_id: "d".into(),

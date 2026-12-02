@@ -17,6 +17,14 @@ pub const HEADER: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BO
 /// A match on the cursor line. It can't be yellow: a WARNING cursor line is a yellow bar.
 pub const CURRENT_MATCH: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 pub const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
+pub const NOTICE_INFO: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Cyan)
+    .add_modifier(Modifier::BOLD);
+pub const NOTICE_WARNING: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Yellow)
+    .add_modifier(Modifier::BOLD);
 
 pub fn color(c: StateColor) -> Color {
     match c {

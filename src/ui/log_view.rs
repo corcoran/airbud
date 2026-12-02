@@ -39,6 +39,27 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         rule_below,
     );
 
+    let body = match notice(model) {
+        Some(notice) if body.height > 3 => {
+            let then_rows = u16::from(notice.then.is_some());
+            let [top, then, _blank, rest] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(then_rows),
+                Constraint::Length(1),
+                Constraint::Min(0),
+            ])
+            .areas(body);
+            let band = Span::styled(format!(" {} ", notice.text), notice.style);
+            f.render_widget(Paragraph::new(fit_spans(vec![band], width)), top);
+            if let Some(next) = notice.then {
+                let line = fit_spans(vec![Span::raw(next)], width);
+                f.render_widget(Paragraph::new(line), then);
+            }
+            rest
+        }
+        _ => body,
+    };
+
     let log = &model.log;
     let rows = usize::from(body.height);
     let wrap = model.ui.log_wrap;
@@ -159,6 +180,62 @@ fn status(model: &Model, key: &crate::airflow::client::TiKey) -> String {
     }
 }
 
+/// What the band above the log says when Airflow could not read it from CloudWatch.
+struct Notice {
+    text: String,
+    style: Style,
+    /// A plain line under the band: what happens next.
+    then: Option<&'static str>,
+}
+
+/// The band above the log when Airflow could not read it from CloudWatch.
+/// Airflow's own lines under it give the detail.
+fn notice(model: &Model) -> Option<Notice> {
+    use crate::airflow::types::TiState;
+    use crate::logic::traceback::CloudWatchError;
+    let log = &model.log;
+    if !log.loaded {
+        return None;
+    }
+    match log.cloudwatch.as_ref()? {
+        CloudWatchError::NoStream => {
+            let (text, then) = match log.ti_state {
+                Some(TiState::Running | TiState::Deferred) => (
+                    "This task hasn't written its log yet.",
+                    Some("The log shows here once it does."),
+                ),
+                Some(
+                    TiState::Success
+                    | TiState::Failed
+                    | TiState::UpstreamFailed
+                    | TiState::Skipped
+                    | TiState::Removed,
+                ) => ("CloudWatch has no log for this task.", None),
+                _ => (
+                    "This task hasn't started, so it has no log yet.",
+                    Some("The log shows here once the task starts."),
+                ),
+            };
+            Some(Notice {
+                text: text.to_string(),
+                style: theme::NOTICE_INFO,
+                then,
+            })
+        }
+        CloudWatchError::Failed(code) => {
+            let text = match code {
+                Some(code) => format!("Airflow couldn't read this log from CloudWatch: {code}."),
+                None => "Airflow couldn't read this log from CloudWatch.".to_string(),
+            };
+            Some(Notice {
+                text,
+                style: theme::NOTICE_WARNING,
+                then: None,
+            })
+        }
+    }
+}
+
 /// What Enter does on the cursor line, else why a running task's log is not live.
 fn hint_text(model: &Model) -> String {
     let file = map_hint(model);
@@ -166,7 +243,7 @@ fn hint_text(model: &Model) -> String {
         return file;
     }
     let running = model.log.ti_state.as_ref().is_some_and(writes_log);
-    if !(running && model.log.scan.live_log_unreachable) {
+    if !(running && model.log.live_log_unreachable) {
         return String::new();
     }
     let tail = model
@@ -175,11 +252,11 @@ fn hint_text(model: &Model) -> String {
     let then = if tail {
         "Press t to tail it here."
     } else if model.log.follow {
-        "It loads when the task ends."
+        "It shows here once it can."
     } else {
-        "Press f and it loads when the task ends."
+        "Press f to show it once it can."
     };
-    format!("Airflow cannot reach the live log. {then}")
+    format!("Airflow cannot read the live log yet. {then}")
 }
 
 /// What Enter does on the cursor line. Blank when the line holds no file.
@@ -674,24 +751,24 @@ mod tests {
     }
 
     #[test]
-    fn a_live_log_out_of_reach_says_f_loads_it_when_the_task_ends() {
+    fn a_live_log_out_of_reach_says_f_shows_it_once_airflow_can() {
         let m = running(UNREACHABLE);
         let line = bottom_line(&m);
         assert!(
             line.starts_with(
-                "Airflow cannot reach the live log. Press f and it loads when the task ends. "
+                "Airflow cannot read the live log yet. Press f to show it once it can. "
             ),
             "{line}"
         );
     }
 
     #[test]
-    fn a_live_log_out_of_reach_while_following_says_it_loads_when_the_task_ends() {
+    fn a_live_log_out_of_reach_while_following_says_it_shows_once_airflow_can() {
         let mut m = running(UNREACHABLE);
         m.log.follow = true;
         let line = bottom_line(&m);
         assert!(
-            line.starts_with("Airflow cannot reach the live log. It loads when the task ends. "),
+            line.starts_with("Airflow cannot read the live log yet. It shows here once it can. "),
             "{line}"
         );
     }
@@ -703,9 +780,113 @@ mod tests {
         m.log.ti_state = Some(crate::airflow::types::TiState::Running);
         let line = bottom_line(&m);
         assert!(
-            line.starts_with("Airflow cannot reach the live log. Press t to tail it here. "),
+            line.starts_with("Airflow cannot read the live log yet. Press t to tail it here. "),
             "{line}"
         );
+    }
+
+    const NO_STREAM: &str = "ip-10-0-0-1.ec2.internal\n*** Unable to read remote logs from Cloudwatch (log_group: g, log_stream: s)\n*** An error occurred (ResourceNotFoundException) when calling the GetLogEvents operation: The specified log stream does not exist.\n";
+
+    const THROTTLED: &str = "ip-10-0-0-1.ec2.internal\n*** Unable to read remote logs from Cloudwatch (log_group: g, log_stream: s)\n*** An error occurred (ThrottlingException) when calling the GetLogEvents operation: Rate exceeded\n\n*** Could not read served logs: timed out\n";
+
+    /// The first two rows of the log area, trimmed.
+    fn top_rows(m: &Model) -> (String, String) {
+        let out = draw(m, 120, 12);
+        let mut rows = out.lines().map(|l| l.trim().to_string());
+        (rows.next().unwrap(), rows.next().unwrap())
+    }
+
+    #[test]
+    fn a_task_that_has_not_started_says_so_above_the_log() {
+        let mut m = opened(NO_STREAM);
+        m.log.ti_state = Some(crate::airflow::types::TiState::Queued);
+        assert_eq!(
+            top_rows(&m),
+            (
+                "This task hasn't started, so it has no log yet.".into(),
+                "The log shows here once the task starts.".into()
+            )
+        );
+        let buf = render_to_buffer(120, 12, |f| render(f, f.area(), &m));
+        let start = &buf[(1, 0)];
+        assert_eq!((start.fg, start.bg), (Color::Black, Color::Cyan));
+        assert!(start.modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            buf[(1, 1)].bg,
+            Color::Reset,
+            "the line under the band is plain"
+        );
+        assert_eq!(draw(&m, 120, 12).lines().nth(2).unwrap().trim(), "");
+    }
+
+    #[test]
+    fn a_missing_stream_hides_the_host_and_aws_lines() {
+        let m = running(NO_STREAM);
+        let out = draw(&m, 120, 12);
+        assert!(!out.contains("ip-10-0-0-1.ec2.internal"), "{out}");
+        assert!(!out.contains("ResourceNotFoundException"), "{out}");
+        let fourth = out.lines().nth(3).unwrap().trim();
+        assert!(
+            fourth.starts_with("*** Unable to read remote logs"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_missing_stream_hides_the_served_logs_lines_but_keeps_the_hint() {
+        let text = format!("{NO_STREAM}\n*** Could not read served logs: timed out\n");
+        let m = running(&text);
+        let out = draw(&m, 120, 12);
+        assert!(!out.contains("Could not read served logs"), "{out}");
+        assert!(
+            bottom_line(&m).starts_with("Airflow cannot read the live log yet."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_finished_task_with_no_stream_says_cloudwatch_has_none() {
+        let mut m = opened(NO_STREAM);
+        m.log.ti_state = Some(crate::airflow::types::TiState::Skipped);
+        assert_eq!(
+            top_rows(&m),
+            ("CloudWatch has no log for this task.".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_running_task_with_no_stream_says_it_has_not_written_yet() {
+        let m = running(NO_STREAM);
+        assert_eq!(
+            top_rows(&m),
+            (
+                "This task hasn't written its log yet.".into(),
+                "The log shows here once it does.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_cloudwatch_failure_names_its_code_above_the_log() {
+        let m = running(THROTTLED);
+        assert_eq!(
+            top_rows(&m),
+            (
+                "Airflow couldn't read this log from CloudWatch: ThrottlingException.".into(),
+                String::new()
+            )
+        );
+        let buf = render_to_buffer(120, 12, |f| render(f, f.area(), &m));
+        assert_eq!(
+            (buf[(1, 0)].fg, buf[(1, 0)].bg),
+            (Color::Black, Color::Yellow)
+        );
+    }
+
+    #[test]
+    fn a_log_without_a_cloudwatch_error_has_no_notice() {
+        let m = running(TRACE);
+        assert_eq!(top_rows(&m).0, "host");
     }
 
     #[test]

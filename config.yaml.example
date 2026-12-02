@@ -10,7 +10,7 @@
 #   work:
 #     command: "aws-login-op -K"
 
-# What `t` runs on a running task's log, when Airflow cannot reach the worker.
+# The command `t` runs to tail a running task's log in your terminal, shaped your way.
 # Every MWAA instance uses it, unless the instance sets its own `tail_command`.
 # Placeholders: {dag_id} {run_id} {task_id} {try} {map_index} {hostname} {log_path} {start}
 # {environment} {region}. The README lists what each one holds.

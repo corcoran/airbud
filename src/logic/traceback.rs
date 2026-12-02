@@ -73,21 +73,76 @@ pub struct LogScan {
     pub errors: Vec<usize>,
     /// By line; on a line, traceback paths before name-only ones, then by place.
     pub file_refs: Vec<FileRef>,
-    /// A `*** Could not read served logs` line: Airflow could not reach the
-    /// worker for the live log of a running task.
-    pub live_log_unreachable: bool,
+}
+
+/// Why Airflow could not read the log from CloudWatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudWatchError {
+    /// The log stream does not exist: the task has written nothing yet.
+    NoStream,
+    /// Any other failure, with the AWS error code when Airflow gives one.
+    Failed(Option<String>),
+}
+
+/// Reads Airflow's CloudWatch block among its own lines: the first line, then
+/// the error under it, such as `*** An error occurred (ThrottlingException) ...`.
+pub fn cloudwatch_error(lines: &[String]) -> Option<CloudWatchError> {
+    let messages = airflow_messages(lines);
+    let at = messages
+        .iter()
+        .position(|l| l.starts_with("*** Unable to read remote logs from Cloudwatch"))?;
+    let detail = messages.get(at + 1).map_or("", String::as_str);
+    if detail.contains("log stream does not exist") {
+        return Some(CloudWatchError::NoStream);
+    }
+    let code = detail
+        .split_once("An error occurred (")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(code, _)| code.to_string())
+        .filter(|code| !code.is_empty());
+    Some(CloudWatchError::Failed(code))
+}
+
+/// When the CloudWatch log stream does not exist yet, keeps only the line that
+/// names it from the top of the log: the worker's host name, AWS's error and the
+/// worker's go. The notice above the log says it. Read anything else from these
+/// lines first.
+pub fn hide_missing_stream_noise(lines: &mut Vec<String>) {
+    if cloudwatch_error(lines) != Some(CloudWatchError::NoStream) {
+        return;
+    }
+    let from = usize::from(lines.first().is_some_and(|l| !l.starts_with("***")));
+    let header = from + airflow_messages(lines).len();
+    let keep: Vec<String> = lines[from..header]
+        .iter()
+        .filter(|l| l.starts_with("*** Unable to read remote logs from Cloudwatch"))
+        .cloned()
+        .collect();
+    lines.splice(..header, keep);
+}
+
+/// A `*** Could not read served logs` line among Airflow's own: Airflow could
+/// not reach the worker for the live log of a running task.
+pub fn live_log_unreachable(lines: &[String]) -> bool {
+    airflow_messages(lines)
+        .iter()
+        .any(|l| l.starts_with("*** Could not read served logs"))
 }
 
 pub fn scan(lines: &[String]) -> LogScan {
     scan_with(lines, None)
 }
 
-/// Airflow's own `***` lines at the top of a log, under the host name. Task
-/// output comes after them, and a line of it can start with `***` too.
+/// Airflow's own `***` lines at the top of a log, under the host name, with the
+/// blank lines between them: MWAA's CloudWatch handler ends its error with one.
+/// Task output comes after them, and a line of it can start with `***` too.
 pub fn airflow_messages(lines: &[String]) -> &[String] {
     let from = usize::from(lines.first().is_some_and(|l| !l.starts_with("***")));
     let rest = lines.get(from..).unwrap_or_default();
-    let count = rest.iter().take_while(|l| l.starts_with("***")).count();
+    let count = rest
+        .iter()
+        .take_while(|l| l.starts_with("***") || l.trim().is_empty())
+        .count();
     &rest[..count]
 }
 
@@ -98,12 +153,7 @@ pub fn scan_with(lines: &[String], dag_file: Option<&str>) -> LogScan {
     let file_ref = regex::Regex::new(r#"File "([^"]+)", line (\d+)"#).expect("valid pattern");
     let name_ref =
         regex::Regex::new(r"^\[[^\]]*\] \{([^{}:/\s]+\.py):(\d+)\}").expect("valid pattern");
-    let mut out = LogScan {
-        live_log_unreachable: airflow_messages(lines)
-            .iter()
-            .any(|l| l.starts_with("*** Could not read served logs")),
-        ..LogScan::default()
-    };
+    let mut out = LogScan::default();
     let mut names = Vec::new();
     let mut in_traceback = false;
     for (index, line) in lines.iter().enumerate().skip(HEADER_LINES) {
@@ -308,7 +358,7 @@ pub(crate) mod tests {
             "*** Could not read served logs: HTTPConnectionPool(host='ip-10-0-0-1', port=8793)"
                 .into(),
         ];
-        assert!(scan(&lines).live_log_unreachable);
+        assert!(live_log_unreachable(&lines));
     }
 
     #[test]
@@ -318,7 +368,7 @@ pub(crate) mod tests {
             "*** Reading remote log from Cloudwatch".into(),
             "[t] {x.py:1} INFO - Could not read served logs".into(),
         ];
-        assert!(!scan(&lines).live_log_unreachable);
+        assert!(!live_log_unreachable(&lines));
     }
 
     /// A task that prints two lines in one message gets a second line with no
@@ -337,7 +387,7 @@ pub(crate) mod tests {
     #[test]
     fn a_served_logs_line_in_the_task_output_is_not_airflows() {
         let lines = task_output_with_a_served_logs_line();
-        assert!(!scan(&lines).live_log_unreachable);
+        assert!(!live_log_unreachable(&lines));
     }
 
     #[test]
@@ -346,6 +396,90 @@ pub(crate) mod tests {
         assert_eq!(airflow_messages(&lines), &lines[1..3]);
         let no_host = vec!["*** Reading remote log".to_string(), "[t] x".into()];
         assert_eq!(airflow_messages(&no_host), &no_host[..1]);
+    }
+
+    /// MWAA's CloudWatch handler reads CloudWatch first. When that fails it
+    /// writes its error and a blank line, then falls back to the worker.
+    pub(crate) fn mwaa_cloudwatch_and_worker_failed() -> Vec<String> {
+        vec![
+            "ip-10-0-0-1.ec2.internal".to_string(),
+            "*** Unable to read remote logs from Cloudwatch (log_group: airflow-e-Task, log_stream: dag_id=d/run_id=r/task_id=t/attempt=1.log)".into(),
+            "*** An error occurred (ThrottlingException) when calling the GetLogEvents operation".into(),
+            String::new(),
+            "*** Could not read served logs: HTTPConnectionPool(host='ip-10-0-0-1.ec2.internal', port=8793): Max retries exceeded with url: /log/dag_id=d/run_id=r/task_id=t/attempt=1.log (Caused by X)".into(),
+        ]
+    }
+
+    #[test]
+    fn the_mwaa_fallback_after_a_blank_line_is_still_airflows() {
+        let lines = mwaa_cloudwatch_and_worker_failed();
+        assert!(live_log_unreachable(&lines));
+    }
+
+    /// What MWAA shows for a task that has not written its log yet.
+    pub(crate) fn mwaa_no_stream_yet() -> Vec<String> {
+        vec![
+            "ip-10-0-0-1.ec2.internal".to_string(),
+            "*** Unable to read remote logs from Cloudwatch (log_group: airflow-e-Task, log_stream: dag_id=d/run_id=r/task_id=t/attempt=1.log)".into(),
+            "*** An error occurred (ResourceNotFoundException) when calling the GetLogEvents operation: The specified log stream does not exist.".into(),
+        ]
+    }
+
+    #[test]
+    fn a_missing_cloudwatch_stream_means_no_log_yet() {
+        let lines = mwaa_no_stream_yet();
+        assert_eq!(cloudwatch_error(&lines), Some(CloudWatchError::NoStream));
+    }
+
+    #[test]
+    fn another_cloudwatch_error_keeps_its_code() {
+        let lines = mwaa_cloudwatch_and_worker_failed();
+        assert_eq!(
+            cloudwatch_error(&lines),
+            Some(CloudWatchError::Failed(Some("ThrottlingException".into())))
+        );
+    }
+
+    #[test]
+    fn a_cloudwatch_error_without_a_code_is_still_a_failure() {
+        let lines = vec![
+            "host".to_string(),
+            "*** Unable to read remote logs from Cloudwatch (log_group: g, log_stream: s)".into(),
+            "*** Could not connect to the endpoint URL".into(),
+        ];
+        assert_eq!(
+            cloudwatch_error(&lines),
+            Some(CloudWatchError::Failed(None))
+        );
+    }
+
+    #[test]
+    fn a_cloudwatch_line_in_the_task_output_is_ignored() {
+        let lines = vec![
+            "host".to_string(),
+            "*** Reading remote log from Cloudwatch log_group: g log_stream: s.".into(),
+            "[t] {x.py:1} INFO - start".into(),
+            "*** Unable to read remote logs from Cloudwatch (log_group: g, log_stream: s)".into(),
+        ];
+        assert_eq!(cloudwatch_error(&lines), None);
+    }
+
+    #[test]
+    fn hiding_a_missing_stream_keeps_only_the_line_naming_the_stream() {
+        let mut lines = mwaa_no_stream_yet();
+        let unable = lines[1].clone();
+        lines.push(String::new());
+        lines.push("*** Could not read served logs: timed out".into());
+        lines.push("[t] {x.py:1} INFO - start".into());
+        hide_missing_stream_noise(&mut lines);
+        assert_eq!(lines, vec![unable, "[t] {x.py:1} INFO - start".into()]);
+    }
+
+    #[test]
+    fn hiding_leaves_other_logs_alone() {
+        let mut lines = mwaa_cloudwatch_and_worker_failed();
+        hide_missing_stream_noise(&mut lines);
+        assert_eq!(lines, mwaa_cloudwatch_and_worker_failed());
     }
 
     #[test]

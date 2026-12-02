@@ -133,11 +133,15 @@ Basic auth. Write the password with `password:` or read it from an environment v
 
 `source.dags` is the folder on your machine that matches Airflow's dags folder. `source.remote_dags` is Airflow's path for it (MWAA default: `/usr/local/airflow/dags`). With both, traceback paths in logs map to your files, and the code view compares the deployed source with your copy. A path that does not exist locally is shown but not underlined. The app never creates files.
 
+### Watching a running task
+
+Follow is on when you open the log of a task that hasn't ended, including one still waiting to start. It loads the log again every two seconds, so new lines show as soon as Airflow can read them, and the cursor stays on the last line. It stops when the task ends.
+
+On MWAA, Airflow reads a running task's log from CloudWatch. Only when that fails does it try the worker, which the web server cannot reach, so `Could not read served logs` means the CloudWatch read failed too. A band at the top of the log then says why: the task hasn't started, it hasn't written its log yet, or the error code AWS gave.
+
 ### Tailing a running task
 
-While a task runs, Airflow fetches its log from the worker. When the web server cannot reach the worker, as on MWAA, the log screen shows only `Could not read served logs` until the task ends. Follow is on for a running task, so the full log loads as soon as the task ends.
-
-To watch the live log in the meantime, set a `tail_command`. `t` on a running task's log runs it on your machine, in this terminal, with the task's values filled in. Ctrl-C brings you back, and the log loads again.
+`t` runs your own tail command on a running task's log, in this terminal, with the task's values filled in. It gives you the raw stream from the source, shaped your way: filter it, color it, start further back, or use another tool. Set it with `tail_command`. Ctrl-C brings you back, and the log loads again.
 
 At the top of the config, every MWAA instance uses it:
 
@@ -164,7 +168,7 @@ An instance can set its own `tail_command` in place of that one. Plain Airflow i
 
 How the command is built:
 
-- It runs with `sh -c`. With `aws_profile` set, it also gets `AWS_PROFILE`.
+- It runs with `sh -c`, so pipes work: end it with `| grep --line-buffered ERROR` to see only errors. With `aws_profile` set, it also gets `AWS_PROFILE`.
 - Each placeholder becomes its value in single quotes. Write placeholders bare: `{log_path}`, not `"{log_path}"`. Inside other quotes, airbud's quotes become part of the text.
 - Write `{{` and `}}` for literal braces.
 - A value may hold only letters, digits and `_ . ~ : + = / -`, and may not start with `-` or `~`. A host name may hold only letters, digits, `.`, `_` and `-`. If a value has anything else, `t` shows a toast and runs nothing. Airflow's default rules for DAG, task and run IDs already keep to these characters.
@@ -255,7 +259,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `/` | Search the log. `n` `N` step through matches; `Esc` clears |
 | `n` `N` | Next or previous match, or error when no search is on. Wraps at the ends |
 | `[` `]` | Other tries |
-| `f` | Follow a running task |
+| `f` | Follow the log. On until the task ends |
 | `t` | Tail a running task with the instance's `tail_command` |
 | `w` | Wrap long lines (on by default) |
 | `Enter` | Open the underlined file at that line |
