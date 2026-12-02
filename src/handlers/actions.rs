@@ -728,6 +728,7 @@ pub(crate) mod tests {
             ResponseBody::Runs {
                 dag_id: "a".into(),
                 runs: vec![run],
+                made_last: Vec::new(),
             },
         );
         m.outbox.clear();

@@ -510,10 +510,16 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             state.details = Some(*details);
             state.error = None;
         }
-        ResponseBody::Runs { dag_id, runs } => {
+        ResponseBody::Runs {
+            dag_id,
+            runs,
+            made_last,
+        } => {
             let state = instance.details.entry(dag_id).or_default();
             let older = state.take_older_reply(&runs);
+            state.take_page(&runs);
             merge_runs(&mut state.runs, runs);
+            merge_runs(&mut state.runs, made_last);
             if !older {
                 state.loaded_at = Some(now);
             }
@@ -1220,6 +1226,7 @@ mod tests {
         ResponseBody::Runs {
             dag_id: "d".into(),
             runs,
+            made_last: Vec::new(),
         }
     }
 
@@ -1451,6 +1458,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "other".into(),
                 runs: vec![other("x1"), other("x2")],
+                made_last: Vec::new(),
             },
         );
         send(

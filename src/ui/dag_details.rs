@@ -556,6 +556,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "reports_ingest".into(),
                 runs,
+                made_last: Vec::new(),
             },
         );
         feed(
@@ -976,6 +977,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "empty".into(),
                 runs: vec![],
+                made_last: Vec::new(),
             },
         );
         let out = body(&m, 100, 20);
@@ -1004,6 +1006,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "empty".into(),
                 runs: vec![],
+                made_last: Vec::new(),
             },
         );
         let out = body(&m, 100, 20);
@@ -1060,6 +1063,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "reports_ingest".into(),
                 runs: vec![r],
+                made_last: Vec::new(),
             },
         );
         let out = body(&m, 119, 30);

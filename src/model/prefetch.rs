@@ -470,6 +470,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "alpha".into(),
                 runs: vec![],
+                made_last: Vec::new(),
             },
         );
         m.instances[0].details.get_mut("alpha").unwrap().details = Some(
@@ -604,6 +605,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "alpha".into(),
                 runs: vec![],
+                made_last: Vec::new(),
             },
         );
         lanes(&mut m);

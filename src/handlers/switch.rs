@@ -495,6 +495,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "etl".into(),
                 runs: vec![run("r9"), run("r8")],
+                made_last: Vec::new(),
             },
         );
         run_reply(&mut m, None);
@@ -594,6 +595,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "etl".into(),
                 runs: vec![run("r1")],
+                made_last: Vec::new(),
             },
         );
         assert!(

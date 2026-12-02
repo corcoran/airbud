@@ -1447,6 +1447,7 @@ mod tests {
         ResponseBody::Runs {
             dag_id: "a1".into(),
             runs,
+            made_last: Vec::new(),
         }
     }
 
@@ -1627,19 +1628,43 @@ mod tests {
         assert_eq!(older_requests(&m), vec![(Some(oldest), 8)]);
     }
 
-    #[test]
-    fn older_runs_are_asked_for_before_the_earliest_logical_date() {
+    fn a1_run(
+        id: &str,
+        run_type: &str,
+        logical: &str,
+        interval_end: &str,
+    ) -> crate::airflow::types::DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "a1", "dag_run_id": id, "run_type": run_type, "state": "success",
+            "logical_date": logical, "data_interval_end": interval_end,
+        }))
+        .unwrap()
+    }
+
+    /// The details of `a1` open with three runs visible, and `runs` and `made_last` arrived.
+    fn grid_with(
+        runs: Vec<crate::airflow::types::DagRun>,
+        made_last: Vec<crate::airflow::types::DagRun>,
+    ) -> Model {
         let mut m = loaded(false);
         m.ui.width = 22 + 6 * 3;
         press(&mut m, KeyCode::Enter);
         feed(&mut m, a1_details());
-        let run = |id: &str, run_type: &str, logical: &str, end: &str| {
-            serde_json::from_value(serde_json::json!({
-                "dag_id": "a1", "dag_run_id": id, "run_type": run_type, "state": "success",
-                "logical_date": logical, "data_interval_end": end,
-            }))
-            .unwrap()
-        };
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "a1".into(),
+                runs,
+                made_last,
+            },
+        );
+        m.outbox.clear();
+        m
+    }
+
+    #[test]
+    fn older_runs_are_asked_for_before_the_earliest_logical_date() {
+        let run = a1_run;
         // The manual run is shown last, but the scheduled run has the earlier logical date
         let runs = vec![
             run(
@@ -1661,20 +1686,45 @@ mod tests {
                 "2026-11-21T06:00:00Z",
             ),
         ];
-        feed(
-            &mut m,
-            ResponseBody::Runs {
-                dag_id: "a1".into(),
-                runs,
-            },
-        );
-        m.outbox.clear();
+        let mut m = grid_with(runs, Vec::new());
         press(&mut m, KeyCode::Down);
         for _ in 0..5 {
             press(&mut m, KeyCode::Left);
         }
         let earliest = "2026-11-20T06:00:00Z".parse().unwrap();
         assert_eq!(older_requests(&m), vec![(Some(earliest), 8)]);
+    }
+
+    #[test]
+    fn older_runs_start_below_the_page_not_below_a_run_made_last() {
+        let page = vec![
+            a1_run(
+                "manual_27",
+                "manual",
+                "2026-11-27T12:00:00Z",
+                "2026-11-20T06:00:00Z",
+            ),
+            a1_run(
+                "manual_26",
+                "manual",
+                "2026-11-26T12:00:00Z",
+                "2026-11-20T06:00:00Z",
+            ),
+        ];
+        // Ran last, but its logical date is a week before the page's
+        let made_last = vec![a1_run(
+            "scheduled",
+            "scheduled",
+            "2026-11-20T06:00:00Z",
+            "2026-11-28T06:00:00Z",
+        )];
+        let mut m = grid_with(page, made_last);
+        press(&mut m, KeyCode::Down);
+        for _ in 0..5 {
+            press(&mut m, KeyCode::Left);
+        }
+        let page_end = "2026-11-26T12:00:00Z".parse().unwrap();
+        assert_eq!(older_requests(&m), vec![(Some(page_end), 8)]);
     }
 
     #[test]
@@ -1698,6 +1748,7 @@ mod tests {
                 ResponseBody::Runs {
                     dag_id: "a1".into(),
                     runs: older.collect(),
+                    made_last: Vec::new(),
                 },
             );
             m.outbox.clear();
@@ -1728,6 +1779,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "a1".into(),
                 runs: older.collect(),
+                made_last: Vec::new(),
             },
         );
         assert!(

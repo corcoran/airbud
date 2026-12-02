@@ -141,6 +141,7 @@ pub fn details_model_for(yaml: &str) -> crate::model::Model {
             }))
             .unwrap(),
         ],
+        made_last: Vec::new(),
     });
     feed(ResponseBody::GridTis {
         dag_id: "d".into(),

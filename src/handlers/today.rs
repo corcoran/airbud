@@ -628,6 +628,7 @@ mod tests {
                         Some("2026-11-28T09:01:00Z"),
                     ),
                 ],
+                made_last: Vec::new(),
             },
         );
         let Screen::DagDetails { cursor, .. } = m.nav.base() else {
@@ -666,6 +667,7 @@ mod tests {
                     "2026-11-28T09:00:00Z",
                     Some("2026-11-28T09:01:00Z"),
                 )],
+                made_last: Vec::new(),
             },
         );
         let reqs = sent(&mut m);
@@ -691,6 +693,7 @@ mod tests {
                     "2026-11-28T06:02:00Z",
                     Some("2026-11-28T06:03:00Z"),
                 )],
+                made_last: Vec::new(),
             },
         );
         let Screen::DagDetails { cursor, .. } = m.nav.base() else {

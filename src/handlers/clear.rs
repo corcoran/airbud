@@ -337,6 +337,7 @@ mod tests {
             ResponseBody::Runs {
                 dag_id: "a".into(),
                 runs: vec![run],
+                made_last: Vec::new(),
             },
         );
         feed(

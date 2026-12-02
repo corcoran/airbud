@@ -273,6 +273,10 @@ pub struct DetailsState {
     pub older_limit: usize,
     /// An older-runs request came back with no more runs than it asked for.
     pub history_end: bool,
+    /// The earliest logical date of the pages loaded in logical date order.
+    /// Older pages start below it. A run Airflow made last can be older in
+    /// logical date, and starting below that would skip the runs in between.
+    pub paged_to: Option<DateTime<Utc>>,
     /// Task instances loaded one by one. They carry the rendered fields the grid batch lacks.
     pub ti_full: HashMap<TiId, TaskInstance>,
     /// The instances of a mapped task, under its map-index -1 id.
@@ -311,6 +315,12 @@ impl DetailsState {
         self.older_pending = None;
         self.history_end = runs.len() < self.older_limit;
         true
+    }
+
+    /// Moves `paged_to` down to the end of a page in logical date order.
+    pub fn take_page(&mut self, runs: &[DagRun]) {
+        let end = runs.iter().filter_map(|r| r.logical_date).min();
+        self.paged_to = self.paged_to.into_iter().chain(end).min();
     }
 
     /// Lets the tries of a task instance be asked for again once it has
@@ -1138,9 +1148,8 @@ impl Model {
             .and_then(|i| i.details.get_mut(dag_id))
     }
 
-    /// Asks for the runs before the earliest loaded logical date. Pages go by
-    /// logical date, and the run shown last need not have the earliest one.
-    /// Does nothing while an earlier ask is unanswered or once the history has ended.
+    /// Asks for the runs below `paged_to`. Does nothing while an earlier ask
+    /// is unanswered or once the history has ended.
     pub fn request_older_runs(&mut self, dag_id: &str) {
         let limit = self.run_limit(dag_id);
         let Some(state) = self
@@ -1153,7 +1162,7 @@ impl Model {
         if state.older_pending.is_some() || state.history_end {
             return;
         }
-        let Some(before) = state.runs.iter().filter_map(|r| r.logical_date).min() else {
+        let Some(before) = state.paged_to else {
             return;
         };
         state.older_pending = Some(before);

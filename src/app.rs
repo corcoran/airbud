@@ -1004,7 +1004,7 @@ mod tests {
                             "dag_id": "d0", "dag_run_id": "r1", "run_type": "manual", "state": "failed",
                         }))
                         .unwrap(),
-                    ],
+                    ], made_last: Vec::new(),
                 }),
             );
             if let crate::model::Screen::DagDetails { cursor, .. } = m.nav.base_mut() {

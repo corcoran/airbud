@@ -43,6 +43,9 @@
 //!   refresh by themselves. Their keys carry the DAG id (and the page, run
 //!   ids or task instance), so loads for different DAGs are not duplicates. A
 //!   failed load sends `Error` keyed by that request.
+//! - `LoadRuns` makes one call for a page of older runs. Without `before` it
+//!   makes two: the newest page in logical date order, and the runs Airflow
+//!   made last. Both must succeed.
 //! - `LoadToday` answers with one `Today`: one batch call for the band DAGs
 //!   (failed and running runs since `from`), and for the others one call, or
 //!   two when it has `since` (ended since, plus queued or running).
@@ -532,10 +535,13 @@ pub enum ResponseBody {
         details: Box<DagDetails>,
         tasks: Vec<Task>,
     },
-    /// Newest first.
+    /// `runs` is one page in logical date order, newest first. `made_last` is
+    /// beside a refresh: the runs Airflow made last, which can be older in
+    /// logical date than the page, so older pages don't start from them.
     Runs {
         dag_id: String,
         runs: Vec<DagRun>,
+        made_last: Vec<DagRun>,
     },
     GridTis {
         dag_id: String,
@@ -1579,10 +1585,26 @@ async fn load_runs(
         execution_date_lte: before.map(|b| b - chrono::Duration::microseconds(1)),
         ..Default::default()
     };
-    let page = ctx.gated(ctx.client.list_dag_runs(&dag_id, &query)).await?;
+    let newest = before.is_none().then(|| RunQuery {
+        limit: query.limit,
+        order_by: Some(NEWEST_MADE.into()),
+        ..Default::default()
+    });
+    let newest = async {
+        match &newest {
+            Some(q) => ctx
+                .gated(ctx.client.list_dag_runs(&dag_id, q))
+                .await
+                .map(|p| p.items),
+            None => Ok(Vec::new()),
+        }
+    };
+    let (page, made_last) =
+        tokio::join!(ctx.gated(ctx.client.list_dag_runs(&dag_id, &query)), newest);
     Ok(ResponseBody::Runs {
         dag_id,
-        runs: page.items,
+        runs: page?.items,
+        made_last: made_last?,
     })
 }
 
@@ -4035,6 +4057,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_runs_refresh_also_asks_for_the_runs_airflow_made_last() {
+        let f = fake(0);
+        f.set_list_dag_runs(Ok(page(vec![run("x")])));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadRuns {
+            dag_id: "x".into(),
+            before: None,
+            limit: 8,
+        });
+        let body = rx.recv().await.unwrap().body;
+        let ResponseBody::Runs { made_last, .. } = body else {
+            panic!("{body:?}");
+        };
+        assert_eq!(made_last.len(), 1);
+        let mut asked: Vec<(Option<String>, u32)> = f
+            .run_queries()
+            .into_iter()
+            .map(|(_, q)| (q.order_by, q.limit))
+            .collect();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                (Some("-execution_date".into()), 8),
+                (Some(NEWEST_MADE.into()), 8)
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_page_asks_for_one_page_only() {
+        let f = fake(0);
+        f.set_list_dag_runs(Ok(page(vec![run("x")])));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadRuns {
+            dag_id: "x".into(),
+            before: Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap()),
+            limit: 8,
+        });
+        let body = rx.recv().await.unwrap().body;
+        let ResponseBody::Runs { made_last, .. } = body else {
+            panic!("{body:?}");
+        };
+        assert!(made_last.is_empty());
+        assert_eq!(f.run_queries().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn load_runs_asks_for_older_runs_and_caps_the_page_at_100() {
         let f = fake(0);
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
@@ -4052,11 +4122,13 @@ mod tests {
             limit: 8,
         });
         rx.recv().await.unwrap();
-        let calls = f.calls();
-        assert_eq!(calls[0], "list_dag_runs dag_id=x limit=100 offset=0");
         assert_eq!(
-            calls[1],
-            "list_dag_runs dag_id=x limit=8 offset=0 execution_date_lte=2026-11-20T05:59:59.999999+00:00"
+            f.calls(),
+            [
+                "list_dag_runs dag_id=x limit=100 offset=0",
+                "list_dag_runs dag_id=x limit=100 offset=0",
+                "list_dag_runs dag_id=x limit=8 offset=0 execution_date_lte=2026-11-20T05:59:59.999999+00:00"
+            ]
         );
     }
 
@@ -4114,7 +4186,8 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(rx.try_recv().is_err(), "the second x load was a duplicate");
-        assert_eq!(count(&f.calls(), "list_dag_runs dag_id="), 3);
+        // Two calls for each refresh, one for the page
+        assert_eq!(count(&f.calls(), "list_dag_runs dag_id="), 5);
     }
 
     #[test]
@@ -4378,10 +4451,11 @@ mod tests {
         );
     }
 
+    /// A page of older runs: one client call, so one permit.
     fn runs_request(dag_id: &str) -> Request {
         Request::LoadRuns {
             dag_id: dag_id.into(),
-            before: None,
+            before: Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap()),
             limit: 10,
         }
     }
