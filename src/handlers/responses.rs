@@ -60,6 +60,14 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::trigger::triggered(model, r.instance, &dag_id, *run);
             return;
         }
+        ResponseBody::ClearPreview { dag_id, clear, tis } => {
+            crate::handlers::clear::preview_arrived(model, r.instance, &dag_id, clear, tis);
+            return;
+        }
+        ResponseBody::Cleared { dag_id, tis, .. } => {
+            crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
+            return;
+        }
         body => Response {
             instance: r.instance,
             body,
@@ -67,6 +75,13 @@ pub fn apply(model: &mut Model, r: Response) {
     };
     if let ResponseBody::Slow { request } = &r.body {
         crate::handlers::errors::note_slow(model, r.instance, request);
+        return;
+    }
+    // A failed clear preview shows in its dialog. It never reaches the banner or `stale`.
+    if let ResponseBody::Error { request, error } = &r.body
+        && matches!(request, RequestKey::ClearPreview { .. })
+    {
+        crate::handlers::clear::preview_failed(model, r.instance, request, error);
         return;
     }
     // A write's failure is its own toast. It never reaches the banner or `stale`.

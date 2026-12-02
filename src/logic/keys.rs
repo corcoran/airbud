@@ -215,6 +215,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::DagView => vec![
             hint("L", "log", "open the log of the task"),
             hint("⏎", "open", "show the task, or pick a mapped instance"),
+            write_hint("x", "clear", "clear the task or run so it runs again"),
             write_hint("p", "pause", "pause or unpause the DAG"),
             write_hint("t", "trigger", "trigger a run of the DAG"),
             hint(left_right, "run", "move between runs"),
@@ -574,7 +575,15 @@ mod tests {
     fn t_follows_p_on_the_list_and_the_dag_view() {
         let trigger = write_hint("t", "trigger", "trigger a run of the DAG");
         assert_eq!(screen_keys(ScreenKind::DagList, false)[2], trigger);
-        assert_eq!(screen_keys(ScreenKind::DagView, false)[3], trigger);
+        assert_eq!(screen_keys(ScreenKind::DagView, false)[4], trigger);
+    }
+
+    #[test]
+    fn x_comes_first_of_the_write_keys_on_the_dag_view() {
+        assert_eq!(
+            screen_keys(ScreenKind::DagView, false)[2],
+            write_hint("x", "clear", "clear the task or run so it runs again")
+        );
     }
 
     #[test]
@@ -583,12 +592,15 @@ mod tests {
         assert_eq!(list[1].keys, "p");
         assert!(list[1].writes);
         let view = screen_keys(ScreenKind::DagView, false);
-        assert_eq!(view[2].keys, "p");
-        assert!(view[2].writes);
+        assert_eq!(view[3].keys, "p");
+        assert!(view[3].writes);
         for kind in ALL {
             for k in screen_keys(kind, false) {
-                let expected = matches!(k.keys, "p" | "t")
-                    && matches!(kind, ScreenKind::DagList | ScreenKind::DagView);
+                let expected = match k.keys {
+                    "p" | "t" => matches!(kind, ScreenKind::DagList | ScreenKind::DagView),
+                    "x" => kind == ScreenKind::DagView,
+                    _ => false,
+                };
                 assert_eq!(k.writes, expected, "{kind:?} {}", k.keys);
             }
         }

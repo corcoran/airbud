@@ -21,7 +21,7 @@ pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
         Some("This instance is read-only.".to_string())
     } else if !matches!(instance.status, InstanceStatus::Ok { .. }) {
         Some(format!("Not connected to {name}. Press r to check again."))
-    } else if instance.write_in_flight {
+    } else if instance.write_in_flight || instance.preview_in_flight {
         Some(format!("Still waiting on the last change to {name}."))
     } else {
         None
@@ -193,11 +193,14 @@ pub(crate) fn placed(model: &Model, instance: usize, text: String) -> String {
     }
 }
 
-fn close_dialog(model: &mut Model, instance: usize, dag_id: &str) {
-    if matches!(
-        &model.ui.dialog,
-        Some(Dialog::Pause(d)) if d.instance == instance && d.dag_id == dag_id
-    ) {
+/// Closes an open pause or clear dialog for this DAG on this instance.
+pub(crate) fn close_dialog(model: &mut Model, instance: usize, dag_id: &str) {
+    let open = match &model.ui.dialog {
+        Some(Dialog::Pause(d)) => d.instance == instance && d.dag_id == dag_id,
+        Some(Dialog::Clear(d)) => d.instance == instance && d.dag_id == dag_id,
+        _ => false,
+    };
+    if open {
         model.ui.dialog = None;
     }
 }

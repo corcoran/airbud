@@ -9,7 +9,11 @@ pub enum Action {
     Pause,
     Unpause,
     Trigger,
+    Clear,
 }
+
+/// What a 403 on a write means.
+pub const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
 
 impl Action {
     pub fn noun(self) -> &'static str {
@@ -17,6 +21,7 @@ impl Action {
             Action::Pause => "pause",
             Action::Unpause => "unpause",
             Action::Trigger => "trigger",
+            Action::Clear => "clear",
         }
     }
 }
@@ -33,6 +38,7 @@ pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
             Some((action, dag_id))
         }
         RequestKey::Trigger { dag_id } => Some((Action::Trigger, dag_id)),
+        RequestKey::Clear { dag_id, .. } => Some((Action::Clear, dag_id)),
         _ => None,
     }
 }
@@ -42,6 +48,19 @@ pub fn success_text(action: Action, dag_id: &str) -> String {
         Action::Pause => format!("Paused {dag_id}."),
         Action::Unpause => format!("Unpaused {dag_id}."),
         Action::Trigger => format!("Triggered {dag_id}."),
+        Action::Clear => format!("Cleared {dag_id}."),
+    }
+}
+
+/// What Airflow cleared, counting a task with many mapped instances once.
+pub fn cleared_text(dag_id: &str, tis: &[crate::airflow::types::TiRef]) -> String {
+    let mut tasks: Vec<&str> = tis.iter().map(|t| t.task_id.as_str()).collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+    match tasks.len() {
+        0 => format!("Airflow cleared no task in {dag_id}. Nothing matched any more."),
+        1 => format!("Cleared 1 task in {dag_id}."),
+        n => format!("Cleared {n} tasks in {dag_id}."),
     }
 }
 
@@ -92,7 +111,7 @@ pub fn shown_in_form(action: Action, error: &ClientError) -> bool {
 
 pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String {
     match error {
-        ClientError::Forbidden => "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.".to_string(),
+        ClientError::Forbidden => ROLE.to_string(),
         ClientError::NotFound => "Airflow no longer has that DAG or run.".to_string(),
         e if unknown_outcome(e) => format!(
             "Airflow did not answer. The {} may or may not have happened. Refreshing to check.",
@@ -255,6 +274,51 @@ mod tests {
         assert_eq!(airflow_detail(&http(400, "not json")), None);
         assert_eq!(airflow_detail(&http(400, r#"{"detail":""}"#)), None);
         assert_eq!(airflow_detail(&ClientError::Forbidden), None);
+    }
+
+    fn tirefs(tasks: &[&str]) -> Vec<crate::airflow::types::TiRef> {
+        tasks
+            .iter()
+            .map(|t| crate::airflow::types::TiRef {
+                dag_id: "d".into(),
+                dag_run_id: "r".into(),
+                task_id: (*t).into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cleared_counts_tasks_not_instances() {
+        assert_eq!(
+            cleared_text("d", &tirefs(&["fanout", "fanout", "fanout", "load"])),
+            "Cleared 2 tasks in d."
+        );
+        assert_eq!(
+            cleared_text("d", &tirefs(&["load"])),
+            "Cleared 1 task in d."
+        );
+        assert_eq!(
+            cleared_text("d", &[]),
+            "Airflow cleared no task in d. Nothing matched any more."
+        );
+    }
+
+    #[test]
+    fn clear_is_a_write_and_its_preview_is_not() {
+        let clear = RequestKey::Clear {
+            dag_id: "d".into(),
+            task_id: None,
+        };
+        assert_eq!(write_action(&clear), Some((Action::Clear, "d")));
+        assert_eq!(
+            write_action(&RequestKey::ClearPreview { dag_id: "d".into() }),
+            None
+        );
+        assert_eq!(Action::Clear.noun(), "clear");
+        assert_eq!(
+            failure_text(Action::Clear, "d", &ClientError::Timeout),
+            "Airflow did not answer. The clear may or may not have happened. Refreshing to check."
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod banner;
+pub mod clear;
 pub mod clipboard;
 pub mod cursor;
 pub mod dag_list;

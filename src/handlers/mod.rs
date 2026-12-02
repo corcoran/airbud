@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod cache;
+pub mod clear;
 pub mod code;
 pub mod dag_filter;
 pub mod details;

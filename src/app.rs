@@ -462,6 +462,7 @@ fn confirm_step(model: &Model) -> Option<u8> {
     use crate::model::ui::TriggerStage;
     match &model.ui.dialog {
         Some(Dialog::Pause(d)) if !d.sending => Some(1),
+        Some(Dialog::Clear(d)) if !d.sending => Some(4),
         Some(Dialog::Trigger(f)) => match f.stage {
             TriggerStage::Editing => Some(2),
             TriggerStage::Summary => Some(3),
@@ -921,6 +922,88 @@ mod tests {
                     other => panic!("production {production}: {other:?}"),
                 }
                 assert_eq!(writes(&m), 0);
+            }
+        }
+
+        /// `connected`, with DAG `d0` open on its view, one run, one task, and
+        /// the cursor on the run row.
+        fn on_a_run(production: bool) -> Model {
+            use crate::services::instance::Response;
+            let mut m = connected(production);
+            m.ui.width = 120;
+            m.open_details("d0".into());
+            let body = |b| Response {
+                instance: 0,
+                body: b,
+            };
+            apply(
+                &mut m,
+                body(ResponseBody::Runs {
+                    dag_id: "d0".into(),
+                    runs: vec![
+                        serde_json::from_value(serde_json::json!({
+                            "dag_id": "d0", "dag_run_id": "r1", "run_type": "manual", "state": "failed",
+                        }))
+                        .unwrap(),
+                    ],
+                }),
+            );
+            if let crate::model::Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+                *cursor = crate::model::nav::GridCursor::Run(0);
+            }
+            m.outbox.clear();
+            m
+        }
+
+        fn real_clears(m: &Model) -> usize {
+            m.outbox
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        WorkerCommand::Send {
+                            request: crate::services::instance::Request::Clear {
+                                dry_run: false,
+                                ..
+                            },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+
+        #[test]
+        fn keys_typed_ahead_of_the_clear_dialog_are_dropped() {
+            for production in [true, false] {
+                let mut m = on_a_run(production);
+                let mut rest = VecDeque::from([
+                    Event::Key(key(KeyCode::Char('y'))),
+                    Event::Key(key(KeyCode::Enter)),
+                ]);
+                run(&mut m, key(KeyCode::Char('x')), &mut rest);
+                assert!(
+                    matches!(&m.ui.dialog, Some(crate::model::Dialog::Clear(d)) if !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert!(rest.is_empty(), "the waiting events are dropped");
+                assert_eq!(real_clears(&m), 0);
+            }
+        }
+
+        #[test]
+        fn a_paste_never_confirms_a_clear() {
+            for production in [true, false] {
+                let mut m = on_a_run(production);
+                handle_key(&mut m, key(KeyCode::Char('x')));
+                run_event(&mut m, Event::Paste("y\n".into()), &mut VecDeque::new());
+                assert!(
+                    matches!(&m.ui.dialog, Some(crate::model::Dialog::Clear(d)) if !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert_eq!(real_clears(&m), 0);
             }
         }
 

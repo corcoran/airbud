@@ -45,6 +45,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Dialog::TagEdit { .. } => "a add  d remove  ↑↓ move  Esc save".into(),
             Dialog::Pause(d) => crate::ui::dialogs::pause_hint(d).trim().to_string().into(),
             Dialog::Trigger(t) => crate::ui::dialogs::trigger_legend(t).into(),
+            Dialog::Clear(d) => crate::ui::dialogs::clear_hint(d).trim().to_string().into(),
         }
     } else {
         let kind = ScreenKind::of(model);
@@ -124,6 +125,31 @@ mod tests {
                 .join("  ")
         })
         .collect()
+    }
+
+    #[test]
+    fn the_clear_dialog_puts_its_hint_in_the_keys_box() {
+        let mut m = model();
+        m.ui.dialog = Some(crate::model::Dialog::Clear(crate::model::ui::ClearDialog {
+            instance: 0,
+            instance_name: "a".into(),
+            production: false,
+            dag_id: "d".into(),
+            run_id: "r".into(),
+            run_label: "r".into(),
+            task_id: None,
+            mapped: false,
+            choice: 0,
+            asked: None,
+            preview: crate::model::ui::Preview::Asking,
+            scroll: 0,
+            sending: false,
+        }));
+        let rows = keys_box(&m, 100, 24).join(" ");
+        assert!(
+            rows.contains("1-2 choose   y or ⏎ clear   Esc cancel"),
+            "{rows}"
+        );
     }
 
     #[test]

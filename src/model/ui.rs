@@ -74,6 +74,44 @@ pub enum Dialog {
     },
     Pause(PauseDialog),
     Trigger(TriggerForm),
+    Clear(ClearDialog),
+}
+
+/// What the clear dialog shows under its choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preview {
+    /// A dry run is in flight for the choice on screen, or will be sent once
+    /// the one in flight answers.
+    Asking,
+    /// What the choice on screen would clear. Empty means nothing.
+    Rows(Vec<crate::logic::clear::PreviewRow>),
+    /// Why there is no list.
+    Failed(String),
+}
+
+/// Picks what to clear in one run and confirms it, after Airflow's dry run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearDialog {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    pub dag_id: String,
+    pub run_id: String,
+    /// The run's logical date as `MM-DD HH:MM` in the display zone, or its id.
+    pub run_label: String,
+    /// `None` on the run row: the run's tasks.
+    pub task_id: Option<String>,
+    /// Airflow clears every mapped instance of the task in the run.
+    pub mapped: bool,
+    /// Index into `logic::clear::choices`.
+    pub choice: usize,
+    /// The dry run in flight. Only one is sent at a time.
+    pub asked: Option<crate::airflow::client::Clear>,
+    pub preview: Preview,
+    /// How far the task list is scrolled, in lines.
+    pub scroll: usize,
+    /// The clear has gone out. Only Esc works, and it only hides the dialog.
+    pub sending: bool,
 }
 
 /// Asks before pausing or unpausing one DAG.

@@ -203,6 +203,9 @@ pub struct InstanceState {
     /// A write to this instance has gone out and not answered yet. Another
     /// write is refused until it does.
     pub write_in_flight: bool,
+    /// A clear's dry run has gone out and not answered yet. It blocks writes
+    /// like `write_in_flight`, but quitting doesn't wait for it.
+    pub preview_in_flight: bool,
 }
 
 /// One task instance of one run. An unmapped task has map index -1, as in Airflow.
@@ -1297,6 +1300,7 @@ impl InstanceState {
             week: WeekState::default(),
             failure_lines: HashMap::new(),
             write_in_flight: false,
+            preview_in_flight: false,
         }
     }
 

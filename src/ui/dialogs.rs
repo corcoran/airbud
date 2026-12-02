@@ -9,7 +9,7 @@ use ratatui::{
 use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
 use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, shown_keys};
-use crate::model::ui::{TriggerForm, TriggerStage};
+use crate::model::ui::{ClearDialog, Preview, TriggerForm, TriggerStage};
 use crate::model::{Dialog, Model, PauseDialog};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
@@ -54,6 +54,7 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
         } => render_tag_edit(f, area, dag_id, from_dag, tags, *selected, input.as_deref()),
         Dialog::Pause(d) => render_pause(f, area, d),
         Dialog::Trigger(t) => render_trigger(f, area, t),
+        Dialog::Clear(d) => render_clear(f, area, d),
     }
 }
 
@@ -259,6 +260,17 @@ pub fn pause_hint(d: &PauseDialog) -> String {
         format!(" y {verb}   any other key cancels ")
     } else {
         format!(" y or ⏎ {verb}   Esc cancel ")
+    }
+}
+
+/// The clear dialog's bottom hint. The keys box shows it too, trimmed.
+pub fn clear_hint(d: &ClearDialog) -> &'static str {
+    if d.sending {
+        " Esc hides this "
+    } else if d.production {
+        " 1-2 choose   y clear   any other key cancels "
+    } else {
+        " 1-2 choose   y or ⏎ clear   Esc cancel "
     }
 }
 
@@ -591,6 +603,110 @@ fn render_pause(f: &mut Frame, area: Rect, d: &PauseDialog) {
     );
 }
 
+/// The clear dialog: what it clears, the two choices, then Airflow's preview.
+/// The preview's task list scrolls when it doesn't fit; the rest stays.
+fn render_clear(f: &mut Frame, area: Rect, d: &ClearDialog) {
+    use crate::logic::clear::{PreviewRow, choices, nothing_text};
+    let name = if d.production {
+        d.instance_name.to_uppercase()
+    } else {
+        d.instance_name.clone()
+    };
+    let mut header = format!(" {} · run {}", d.dag_id, d.run_label);
+    if let Some(task) = &d.task_id {
+        header.push_str(&format!(" · {task}"));
+    }
+    let options = choices(d.task_id.is_some());
+    let mut top = vec![Line::from(header), Line::default()];
+    for (i, choice) in options.iter().enumerate() {
+        let mark = if i == d.choice { "▸" } else { " " };
+        top.push(Line::from(format!(" {mark} {}  {}", i + 1, choice.label())));
+    }
+    top.push(Line::default());
+    let mut list = Vec::new();
+    match &d.preview {
+        Preview::Asking => top.push(Line::from(" Asking Airflow…")),
+        Preview::Failed(why) => top.push(Line::styled(format!(" {why}"), theme::ERROR)),
+        Preview::Rows(rows) if rows.is_empty() => {
+            top.push(Line::from(format!(" {}", nothing_text(options[d.choice]))));
+        }
+        Preview::Rows(rows) => {
+            top.push(Line::from(match rows.len() {
+                1 => " This task will run again:".to_string(),
+                n => format!(" These {n} tasks will run again:"),
+            }));
+            let label = |r: &PreviewRow| match r.count {
+                1 => r.task_id.clone(),
+                n => format!("{} ×{n}", r.task_id),
+            };
+            let state = |r: &PreviewRow| {
+                r.state
+                    .as_ref()
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let name_w = rows
+                .iter()
+                .map(|r| label(r).chars().count())
+                .max()
+                .unwrap_or(0);
+            let state_w = rows.iter().map(|r| state(r).len()).max().unwrap_or(0);
+            for r in rows {
+                let mut spans = vec![Span::raw(format!(
+                    "   {:<name_w$}  {:<state_w$}",
+                    label(r),
+                    state(r)
+                ))];
+                if let Some(warning) = r.warning {
+                    spans.push(Span::styled(format!("  {warning}"), theme::SECONDARY));
+                }
+                list.push(Line::from(spans));
+            }
+        }
+    }
+    let mut bottom = Vec::new();
+    if d.mapped {
+        bottom.push(Line::default());
+        bottom.push(Line::from(
+            " Airflow clears every mapped instance of this task in this run.",
+        ));
+    }
+    if d.sending {
+        bottom.push(Line::default());
+        bottom.push(Line::from(" Sending…"));
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 80).min(area.width);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let rows_of = |l: &Line| l.width().max(1).div_ceil(inner);
+    // `centered` keeps a dialog two rows short of the screen; two more are its borders
+    let room = usize::from(area.height.saturating_sub(4)).max(1);
+    let fixed: usize = top.iter().chain(&bottom).map(rows_of).sum();
+    let mut lines = top;
+    lines.extend(scrolled(
+        list,
+        d.scroll,
+        room.saturating_sub(fixed),
+        rows_of,
+    ));
+    lines.extend(bottom);
+    let rows: usize = lines.iter().map(rows_of).sum();
+    let rect = centered(area, width, rows.min(room) + 2);
+    let mut block = frame(&format!("Clear on {name}"), clear_hint(d));
+    if d.production {
+        block = block
+            .border_style(theme::PRODUCTION)
+            .title_style(theme::PRODUCTION);
+    }
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        rect,
+    );
+}
+
 /// The help for the screen under it, inside the main box. It scrolls when it is taller than the room.
 pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
     let area = Block::bordered().inner(area);
@@ -862,6 +978,166 @@ mod tests {
         let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &end));
         assert!(out.contains("param_29"), "{out}");
         assert!(out.contains("y trigger   any other key goes back"), "{out}");
+    }
+
+    fn clear_dialog(production: bool, preview: crate::model::ui::Preview) -> Dialog {
+        Dialog::Clear(crate::model::ui::ClearDialog {
+            instance: 0,
+            instance_name: if production { "demo-prod" } else { "demo" }.into(),
+            production,
+            dag_id: "write_clear".into(),
+            run_id: "r1".into(),
+            run_label: "12-01 06:00".into(),
+            task_id: Some("load".into()),
+            mapped: false,
+            choice: 1,
+            asked: None,
+            preview,
+            scroll: 0,
+            sending: false,
+        })
+    }
+
+    fn preview_row(
+        task: &str,
+        count: usize,
+        state: Option<crate::airflow::types::TiState>,
+        warning: Option<&'static str>,
+    ) -> crate::logic::clear::PreviewRow {
+        crate::logic::clear::PreviewRow {
+            task_id: task.into(),
+            count,
+            state,
+            warning,
+        }
+    }
+
+    fn with_clear(
+        mut d: Dialog,
+        change: impl FnOnce(&mut crate::model::ui::ClearDialog),
+    ) -> Dialog {
+        if let Dialog::Clear(c) = &mut d {
+            change(c);
+        }
+        d
+    }
+
+    #[test]
+    fn the_clear_dialog_shows_choices_preview_and_warnings() {
+        use crate::airflow::types::TiState;
+        use crate::model::ui::Preview;
+        let d = clear_dialog(
+            false,
+            Preview::Rows(vec![
+                preview_row("load", 1, Some(TiState::Success), Some("already succeeded")),
+                preview_row(
+                    "publish",
+                    1,
+                    Some(TiState::Running),
+                    Some("will be stopped first"),
+                ),
+            ]),
+        );
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "Clear on demo",
+            "write_clear · run 12-01 06:00 · load",
+            "  1  this task",
+            "▸ 2  this task + downstream",
+            "These 2 tasks will run again:",
+            "success",
+            "already succeeded",
+            "running",
+            "will be stopped first",
+            "1-2 choose   y or ⏎ clear   Esc cancel",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+    }
+
+    #[test]
+    fn the_production_clear_dialog_is_red_and_names_the_instance_in_capitals() {
+        let d = clear_dialog(true, crate::model::ui::Preview::Asking);
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Clear on DEMO-PROD"), "{out}");
+        assert!(
+            out.contains("1-2 choose   y clear   any other key cancels"),
+            "{out}"
+        );
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let (x, y) = find(&b, "Clear on DEMO-PROD");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn a_clear_dialog_says_asking_failed_nothing_mapped_and_sending() {
+        use crate::model::ui::Preview;
+        let draw = |d: &Dialog| render_to_string(110, 30, |f| render_dialog(f, f.area(), d));
+        assert!(draw(&clear_dialog(false, Preview::Asking)).contains("Asking Airflow…"));
+        let failed = clear_dialog(
+            false,
+            Preview::Failed("Couldn't ask Airflow which tasks: timed out after 30 s.".into()),
+        );
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &failed));
+        let (x, y) = find(&b, "Couldn't ask Airflow which tasks");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let run = with_clear(clear_dialog(false, Preview::Rows(vec![])), |c| {
+            c.task_id = None;
+            c.choice = 0;
+        });
+        let out = draw(&run);
+        assert!(
+            out.contains("No task in this run failed. Nothing to clear."),
+            "{out}"
+        );
+        assert!(out.contains("▸ 1  only the failed tasks"), "{out}");
+        assert!(out.contains("  2  every task in the run"), "{out}");
+        assert!(
+            out.contains("write_clear · run 12-01 06:00 │") || !out.contains("12-01 06:00 · "),
+            "{out}"
+        );
+        let one = clear_dialog(
+            false,
+            Preview::Rows(vec![preview_row("fanout", 3, None, None)]),
+        );
+        let out = draw(&one);
+        assert!(out.contains("This task will run again:"), "{out}");
+        assert!(out.contains("fanout ×3"), "{out}");
+        let mapped = with_clear(clear_dialog(false, Preview::Asking), |c| c.mapped = true);
+        assert!(
+            draw(&mapped)
+                .contains("Airflow clears every mapped instance of this task in this run.")
+        );
+        let sending = with_clear(clear_dialog(false, Preview::Asking), |c| c.sending = true);
+        let out = draw(&sending);
+        assert!(
+            out.contains("Sending…") && out.contains("Esc hides this"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_long_clear_list_scrolls() {
+        let rows = (0..30)
+            .map(|i| preview_row(&format!("task_{i:02}"), 1, None, None))
+            .collect();
+        let d = clear_dialog(false, crate::model::ui::Preview::Rows(rows));
+        let out = render_to_string(110, 20, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("more lines · ↑↓ scroll"), "{out}");
+        assert!(
+            out.contains("1-2 choose   y or ⏎ clear   Esc cancel"),
+            "{out}"
+        );
+        assert!(
+            out.contains("▸ 2  this task + downstream"),
+            "the choices stay: {out}"
+        );
+        assert!(!out.contains("task_29"), "{out}");
+        let end = with_clear(d, |c| c.scroll = 1000);
+        let out = render_to_string(110, 20, |f| render_dialog(f, f.area(), &end));
+        assert!(out.contains("task_29"), "{out}");
     }
 
     #[test]
