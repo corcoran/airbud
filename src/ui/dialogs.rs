@@ -9,6 +9,7 @@ use ratatui::{
 use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
 use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, shown_keys};
+use crate::model::ui::{TriggerForm, TriggerStage};
 use crate::model::{Dialog, Model, PauseDialog};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
@@ -52,6 +53,7 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
             input,
         } => render_tag_edit(f, area, dag_id, from_dag, tags, *selected, input.as_deref()),
         Dialog::Pause(d) => render_pause(f, area, d),
+        Dialog::Trigger(t) => render_trigger(f, area, t),
     }
 }
 
@@ -260,6 +262,284 @@ pub fn pause_hint(d: &PauseDialog) -> String {
     }
 }
 
+/// The trigger form's bottom hint for its stage.
+pub fn trigger_hint(t: &TriggerForm) -> &'static str {
+    match t.stage {
+        TriggerStage::Editing => " ⏎ trigger  Esc cancel ",
+        TriggerStage::Summary => " y trigger   any other key goes back ",
+        TriggerStage::Sending => " Esc hides this ",
+    }
+}
+
+const TRIGGER_KEYS: &str = " ↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON ";
+
+/// The keys box text while the trigger form is open.
+pub fn trigger_legend(t: &TriggerForm) -> String {
+    match t.stage {
+        TriggerStage::Editing => format!("{}  {}", TRIGGER_KEYS.trim(), trigger_hint(t).trim()),
+        _ => trigger_hint(t).trim().to_string(),
+    }
+}
+
+fn render_trigger(f: &mut Frame, area: Rect, t: &TriggerForm) {
+    let name = if t.production {
+        t.instance_name.to_uppercase()
+    } else {
+        t.instance_name.clone()
+    };
+    let gray = theme::SECONDARY;
+    let date = if t.logical_date.trim().is_empty() {
+        format!("now ({})", t.zone)
+    } else {
+        format!("{} ({})", t.logical_date.trim(), t.zone)
+    };
+    let summary = t.stage == TriggerStage::Summary;
+    let (title, body, focus) = if summary {
+        let fields = t.fields.as_deref().unwrap_or_default();
+        let conf = crate::logic::trigger::conf_json(fields, &t.other).unwrap_or_default();
+        let mut lines = vec![
+            Line::from(format!(" DAG           {}", t.dag_id)),
+            Line::from(format!(" instance      {name}")),
+            Line::from(format!(" logical date  {date}")),
+            Line::from(format!(" note          {}", t.note.trim())),
+            Line::default(),
+            Line::from(" conf"),
+        ];
+        lines.extend(conf.lines().map(|l| Line::from(format!("   {l}"))));
+        (format!("Trigger on {name}"), lines, None)
+    } else {
+        let (lines, focus) = trigger_rows(t);
+        (format!("Trigger {} on {name}", t.dag_id), lines, focus)
+    };
+    let mut pinned = Vec::new();
+    if t.paused && t.stage == TriggerStage::Editing {
+        pinned.push(Line::default());
+        pinned.push(Line::styled(
+            " This DAG is paused. The run waits in the queue until you unpause it.",
+            theme::WARNING,
+        ));
+    }
+    if let Some(error) = &t.error {
+        pinned.push(Line::default());
+        pinned.push(Line::styled(format!(" {error}"), theme::ERROR));
+    }
+    match t.stage {
+        TriggerStage::Editing if t.fields.is_some() => {
+            pinned.push(Line::default());
+            pinned.push(Line::styled(TRIGGER_KEYS, gray));
+        }
+        TriggerStage::Sending => {
+            pinned.push(Line::default());
+            pinned.push(Line::from(" Sending…"));
+        }
+        _ => {}
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 96).min(area.width);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let rows_of = |l: &Line| l.width().max(1).div_ceil(inner);
+    // `centered` keeps a dialog two rows short of the screen; two more are its borders
+    let room = usize::from(area.height.saturating_sub(4)).max(1);
+    let budget = room.saturating_sub(pinned.iter().map(rows_of).sum());
+    let mut lines = if summary {
+        scrolled(body, t.scroll, budget, rows_of)
+    } else {
+        around(body, focus, budget, rows_of)
+    };
+    lines.extend(pinned);
+    let rows: usize = lines.iter().map(rows_of).sum();
+    let rect = centered(area, width, rows.min(room) + 2);
+    let mut block = frame(&title, trigger_hint(t));
+    if t.production {
+        block = block
+            .border_style(theme::PRODUCTION)
+            .title_style(theme::PRODUCTION);
+    }
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        rect,
+    );
+}
+
+/// As many of `lines` as fit in `budget` rows, keeping line `focus` in view,
+/// with a gray mark where lines are left out above or below.
+fn around(
+    lines: Vec<Line<'static>>,
+    focus: Option<usize>,
+    budget: usize,
+    rows_of: impl Fn(&Line) -> usize,
+) -> Vec<Line<'static>> {
+    if lines.iter().map(&rows_of).sum::<usize>() <= budget {
+        return lines;
+    }
+    let focus = focus.unwrap_or(0).min(lines.len().saturating_sub(1));
+    let fits = |start: usize| {
+        let mut room = budget.saturating_sub(1 + usize::from(start > 0));
+        let mut end = start;
+        while end < lines.len() && rows_of(&lines[end]) <= room {
+            room -= rows_of(&lines[end]);
+            end += 1;
+        }
+        end
+    };
+    let mut start = 0;
+    while start < focus && fits(start) <= focus {
+        start += 1;
+    }
+    let end = fits(start).max(start + 1).min(lines.len());
+    let mark = |text: &str| Line::styled(format!("   {text}"), theme::SECONDARY);
+    let mut out = Vec::new();
+    if start > 0 {
+        out.push(mark("↑ more above"));
+    }
+    out.extend(lines[start..end].iter().cloned());
+    if end < lines.len() {
+        out.push(mark("↓ more below"));
+    }
+    out
+}
+
+/// `lines` from `scroll` on, as many as fit in `budget` rows, with a gray line
+/// that says how many are left and that ↑↓ scroll. The window never runs past
+/// the end.
+fn scrolled(
+    lines: Vec<Line<'static>>,
+    scroll: usize,
+    budget: usize,
+    rows_of: impl Fn(&Line) -> usize,
+) -> Vec<Line<'static>> {
+    if lines.iter().map(&rows_of).sum::<usize>() <= budget {
+        return lines;
+    }
+    let room = budget.saturating_sub(1).max(1);
+    let mut last_start = lines.len();
+    let mut used = 0;
+    while last_start > 0 && used + rows_of(&lines[last_start - 1]) <= room {
+        last_start -= 1;
+        used += rows_of(&lines[last_start]);
+    }
+    let start = scroll.min(last_start);
+    let mut end = start;
+    let mut used = 0;
+    while end < lines.len() && used + rows_of(&lines[end]) <= room {
+        used += rows_of(&lines[end]);
+        end += 1;
+    }
+    let mut out: Vec<Line<'static>> = lines[start..end].to_vec();
+    let note = if end < lines.len() {
+        format!("   ↓ {} more lines · ↑↓ scroll", lines.len() - end)
+    } else {
+        format!("   ↑ {start} more lines above · ↑↓ scroll")
+    };
+    out.push(Line::styled(note, theme::SECONDARY));
+    out
+}
+
+/// The form's rows (the params, the other-conf line, then the run's fields)
+/// and which of them is the focused field.
+fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
+    use crate::logic::trigger::FieldKind;
+    let gray = theme::SECONDARY;
+    let Some(fields) = &t.fields else {
+        return (vec![Line::styled(" Loading params…", gray)], None);
+    };
+    let other_label = if fields.is_empty() {
+        "conf"
+    } else {
+        "other conf"
+    };
+    let label_width = fields
+        .iter()
+        .map(|p| p.name.chars().count())
+        .chain([other_label.len(), "logical date".len()])
+        .max()
+        .unwrap_or(0);
+    let value_of = |p: &crate::logic::trigger::ParamField| match &p.kind {
+        FieldKind::Bool => if p.on { "[x]" } else { "[ ]" }.to_string(),
+        FieldKind::Choice(_) => format!("‹{}›", p.text),
+        _ => p.text.clone(),
+    };
+    let typable = |p: &crate::logic::trigger::ParamField| {
+        matches!(
+            p.kind,
+            FieldKind::Text | FieldKind::Integer | FieldKind::Number
+        )
+    };
+    let value_width = fields
+        .iter()
+        .map(|p| value_of(p).chars().count() + 1)
+        .chain([t.other.chars().count() + 1, 12])
+        .max()
+        .unwrap_or(12);
+    let row = |focused: bool, label: &str, value: String, cursor: bool, hint: &str| {
+        let mark = if focused { "▸" } else { " " };
+        let value = if focused && cursor {
+            format!("{value}_")
+        } else {
+            value
+        };
+        let mut spans = vec![Span::raw(format!(
+            " {mark} {label:<label_width$}  {value:<value_width$} "
+        ))];
+        if !hint.is_empty() {
+            spans.push(Span::styled(hint.to_string(), gray));
+        }
+        Line::from(spans)
+    };
+    let indent = " ".repeat(label_width + value_width + 6);
+    let mut lines = Vec::new();
+    if !fields.is_empty() {
+        lines.push(Line::from(" Params"));
+    }
+    for (i, p) in fields.iter().enumerate() {
+        lines.push(row(t.focus == i, &p.name, value_of(p), typable(p), &p.hint));
+        if let Some(d) = &p.description {
+            lines.push(Line::styled(format!("{indent}{d}"), gray));
+        }
+    }
+    let n = fields.len();
+    let other_hint = if fields.is_empty() {
+        ""
+    } else {
+        "keys no param declares"
+    };
+    lines.push(row(
+        t.focus == n,
+        other_label,
+        t.other.clone(),
+        true,
+        other_hint,
+    ));
+    lines.push(Line::default());
+    lines.push(Line::from(" Run"));
+    let date_value = if t.logical_date.is_empty() && t.focus != n + 1 {
+        format!("now ({})", t.zone)
+    } else {
+        t.logical_date.clone()
+    };
+    let date_hint = if t.focus == n + 1 {
+        format!("YYYY-MM-DD HH:MM in {}", t.zone)
+    } else {
+        String::new()
+    };
+    lines.push(row(
+        t.focus == n + 1,
+        "logical date",
+        date_value,
+        true,
+        &date_hint,
+    ));
+    lines.push(row(t.focus == n + 2, "note", t.note.clone(), true, ""));
+    let focus = lines.iter().position(|l| {
+        l.spans
+            .first()
+            .is_some_and(|span| span.content.starts_with(" ▸"))
+    });
+    (lines, focus)
+}
+
 fn render_pause(f: &mut Frame, area: Rect, d: &PauseDialog) {
     let (verb, name) = if d.production {
         (
@@ -386,6 +666,214 @@ mod tests {
             catchup,
             sending,
         })
+    }
+
+    fn trigger_form(production: bool, fields: Option<serde_json::Value>) -> Dialog {
+        use crate::model::ui::{TriggerForm, TriggerStage};
+        Dialog::Trigger(TriggerForm {
+            instance: 0,
+            instance_name: if production { "demo-prod" } else { "demo" }.into(),
+            production,
+            dag_id: "a".into(),
+            paused: false,
+            zone: "UTC".into(),
+            fields: fields
+                .map(|p| crate::logic::trigger::fields_from_params(p.as_object().unwrap())),
+            other: "{}".into(),
+            logical_date: String::new(),
+            note: String::new(),
+            focus: 0,
+            error: None,
+            stage: TriggerStage::Editing,
+            scroll: 0,
+        })
+    }
+
+    fn fixture_params() -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/v1/dag_details_manual_with_params.json"
+        ))
+        .unwrap();
+        v["params"].clone()
+    }
+
+    fn with(mut d: Dialog, change: impl FnOnce(&mut crate::model::ui::TriggerForm)) -> Dialog {
+        if let Dialog::Trigger(f) = &mut d {
+            change(f);
+        }
+        d
+    }
+
+    #[test]
+    fn the_form_draws_each_field_kind_with_its_hint() {
+        let d = trigger_form(false, Some(fixture_params()));
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "Trigger a on demo",
+            "Params",
+            "▸ batch_size",
+            "integer · 1 to 1000",
+            "acme",
+            "string · ^[a-z]+$",
+            "Lowercase customer code",
+            "[x]",
+            "‹fast›",
+            "fast · full · audit",
+            "other conf",
+            "keys no param declares",
+            "Run",
+            "logical date",
+            "now (UTC)",
+            "note",
+            "↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON",
+            "⏎ trigger  Esc cancel",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+    }
+
+    #[test]
+    fn a_form_with_no_params_shows_the_conf_line() {
+        let d = trigger_form(false, Some(serde_json::json!({})));
+        let out = render_to_string(110, 24, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("▸ conf"), "{out}");
+        assert!(
+            !out.contains("other conf") && !out.contains("Params"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn loading_params_says_so() {
+        let d = trigger_form(false, None);
+        let out = render_to_string(110, 24, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Loading params…"), "{out}");
+    }
+
+    #[test]
+    fn a_paused_dag_shows_the_note() {
+        let d = with(trigger_form(false, Some(fixture_params())), |f| {
+            f.paused = true
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(
+            out.contains("This DAG is paused. The run waits in the queue until you unpause it."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_error_line_is_red() {
+        let d = with(trigger_form(false, Some(fixture_params())), |f| {
+            f.error = Some("batch_size must be a whole number.".into())
+        });
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &d));
+        let (x, y) = find(&b, "batch_size must be a whole number.");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn the_production_summary_is_red_and_shows_the_conf() {
+        let d = with(trigger_form(true, Some(fixture_params())), |f| {
+            f.stage = crate::model::ui::TriggerStage::Summary;
+            f.note = "rerun for ops".into();
+        });
+        let b = render_to_buffer(110, 34, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(110, 34, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "Trigger on DEMO-PROD",
+            "DEMO-PROD",
+            "now (UTC)",
+            "rerun for ops",
+            "\"batch_size\": 100",
+            "y trigger   any other key goes back",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn a_production_form_is_red_with_the_name_in_capitals() {
+        let d = trigger_form(true, Some(fixture_params()));
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Trigger a on DEMO-PROD"), "{out}");
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn the_trigger_legend_spaces_its_keys_like_the_others() {
+        let Dialog::Trigger(t) = trigger_form(false, Some(fixture_params())) else {
+            unreachable!()
+        };
+        assert_eq!(
+            trigger_legend(&t),
+            "↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON  ⏎ trigger  Esc cancel"
+        );
+    }
+
+    fn many_params(n: usize) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for i in 0..n {
+            map.insert(
+                format!("param_{i:02}"),
+                serde_json::json!({
+                    "value": i, "schema": {"type": "integer"},
+                    "description": format!("What param {i} is for"),
+                }),
+            );
+        }
+        serde_json::Value::Object(map)
+    }
+
+    #[test]
+    fn a_long_form_keeps_the_focused_row_the_error_and_the_hints_in_view() {
+        let d = with(trigger_form(false, Some(many_params(14))), |f| {
+            f.focus = 14 + 2;
+            f.error = Some("param_03 must be a whole number.".into());
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "▸ note",
+            "param_03 must be a whole number.",
+            "Ctrl-E edit as JSON",
+            "⏎ trigger  Esc cancel",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+        let top = with(trigger_form(false, Some(many_params(14))), |f| f.focus = 0);
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &top));
+        assert!(out.contains("▸ param_00"), "{out}");
+        assert!(out.contains("more below"), "{out}");
+    }
+
+    #[test]
+    fn a_long_summary_scrolls() {
+        let d = with(trigger_form(true, Some(many_params(30))), |f| {
+            f.stage = crate::model::ui::TriggerStage::Summary;
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("more lines · ↑↓ scroll"), "{out}");
+        assert!(!out.contains("param_29"), "{out}");
+        let end = with(d.clone(), |f| f.scroll = 1000);
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &end));
+        assert!(out.contains("param_29"), "{out}");
+        assert!(out.contains("y trigger   any other key goes back"), "{out}");
+    }
+
+    #[test]
+    fn a_sending_form_says_sending() {
+        let d = with(trigger_form(false, Some(fixture_params())), |f| {
+            f.stage = crate::model::ui::TriggerStage::Sending
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(
+            out.contains("Sending…") && out.contains("Esc hides this"),
+            "{out}"
+        );
     }
 
     #[test]

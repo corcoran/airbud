@@ -28,6 +28,7 @@ pub mod tags;
 pub mod tail;
 pub mod today;
 pub mod traceback;
+pub mod trigger;
 pub mod varconn;
 pub mod web_url;
 pub mod week;

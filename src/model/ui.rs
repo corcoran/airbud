@@ -45,7 +45,7 @@ impl Toast {
 }
 
 /// A modal dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     /// Plain lines, scrolled from `scroll`.
     Text {
@@ -73,6 +73,7 @@ pub enum Dialog {
         input: Option<String>,
     },
     Pause(PauseDialog),
+    Trigger(TriggerForm),
 }
 
 /// Asks before pausing or unpausing one DAG.
@@ -89,6 +90,42 @@ pub struct PauseDialog {
     pub catchup: Option<bool>,
     /// The write has gone out. Only Esc works, and it only hides the dialog.
     pub sending: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerStage {
+    Editing,
+    /// Production only: what will be sent, waiting for `y`.
+    Summary,
+    /// The write has gone out. Only Esc works, and it only hides the form.
+    Sending,
+}
+
+/// The form that triggers one DAG run. Focus runs over the param fields, then
+/// the other-conf line, the logical date and the note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriggerForm {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    pub dag_id: String,
+    pub paused: bool,
+    /// The display zone's label, for the logical date. It can't change while
+    /// the form is open, because the form takes every key.
+    pub zone: String,
+    /// `None` while the DAG's params are loading.
+    pub fields: Option<Vec<crate::logic::trigger::ParamField>>,
+    /// A JSON object of the keys no param declares. `{}` at first.
+    pub other: String,
+    /// Empty means now; otherwise `YYYY-MM-DD HH:MM` in the display zone.
+    pub logical_date: String,
+    pub note: String,
+    pub focus: usize,
+    /// A type error, an editor problem, or Airflow's refusal.
+    pub error: Option<String>,
+    pub stage: TriggerStage,
+    /// How far the production summary is scrolled, in lines.
+    pub scroll: usize,
 }
 
 /// A full-screen view over the details page, closed with Esc. What it shows
@@ -123,6 +160,13 @@ pub enum TerminalRequest {
     },
     /// Hand the terminal to `sh -c command`, the login named `name`
     Login { name: String, command: String },
+    /// Hand the terminal to the editor on `path`, then give the trigger form
+    /// the file's text and delete the file
+    EditFile {
+        path: std::path::PathBuf,
+        program: String,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone)]

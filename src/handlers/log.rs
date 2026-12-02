@@ -424,15 +424,7 @@ fn open_in_pager(model: &mut Model) {
 
 /// Logs can hold sensitive output: the file is created exclusively and readable only by the owner.
 fn write_private_file(dir: &Path, text: &str) -> std::io::Result<PathBuf> {
-    use std::io::Write;
-    std::fs::create_dir_all(dir)?;
-    let mut file = tempfile::Builder::new()
-        .prefix("log-")
-        .suffix(".txt")
-        .tempfile_in(dir)?;
-    file.write_all(text.as_bytes())?;
-    let (_, path) = file.keep().map_err(|e| e.error)?;
-    Ok(path)
+    crate::files::write_private(dir, "log-", ".txt", text)
 }
 
 fn open_file_ref(model: &mut Model) {
@@ -464,7 +456,7 @@ pub fn open_in_editor(model: &mut Model, path: &Path, lineno: u32) {
         model.editor.as_deref(),
         std::env::var("VISUAL").ok().as_deref(),
         std::env::var("EDITOR").ok().as_deref(),
-        lineno,
+        Some(lineno),
         path,
     );
     match command {
@@ -538,13 +530,14 @@ pub fn note_ti(model: &mut Model, ti: &crate::airflow::types::TaskInstance) {
     }
 }
 
-/// The program and arguments that open `path` at `lineno`. The first of the config,
-/// `$VISUAL` and `$EDITOR` that is set wins; it may carry arguments of its own.
+/// The program and arguments that open `path`, at `lineno` when given. The first
+/// of the config, `$VISUAL` and `$EDITOR` that is set wins; it may carry
+/// arguments of its own.
 pub fn editor_command(
     config: Option<&str>,
     visual: Option<&str>,
     editor: Option<&str>,
-    lineno: u32,
+    lineno: Option<u32>,
     path: &Path,
 ) -> Option<(String, Vec<String>)> {
     let chosen = [config, visual, editor]
@@ -555,7 +548,9 @@ pub fn editor_command(
     let mut words = shell_words::split(chosen).ok()?.into_iter();
     let program = words.next()?;
     let mut args: Vec<String> = words.collect();
-    args.push(format!("+{lineno}"));
+    if let Some(lineno) = lineno {
+        args.push(format!("+{lineno}"));
+    }
     args.push(path.to_string_lossy().into_owned());
     Some((program, args))
 }
@@ -1078,15 +1073,24 @@ mod tests {
     #[test]
     fn editor_comes_from_config_then_visual_then_editor_then_vi() {
         let p = Path::new("/a.py");
-        let program = |c, v, e| editor_command(c, v, e, 3, p).unwrap().0;
+        let program = |c, v, e| editor_command(c, v, e, Some(3), p).unwrap().0;
         assert_eq!(program(Some("nvim"), Some("v"), Some("e")), "nvim");
         assert_eq!(program(None, Some("v"), Some("e")), "v");
         assert_eq!(program(None, None, Some("e")), "e");
         assert_eq!(program(None, None, None), "vi");
         assert_eq!(program(Some(" "), Some("v"), None), "v");
-        let (_, args) = editor_command(Some("code -w"), None, None, 3, p).unwrap();
+        let (_, args) = editor_command(Some("code -w"), None, None, Some(3), p).unwrap();
         assert_eq!(args, vec!["-w", "+3", "/a.py"]);
-        assert!(editor_command(Some("'unclosed"), None, None, 3, p).is_none());
+        assert!(editor_command(Some("'unclosed"), None, None, Some(3), p).is_none());
+    }
+
+    #[test]
+    fn editor_command_adds_a_line_only_when_given() {
+        let p = Path::new("/conf.json");
+        let (_, args) = editor_command(Some("nvim"), None, None, None, p).unwrap();
+        assert_eq!(args, vec!["/conf.json"]);
+        let (_, args) = editor_command(Some("nvim"), None, None, Some(9), p).unwrap();
+        assert_eq!(args, vec!["+9", "/conf.json"]);
     }
 
     #[test]

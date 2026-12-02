@@ -184,6 +184,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::DagList => vec![
             hint("⏎", "open", "open the DAG, or show an import error"),
             write_hint("p", "pause", "pause or unpause the DAG"),
+            write_hint("t", "trigger", "trigger a run of the DAG"),
             WEB,
             COPY_FOR_LLM,
             hint(
@@ -215,6 +216,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("L", "log", "open the log of the task"),
             hint("⏎", "open", "show the task, or pick a mapped instance"),
             write_hint("p", "pause", "pause or unpause the DAG"),
+            write_hint("t", "trigger", "trigger a run of the DAG"),
             hint(left_right, "run", "move between runs"),
             hint(up_down, "task", "move between tasks"),
             hint("c", "code", "show the DAG's source"),
@@ -569,6 +571,13 @@ mod tests {
     }
 
     #[test]
+    fn t_follows_p_on_the_list_and_the_dag_view() {
+        let trigger = write_hint("t", "trigger", "trigger a run of the DAG");
+        assert_eq!(screen_keys(ScreenKind::DagList, false)[2], trigger);
+        assert_eq!(screen_keys(ScreenKind::DagView, false)[3], trigger);
+    }
+
+    #[test]
     fn p_is_a_write_key_on_the_list_and_the_dag_view() {
         let list = screen_keys(ScreenKind::DagList, false);
         assert_eq!(list[1].keys, "p");
@@ -578,8 +587,8 @@ mod tests {
         assert!(view[2].writes);
         for kind in ALL {
             for k in screen_keys(kind, false) {
-                let expected =
-                    k.keys == "p" && matches!(kind, ScreenKind::DagList | ScreenKind::DagView);
+                let expected = matches!(k.keys, "p" | "t")
+                    && matches!(kind, ScreenKind::DagList | ScreenKind::DagView);
                 assert_eq!(k.writes, expected, "{kind:?} {}", k.keys);
             }
         }
@@ -590,7 +599,7 @@ mod tests {
         let keys = screen_keys(ScreenKind::DagList, false);
         assert_eq!(shown(keys.clone(), true), keys);
         let read_only = shown(keys.clone(), false);
-        assert_eq!(read_only.len(), keys.len() - 1);
+        assert_eq!(read_only.len(), keys.len() - 2);
         assert!(read_only.iter().all(|k| !k.writes));
     }
 

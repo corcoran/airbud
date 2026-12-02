@@ -29,6 +29,6 @@ expression: "draw(&m, 120, 30)"
 │                                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ ⏎ open  p pause  W web UI  Y copy for LLM  / search  ↑↓ move  Tab next tag  # tags  T local tags  P paused           │
-│ r recheck  S startup  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit                              │
+│ ⏎ open  p pause  t trigger  W web UI  Y copy for LLM  / search  ↑↓ move  Tab next tag  # tags  T local tags          │
+│ P paused  r recheck  S startup  │  1-4 tabs  i instance  I instances  z time zone  ? help  q quit                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

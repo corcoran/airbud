@@ -56,6 +56,10 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::actions::paused_set(model, r.instance, *dag);
             return;
         }
+        ResponseBody::Triggered { dag_id, run } => {
+            crate::handlers::trigger::triggered(model, r.instance, &dag_id, *run);
+            return;
+        }
         body => Response {
             instance: r.instance,
             body,
@@ -67,14 +71,21 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     // A write's failure is its own toast. It never reaches the banner or `stale`.
     if let ResponseBody::Error { request, error } = &r.body
-        && crate::logic::actions::write_action(request).is_some()
+        && let Some((action, _)) = crate::logic::actions::write_action(request)
     {
-        crate::handlers::actions::write_failed(model, r.instance, request, error);
+        if action == crate::logic::actions::Action::Trigger {
+            crate::handlers::trigger::trigger_failed(model, r.instance, request, error);
+        } else {
+            crate::handlers::actions::write_failed(model, r.instance, request, error);
+        }
         return;
     }
     let selected = r.instance == model.selected;
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
+        if let RequestKey::DagDetails(dag_id) = request {
+            crate::handlers::trigger::details_failed(model, r.instance, dag_id, error);
+        }
     }
     if let ResponseBody::Checked(report) = &r.body {
         crate::handlers::errors::note_check_failure(model, r.instance, report);
@@ -256,6 +267,7 @@ pub fn apply(model: &mut Model, r: Response) {
     let older_page = update_instance(model, r, background);
     if let Some((instance, details)) = details_seen {
         crate::handlers::actions::details_arrived(model, instance, &details);
+        crate::handlers::trigger::details_arrived(model, instance, &details);
     }
     if let Some(ti) = ti_seen {
         crate::handlers::log::note_ti(model, &ti);

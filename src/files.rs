@@ -61,6 +61,24 @@ fn create_temp(temp: &Path, mode: u32) -> std::io::Result<std::fs::File> {
 
 /// Copies the file to the same name plus `.bak` beside it. A symlink is followed, so the copy
 /// sits next to the file it points to.
+/// Writes `text` to a new file in `dir` that only the owner can read, and keeps it.
+pub fn write_private(
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+    text: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(suffix)
+        .tempfile_in(dir)?;
+    file.write_all(text.as_bytes())?;
+    let (_, path) = file.keep().map_err(|e| e.error)?;
+    Ok(path)
+}
+
 pub fn backup(path: &Path) -> anyhow::Result<()> {
     let resolved =
         std::fs::canonicalize(path).with_context(|| format!("Couldn't find {}", path.display()))?;

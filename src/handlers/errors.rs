@@ -92,6 +92,17 @@ pub fn note_write_failure(
     error: &ClientError,
     text: String,
 ) {
+    record_write_failure(model, instance, request, error);
+    model.ui.toasts.push(Toast::error(text));
+}
+
+/// Puts a failed write on the errors page, with its short phrase only.
+pub fn record_write_failure(
+    model: &mut Model,
+    instance: usize,
+    request: &RequestKey,
+    error: &ClientError,
+) {
     let what = describe(request);
     let why = reason(error);
     let name = model
@@ -104,7 +115,6 @@ pub fn note_write_failure(
         .errors
         .record(now, instance, what, why, transient(error))
         .toasted_at = Some(now);
-    model.ui.toasts.push(Toast::error(text));
 }
 
 /// Records a failed instance check. The startup panel and the banner already

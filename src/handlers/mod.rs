@@ -15,6 +15,7 @@ pub mod switch;
 pub mod tags;
 pub mod terminal;
 pub mod today;
+pub mod trigger;
 pub mod varconn;
 pub mod web;
 pub mod week;

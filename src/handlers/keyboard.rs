@@ -4,7 +4,7 @@ use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
 use crate::handlers::{
-    actions, code, dag_filter, details, llm, log, login, search, today, varconn, web, week,
+    actions, code, dag_filter, details, llm, log, login, search, today, trigger, varconn, web, week,
 };
 use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
@@ -45,11 +45,18 @@ fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if is_ctrl_c(key) {
         return KeyOutcome::Quit;
     }
-    // A pause dialog judges every key with its modifiers, before the Ctrl
-    // mapping and `second_g` below change or drop it
-    if matches!(model.ui.dialog, Some(Dialog::Pause(_))) {
-        actions::pause_key(model, key);
-        return KeyOutcome::Continue;
+    // A pause dialog or trigger form judges every key with its modifiers,
+    // before the Ctrl mapping and `second_g` below change or drop it
+    match model.ui.dialog {
+        Some(Dialog::Pause(_)) => {
+            actions::pause_key(model, key);
+            return KeyOutcome::Continue;
+        }
+        Some(Dialog::Trigger(_)) => {
+            trigger::trigger_key(model, key);
+            return KeyOutcome::Continue;
+        }
+        _ => {}
     }
     // An open search box goes first: the Ctrl mapping and `second_g`
     // below would eat its Ctrl-U, Ctrl-W and `g`
@@ -227,6 +234,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('Y') if list_active || in_details => llm::start(model),
         KeyCode::Char('p') if list_active || in_details => actions::open_pause(model),
+        KeyCode::Char('t') if list_active || in_details => trigger::open_trigger(model),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -436,7 +444,7 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
         Some(Dialog::TagList { .. }) => tag_list_key(model, code),
         Some(Dialog::TagEdit { .. }) => tag_edit_key(model, code),
         // `handle_key` gives a pause dialog its keys first
-        Some(Dialog::Pause(_)) | None => {}
+        Some(Dialog::Pause(_) | Dialog::Trigger(_)) | None => {}
     }
 }
 
@@ -2551,6 +2559,56 @@ mod tests {
             Some(Dialog::Pause(d)) => Some(d.dag_id.as_str()),
             _ => None,
         }
+    }
+
+    #[test]
+    fn t_reaches_the_trigger_handler_on_the_list_and_the_dag_view() {
+        let trigger_dag = |m: &Model| match &m.ui.dialog {
+            Some(Dialog::Trigger(f)) => Some(f.dag_id.clone()),
+            _ => None,
+        };
+        let mut m = connected(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Char('t'));
+        assert_eq!(trigger_dag(&m).as_deref(), Some("a2"));
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Continue);
+        assert_eq!(
+            trigger_dag(&m).as_deref(),
+            Some("a2"),
+            "the form has the keys"
+        );
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.ui.dialog, None);
+        press(&mut m, KeyCode::Enter);
+        assert!(matches!(m.nav.base(), Screen::DagDetails { dag_id, .. } if dag_id == "a2"));
+        press(&mut m, KeyCode::Char('t'));
+        assert_eq!(trigger_dag(&m).as_deref(), Some("a2"));
+    }
+
+    #[test]
+    fn t_on_today_and_on_the_log_is_not_trigger() {
+        let mut m = connected(false);
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Char('t'));
+        assert!(
+            !matches!(m.ui.dialog, Some(Dialog::Trigger(_))),
+            "Today keeps t"
+        );
+        let mut m = connected(false);
+        m.nav.push(Screen::TaskLog {
+            key: crate::airflow::client::TiKey {
+                dag_id: "a2".into(),
+                run_id: "r".into(),
+                task_id: "t".into(),
+                map_index: None,
+            },
+            try_number: 1,
+        });
+        press(&mut m, KeyCode::Char('t'));
+        assert!(
+            !matches!(m.ui.dialog, Some(Dialog::Trigger(_))),
+            "the log keeps t"
+        );
     }
 
     #[test]

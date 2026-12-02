@@ -6,6 +6,8 @@ pub const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
 pub const TOAST_INFO: Style = Style::new().fg(Color::Cyan);
 pub const TOAST_ERROR: Style = Style::new().fg(Color::Red);
 pub const WARNING: Style = Style::new().fg(Color::Yellow);
+/// A line in a form that says what is wrong.
+pub const ERROR: Style = Style::new().fg(Color::Red);
 pub const OK: Style = Style::new().fg(Color::Green);
 pub const GRAY: Color = Color::Indexed(244);
 pub const SECONDARY: Style = Style::new().fg(GRAY);

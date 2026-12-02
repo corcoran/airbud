@@ -11,13 +11,11 @@ use crate::logic::dag_list::ListRow;
 use crate::model::{Dialog, InstanceStatus, Model, PauseDialog, Screen, Toast};
 use crate::services::instance::{Request, RequestKey};
 
-/// `p` on the DAG list or the DAG view. Opens the dialog for the selected
-/// DAG, or says in a toast why it can't.
-pub fn open_pause(model: &mut Model) {
+/// The selected instance and the DAG a write key acts on, after the checks
+/// every write makes. A refused check says why in a toast and gives `None`.
+pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
     let index = model.selected;
-    let Some(instance) = model.instances.get(index) else {
-        return;
-    };
+    let instance = model.instances.get(index)?;
     let name = &instance.name;
     let refusal = if instance.read_only {
         Some("This instance is read-only.".to_string())
@@ -30,7 +28,7 @@ pub fn open_pause(model: &mut Model) {
     };
     if let Some(text) = refusal {
         model.ui.toasts.push(Toast::info(text));
-        return;
+        return None;
     }
     let dag_id = match model.nav.base() {
         Screen::DagDetails { dag_id, .. } => dag_id.clone(),
@@ -41,16 +39,29 @@ pub fn open_pause(model: &mut Model) {
                     .ui
                     .toasts
                     .push(Toast::info("This row is a broken file, not a DAG."));
-                return;
+                return None;
             }
-            None => return,
+            None => return None,
         },
     };
-    let Some(dag) = instance.dags.iter().find(|d| d.dag_id == dag_id) else {
+    if !instance.dags.iter().any(|d| d.dag_id == dag_id) {
         model
             .ui
             .toasts
             .push(Toast::info("The DAG list doesn't have this DAG yet."));
+        return None;
+    }
+    Some((index, dag_id))
+}
+
+/// `p` on the DAG list or the DAG view. Opens the dialog for the selected
+/// DAG, or says in a toast why it can't.
+pub fn open_pause(model: &mut Model) {
+    let Some((index, dag_id)) = write_target(model) else {
+        return;
+    };
+    let instance = &model.instances[index];
+    let Some(dag) = instance.dags.iter().find(|d| d.dag_id == dag_id) else {
         return;
     };
     let pause = !dag.is_paused;
@@ -167,14 +178,17 @@ pub fn details_arrived(model: &mut Model, instance: usize, details: &DagDetails)
     }
 }
 
-/// `text` with " on <instance>" before its final full stop, when the
-/// instance isn't the selected one.
-fn placed(model: &Model, instance: usize, text: String) -> String {
+/// `text` with " on <instance>" when the instance isn't the selected one:
+/// before the first ": " when there is one, else before the final full stop.
+pub(crate) fn placed(model: &Model, instance: usize, text: String) -> String {
     match model.instances.get(instance) {
-        Some(i) if instance != model.selected => {
-            let body = text.strip_suffix('.').unwrap_or(&text);
-            format!("{body} on {}.", i.name)
-        }
+        Some(i) if instance != model.selected => match text.split_once(": ") {
+            Some((head, tail)) => format!("{head} on {}: {tail}", i.name),
+            None => {
+                let body = text.strip_suffix('.').unwrap_or(&text);
+                format!("{body} on {}.", i.name)
+            }
+        },
         _ => text,
     }
 }
@@ -189,7 +203,7 @@ fn close_dialog(model: &mut Model, instance: usize, dag_id: &str) {
 }
 
 /// Reloads the instance's DAG list, and the DAG's view when it is on screen.
-fn refresh(model: &mut Model, instance: usize, dag_id: &str) {
+pub(crate) fn refresh(model: &mut Model, instance: usize, dag_id: &str) {
     model.send_to(instance, Request::RefreshDagList);
     let open = instance == model.selected
         && matches!(model.nav.base(), Screen::DagDetails { dag_id: d, .. } if d == dag_id);
@@ -199,7 +213,7 @@ fn refresh(model: &mut Model, instance: usize, dag_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::airflow::client::ClientError;
     use crate::airflow::types::{Dag, DagDetails};
@@ -219,20 +233,20 @@ mod tests {
 
     const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
 
-    fn yaml(production: bool, read_only: bool) -> String {
+    pub(crate) fn yaml(production: bool, read_only: bool) -> String {
         format!(
             "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    production: {production}\n    read_only: {read_only}\n  - name: other\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n"
         )
     }
 
-    fn dag(id: &str, paused: bool) -> Dag {
+    pub(crate) fn dag(id: &str, paused: bool) -> Dag {
         serde_json::from_value(serde_json::json!({
             "dag_id": id, "is_paused": paused, "fileloc": format!("/{id}.py"), "file_token": "t",
         }))
         .unwrap()
     }
 
-    fn details(id: &str, paused: bool, catchup: Option<bool>) -> DagDetails {
+    pub(crate) fn details(id: &str, paused: bool, catchup: Option<bool>) -> DagDetails {
         serde_json::from_value(serde_json::json!({
             "dag_id": id, "is_paused": paused, "fileloc": format!("/{id}.py"), "file_token": "t",
             "catchup": catchup,
@@ -242,7 +256,7 @@ mod tests {
 
     /// Two connected instances, `demo` and `other`, each with DAG `a`
     /// (not paused) and DAG `p` (paused). `demo` is selected, the cursor on `a`.
-    fn model_with(production: bool, read_only: bool) -> Model {
+    pub(crate) fn model_with(production: bool, read_only: bool) -> Model {
         let config = Config::from_yaml(&yaml(production, read_only), &|_| None).unwrap();
         let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
         for instance in &mut m.instances {
@@ -257,19 +271,19 @@ mod tests {
         m
     }
 
-    fn model() -> Model {
+    pub(crate) fn model() -> Model {
         model_with(false, false)
     }
 
     /// Puts the list cursor on the first row `pick` accepts.
-    fn select_row(m: &mut Model, pick: impl Fn(&ListRow) -> bool) {
+    pub(crate) fn select_row(m: &mut Model, pick: impl Fn(&ListRow) -> bool) {
         let rows: Vec<ListRow> = m.dag_rows().into_iter().flat_map(|(_, r)| r).collect();
         let at = rows.iter().position(pick).expect("a matching row");
         *m.nav.list_mut().0 = at;
         m.ui.selected_dag = Some(rows[at].key().to_string());
     }
 
-    fn select(m: &mut Model, dag_id: &str) {
+    pub(crate) fn select(m: &mut Model, dag_id: &str) {
         select_row(m, |r| r.key() == dag_id);
     }
 
@@ -280,18 +294,18 @@ mod tests {
         }
     }
 
-    fn feed(m: &mut Model, instance: usize, body: ResponseBody) {
+    pub(crate) fn feed(m: &mut Model, instance: usize, body: ResponseBody) {
         apply(m, Response { instance, body });
     }
 
-    fn toasts(m: &Model) -> Vec<(String, ToastKind)> {
+    pub(crate) fn toasts(m: &Model) -> Vec<(String, ToastKind)> {
         m.ui.toasts
             .iter()
             .map(|t| (t.message.clone(), t.kind))
             .collect()
     }
 
-    fn info(text: &str) -> Vec<(String, ToastKind)> {
+    pub(crate) fn info(text: &str) -> Vec<(String, ToastKind)> {
         vec![(text.to_string(), ToastKind::Info)]
     }
 
@@ -310,7 +324,7 @@ mod tests {
     }
 
     /// The instances a foreground `RefreshDagList` went to.
-    fn refreshes(m: &Model) -> Vec<usize> {
+    pub(crate) fn refreshes(m: &Model) -> Vec<usize> {
         m.outbox
             .iter()
             .filter_map(|c| match c {
@@ -324,7 +338,7 @@ mod tests {
     }
 
     /// Every foreground `LoadDagDetails`: `(instance, dag id)`.
-    fn details_asked(m: &Model) -> Vec<(usize, String)> {
+    pub(crate) fn details_asked(m: &Model) -> Vec<(usize, String)> {
         m.outbox
             .iter()
             .filter_map(|c| match c {

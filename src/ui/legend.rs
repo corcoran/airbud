@@ -44,6 +44,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Dialog::TagEdit { input: Some(_), .. } => "⏎ add  Esc cancel".into(),
             Dialog::TagEdit { .. } => "a add  d remove  ↑↓ move  Esc save".into(),
             Dialog::Pause(d) => crate::ui::dialogs::pause_hint(d).trim().to_string().into(),
+            Dialog::Trigger(t) => crate::ui::dialogs::trigger_legend(t).into(),
         }
     } else {
         let kind = ScreenKind::of(model);
@@ -307,7 +308,7 @@ mod tests {
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);
         assert!(
-            rows[0].starts_with("⏎ open  p pause  W web UI  Y copy for LLM"),
+            rows[0].starts_with("⏎ open  p pause  t trigger  W web UI"),
             "{rows:?}"
         );
     }
@@ -329,6 +330,18 @@ mod tests {
         let mut m = model();
         m.instances[0].read_only = read_only;
         m
+    }
+
+    #[test]
+    fn read_only_hides_t_too() {
+        for (read_only, shown) in [(true, false), (false, true)] {
+            let mut m = read_only_model(read_only);
+            let keys = keys_box(&m, 160, 24).join(" ");
+            assert_eq!(keys.contains("t trigger"), shown, "{keys}");
+            m.nav.push(crate::model::Screen::Help);
+            let out = render_to_string(100, 30, |f| crate::ui::render(f, &m));
+            assert_eq!(out.contains("trigger a run of the DAG"), shown, "{out}");
+        }
     }
 
     #[test]

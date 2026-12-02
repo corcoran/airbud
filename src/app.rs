@@ -127,6 +127,27 @@ fn run_child(program: &str, args: &[String]) -> io::Result<std::process::ExitSta
     Command::new(program).args(args).status()
 }
 
+/// The edited file's text once the editor has exited cleanly, or why there is
+/// none. The file is deleted either way.
+fn read_back(
+    path: &std::path::Path,
+    program: &str,
+    result: io::Result<std::process::ExitStatus>,
+) -> Result<String, String> {
+    let text = match result {
+        Err(err) => Err(format!("Couldn't start {program}: {err}.")),
+        Ok(status) if !status.success() => Err(format!(
+            "{program} exited with an error. The conf is unchanged."
+        )),
+        Ok(_) => std::fs::read_to_string(path)
+            .map_err(|err| format!("Couldn't read the edited conf: {err}.")),
+    };
+    if let Err(err) = std::fs::remove_file(path) {
+        debug_log(&format!("could not remove {}: {err}", path.display()));
+    }
+    text
+}
+
 /// One slot per instance. An instance whose client can't be built has no
 /// worker and shows the failure in the startup panel.
 fn spawn_workers(
@@ -395,12 +416,13 @@ fn handle_keys(
         match event {
             Event::Key(key) => {
                 debug_log(&format!("key: {key:?}"));
-                let confirming = asks_to_confirm(model);
+                let before = confirm_step(model);
                 if handle_key(model, key) == KeyOutcome::Quit {
                     return Ok(KeyOutcome::Quit);
                 }
                 after(model);
-                if !confirming && asks_to_confirm(model) {
+                let now = confirm_step(model);
+                if now.is_some() && now != before {
                     while next()?.is_some() {}
                     return Ok(KeyOutcome::Continue);
                 }
@@ -411,7 +433,9 @@ fn handle_keys(
                 }
             }
             Event::Paste(text) => {
-                search::paste(model, &text);
+                if !crate::handlers::trigger::paste(model, &text) {
+                    search::paste(model, &text);
+                }
                 after(model);
             }
             _ => {}
@@ -426,9 +450,20 @@ fn handle_keys(
     }
 }
 
-/// True while a dialog that sends a write on a key is open.
-fn asks_to_confirm(model: &Model) -> bool {
-    matches!(model.ui.dialog, Some(Dialog::Pause(_)))
+/// Which step of a write is on screen and waiting for a key that can send it,
+/// or `None`. A key that brings up a new step ends the batch, so no key typed
+/// ahead can confirm a step that has not been drawn yet.
+fn confirm_step(model: &Model) -> Option<u8> {
+    use crate::model::ui::TriggerStage;
+    match &model.ui.dialog {
+        Some(Dialog::Pause(d)) if !d.sending => Some(1),
+        Some(Dialog::Trigger(f)) => match f.stage {
+            TriggerStage::Editing => Some(2),
+            TriggerStage::Summary => Some(3),
+            TriggerStage::Sending => None,
+        },
+        _ => None,
+    }
 }
 
 /// Leaves the alternate screen and raw mode, runs `f`, and restores both
@@ -566,6 +601,16 @@ where
                 debug_log(&format!("Tail {command} -> {result:?}"));
                 crate::handlers::log::tail_finished(model, result);
             }
+            TerminalRequest::EditFile {
+                path,
+                program,
+                args,
+            } => {
+                let result = with_terminal_handed_over(terminal, || run_child(&program, &args))?;
+                debug_log(&format!("EditFile: {program} {args:?} -> {result:?}"));
+                let text = read_back(&path, &program, result);
+                crate::handlers::trigger::edited(model, text);
+            }
         }
     }
     Ok(())
@@ -574,6 +619,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edited_file_is_read_back_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conf.json");
+        std::fs::write(&path, "{}").unwrap();
+        let status = Command::new("sh")
+            .args(["-c", "printf '{\"a\": 1}' > \"$1\"", "sh"])
+            .arg(&path)
+            .status();
+        assert_eq!(read_back(&path, "sh", status).unwrap(), r#"{"a": 1}"#);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_editor_that_fails_or_cannot_start_leaves_the_conf_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conf.json");
+        std::fs::write(&path, "{}").unwrap();
+        let status = Command::new("sh").args(["-c", "exit 1"]).status();
+        assert_eq!(
+            read_back(&path, "vim", status).unwrap_err(),
+            "vim exited with an error. The conf is unchanged."
+        );
+        assert!(!path.exists());
+        std::fs::write(&path, "{}").unwrap();
+        let missing = Command::new("/no/such/editor").status();
+        let err = read_back(&path, "/no/such/editor", missing).unwrap_err();
+        assert!(err.starts_with("Couldn't start /no/such/editor"), "{err}");
+        assert!(!path.exists());
+    }
     use std::os::unix::process::ExitStatusExt;
 
     mod key_batch {
@@ -713,6 +789,66 @@ mod tests {
                     )
                 })
                 .count()
+        }
+
+        #[test]
+        fn enter_then_y_typed_ahead_on_production_never_sends() {
+            let mut m = connected(true);
+            let dag_id = m.selected_dag_id().unwrap();
+            m.instances[0]
+                .details
+                .entry(dag_id.clone())
+                .or_default()
+                .details = Some(
+                serde_json::from_value(serde_json::json!({
+                    "dag_id": dag_id, "is_paused": false, "fileloc": "/a.py",
+                    "file_token": "t", "params": {},
+                }))
+                .unwrap(),
+            );
+            run(&mut m, key(KeyCode::Char('t')), &mut VecDeque::new());
+            let mut rest = VecDeque::from([Event::Key(key(KeyCode::Char('y')))]);
+            run(&mut m, key(KeyCode::Enter), &mut rest);
+            match &m.ui.dialog {
+                Some(crate::model::Dialog::Trigger(f)) => assert_eq!(
+                    f.stage,
+                    crate::model::ui::TriggerStage::Summary,
+                    "the summary waits to be seen"
+                ),
+                other => panic!("no trigger form: {other:?}"),
+            }
+            assert!(!m.instances[0].write_in_flight);
+            assert!(rest.is_empty(), "the y typed ahead is dropped");
+        }
+
+        #[test]
+        fn t_then_enter_typed_ahead_never_sends() {
+            let mut m = connected(false);
+            let mut rest = VecDeque::from([
+                Event::Key(key(KeyCode::Enter)),
+                Event::Key(key(KeyCode::Char('y'))),
+            ]);
+            run(&mut m, key(KeyCode::Char('t')), &mut rest);
+            assert!(matches!(
+                m.ui.dialog,
+                Some(crate::model::Dialog::Trigger(_))
+            ));
+            assert!(!m.instances[0].write_in_flight);
+            assert!(rest.is_empty(), "the waiting events are dropped");
+            let triggers = m
+                .outbox
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        WorkerCommand::Send {
+                            request: crate::services::instance::Request::Trigger { .. },
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(triggers, 0);
         }
 
         #[test]
