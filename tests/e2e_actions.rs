@@ -1,6 +1,6 @@
 #![cfg(feature = "e2e")]
 //! Needs the demo Airflow: run `demo/up.sh` first. Writes only to `write_pause`,
-//! `write_trigger` and `write_clear`, and deletes the runs it makes.
+//! `write_trigger`, `write_clear` and `write_clear_wide`, and deletes the runs it makes.
 
 use std::path::Path;
 use std::time::Duration;
@@ -328,6 +328,11 @@ const CLEAR_DAG: &str = "write_clear";
 
 /// Starts a `write_clear` run and waits for it to fail: `load` always does.
 fn failed_clear_run() -> String {
+    failed_run(CLEAR_DAG)
+}
+
+/// Starts a run of `dag_id` and waits for it to fail.
+fn failed_run(dag_id: &str) -> String {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let c = client();
@@ -337,12 +342,12 @@ fn failed_clear_run() -> String {
             note: None,
         };
         let run = V1Writer::sharing(&c)
-            .trigger(CLEAR_DAG, &empty)
+            .trigger(dag_id, &empty)
             .await
             .unwrap()
             .dag_run_id;
         for _ in 0..90 {
-            let state = c.dag_run(CLEAR_DAG, &run).await.unwrap().state;
+            let state = c.dag_run(dag_id, &run).await.unwrap().state;
             if format!("{state:?}") == "Failed" {
                 return run;
             }
@@ -378,7 +383,12 @@ fn wait_for_second_try(run_id: &str) {
 
 /// Opens `write_clear`'s view and waits for its runs.
 fn open_clear_dag(tui: &mut Tui) {
-    select_dag(tui, CLEAR_DAG);
+    open_dag_view(tui, CLEAR_DAG);
+}
+
+/// Opens the view of `dag_id` and waits for its runs.
+fn open_dag_view(tui: &mut Tui, dag_id: &str) {
+    select_dag(tui, dag_id);
     tui.send("Enter").unwrap();
     tui.wait_for_grid_runs(WAIT).unwrap();
 }
@@ -448,4 +458,32 @@ fn read_only_hides_x_and_says_so() {
     tui.send("Right x").unwrap();
     tui.wait_for("This instance is read-only.", WAIT).unwrap();
     assert!(!tui.screen().contains("Clear on"));
+}
+
+const WIDE_DAG: &str = "write_clear_wide";
+
+#[test]
+#[ignore]
+fn clearing_every_task_of_a_wide_run_warns_about_the_ones_that_succeeded() {
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _runs = DeleteNewRuns::new(WIDE_DAG);
+    failed_run(WIDE_DAG);
+    let mut tui = spawn("actions-clear-wide");
+    open_dag_view(&mut tui, WIDE_DAG);
+    move_to(&mut tui, "Right", "┌ Run ");
+    tui.send("x").unwrap();
+    tui.wait_for("These 2 tasks will run again:", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.contains("load_customers") && screen.contains("report"),
+        "{screen}"
+    );
+    assert!(!screen.contains("already succeeded"), "{screen}");
+    tui.send("2").unwrap();
+    tui.wait_for("These 8 tasks will run again:", WAIT).unwrap();
+    tui.wait_for("notify ×3", WAIT).unwrap();
+    tui.wait_for("already succeeded", WAIT).unwrap();
+    tui.send("y").unwrap();
+    tui.wait_for("Cleared 8 tasks in write_clear_wide.", WAIT)
+        .unwrap();
 }
