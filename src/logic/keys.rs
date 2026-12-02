@@ -215,13 +215,21 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
                 "open run",
                 "open the latest or running run of that DAG",
             ),
-            hint(up_down, "rows", "move between DAGs"),
+            hint(
+                up_down,
+                "rows",
+                "move between DAGs (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+            ),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
         ScreenKind::Week => vec![
             hint(left_right, "day", "move between days"),
             WEB,
-            hint(up_down, "row", "move between DAGs"),
+            hint(
+                up_down,
+                "row",
+                "move between DAGs (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+            ),
             hint("t", "today", "go to today"),
             hint("Tab", "timeline", "switch to the timeline view"),
             hint("⏎", "open", "open the run on that day"),
@@ -542,6 +550,8 @@ mod tests {
             ScreenKind::Code,
             ScreenKind::Variables,
             ScreenKind::Connections,
+            ScreenKind::Today,
+            ScreenKind::Week,
         ] {
             let keys = screen_keys(kind, false);
             assert!(keys.iter().any(|k| k.help.contains("gg/G")), "{kind:?}");

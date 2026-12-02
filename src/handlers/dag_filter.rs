@@ -1,6 +1,7 @@
 //! The DAG list's filter: `/` and the keys typed into its box.
 
-use crate::handlers::keyboard::{Move, move_cursor};
+use crate::handlers::keyboard::move_cursor;
+use crate::logic::cursor::Step;
 use crate::model::Model;
 use crate::model::search::BoxKey;
 
@@ -19,8 +20,8 @@ pub fn key(model: &mut Model, result: BoxKey) {
             model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
         }
         BoxKey::Cancel => model.ui.selected_dag = model.ui.dag_search_return.clone(),
-        BoxKey::Up => move_cursor(model, Move::By(-1)),
-        BoxKey::Down => move_cursor(model, Move::By(1)),
+        BoxKey::Up => move_cursor(model, Step::Up),
+        BoxKey::Down => move_cursor(model, Step::Down),
         BoxKey::Keep | BoxKey::Ignored => {}
     }
     model.sync_list_selection();

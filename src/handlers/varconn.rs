@@ -9,7 +9,9 @@ use crossterm::event::KeyCode;
 
 use crate::airflow::client::ClientError;
 use crate::airflow::types::{Connection, Variable};
+use crate::handlers::keyboard::list_step;
 use crate::logic::banner::{Target, panel_banner};
+use crate::logic::cursor::{self, Step};
 use crate::logic::secrets::should_hide;
 use crate::logic::varconn::one_line;
 use crate::model::{
@@ -34,23 +36,11 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Esc | KeyCode::Char('q' | '1'..='4') if !detail => return false,
         _ => {}
     }
-    let vim = model.ui.vim_mode;
     let page = model.ui.page(match model.varconn.height.get() {
         0 => PAGE,
         rows => rows.saturating_sub(1).max(1),
-    }) as isize;
-    let movement = match code {
-        KeyCode::Up => Some(Step::By(-1)),
-        KeyCode::Down => Some(Step::By(1)),
-        KeyCode::Char('k') if vim => Some(Step::By(-1)),
-        KeyCode::Char('j') if vim => Some(Step::By(1)),
-        KeyCode::PageUp => Some(Step::By(-page)),
-        KeyCode::PageDown => Some(Step::By(page)),
-        KeyCode::Home => Some(Step::Top),
-        KeyCode::End | KeyCode::Char('G') => Some(Step::Bottom),
-        _ => None,
-    };
-    if let Some(step) = movement {
+    });
+    if let Some(step) = list_step(code, model.ui.vim_mode, page) {
         if detail {
             scroll_detail(model, step);
         } else {
@@ -66,20 +56,6 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         _ => {}
     }
     true
-}
-
-enum Step {
-    By(isize),
-    Top,
-    Bottom,
-}
-
-fn step_to(at: usize, last: usize, step: Step) -> usize {
-    match step {
-        Step::By(by) => at.saturating_add_signed(by).min(last),
-        Step::Top => 0,
-        Step::Bottom => last,
-    }
 }
 
 fn row_count(model: &Model) -> usize {
@@ -103,12 +79,12 @@ fn row_count(model: &Model) -> usize {
 }
 
 fn move_selection(model: &mut Model, step: Step) {
-    let last = row_count(model).saturating_sub(1);
+    let rows = row_count(model);
     let (Screen::Variables { selected } | Screen::Connections { selected }) = model.nav.base_mut()
     else {
         return;
     };
-    let to = step_to(*selected, last, step);
+    let to = cursor::land(*selected, rows, step);
     if to != *selected {
         *selected = to;
         model.varconn.revealed = false;
@@ -120,9 +96,9 @@ fn scroll_detail(model: &mut Model, step: Step) {
         return;
     };
     let room = model.varconn.height.get().max(1);
-    let last = detail.line_count().saturating_sub(room);
+    let tops = detail.line_count().saturating_sub(room) + 1;
     let scroll = detail.scroll_mut();
-    *scroll = step_to(*scroll, last, step);
+    *scroll = cursor::scroll(*scroll, tops, step);
 }
 
 fn selected(model: &Model) -> usize {
@@ -404,7 +380,7 @@ mod tests {
         assert!(!m.varconn.revealed, "going back does not bring it back");
         press(&mut m, KeyCode::Home);
         ch(&mut m, 'r');
-        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Home);
         assert!(m.varconn.revealed, "at the first row nothing moved");
     }
 
@@ -629,10 +605,42 @@ mod tests {
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 10 });
         press(&mut m, KeyCode::End);
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 39 });
-        press(&mut m, KeyCode::Down);
-        assert_eq!(*m.nav.base(), Screen::Variables { selected: 39 });
         press(&mut m, KeyCode::Home);
         assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+        ch(&mut m, 'G');
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 39 });
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_lists() {
+        let mut m = with_variables();
+        press(&mut m, KeyCode::Up);
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 2 });
+        press(&mut m, KeyCode::Down);
+        assert_eq!(*m.nav.base(), Screen::Variables { selected: 0 });
+
+        let mut m = with_connections();
+        press(&mut m, KeyCode::Up);
+        assert_eq!(*m.nav.base(), Screen::Connections { selected: 1 });
+        press(&mut m, KeyCode::Down);
+        assert_eq!(*m.nav.base(), Screen::Connections { selected: 0 });
+    }
+
+    #[test]
+    fn the_detail_scroll_stops_at_the_ends() {
+        let mut m = with_variables();
+        press(&mut m, KeyCode::End);
+        press(&mut m, KeyCode::Enter);
+        m.varconn.height.set(1);
+        let scroll = |m: &mut Model| *m.varconn.detail.as_mut().unwrap().scroll_mut();
+        let last = m.varconn.detail.as_ref().unwrap().line_count() - 1;
+        assert!(last > 0);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(scroll(&mut m), 0);
+        press(&mut m, KeyCode::End);
+        assert_eq!(scroll(&mut m), last);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(scroll(&mut m), last);
     }
 
     #[test]

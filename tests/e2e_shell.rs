@@ -397,6 +397,34 @@ fn instance_list_shows_every_instance() {
 }
 
 #[test]
+fn up_and_down_wrap_round_the_instance_list() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    tui.send("I").unwrap();
+    tui.wait_for("⏎ switch", WAIT).unwrap();
+    tui.send("Up Enter").unwrap();
+    tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
+    tui.send("I").unwrap();
+    tui.wait_for("⏎ switch", WAIT).unwrap();
+    tui.send("Down Enter").unwrap();
+    tui.wait_for("alpha ⚠ beta", WAIT).unwrap();
+}
+
+#[test]
+fn g_and_gg_jump_in_the_instance_list() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("127.0.0.1:18999 not answering", WAIT).unwrap();
+    tui.send("I").unwrap();
+    tui.wait_for("⏎ switch", WAIT).unwrap();
+    tui.send("G Enter").unwrap();
+    tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
+    tui.send("I").unwrap();
+    tui.wait_for("⏎ switch", WAIT).unwrap();
+    tui.send("g g Enter").unwrap();
+    tui.wait_for("alpha ⚠ beta", WAIT).unwrap();
+}
+
+#[test]
 fn w_opens_url_with_open_command() {
     let dir = std::env::temp_dir().join(format!(
         "airbud-e2e-open-{}-{}",

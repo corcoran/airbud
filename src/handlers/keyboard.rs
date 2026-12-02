@@ -6,6 +6,7 @@ use crate::handlers::switch::switch_instance;
 use crate::handlers::{
     code, dag_filter, details, llm, log, login, search, today, varconn, web, week,
 };
+use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
 use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
@@ -70,6 +71,8 @@ fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             KeyCode::Char('j') if vim => scroll.set(scroll.get().saturating_add(1)),
             KeyCode::PageUp => scroll.set(scroll.get().saturating_sub(page)),
             KeyCode::PageDown => scroll.set(scroll.get().saturating_add(page)),
+            KeyCode::Home => scroll.set(0),
+            KeyCode::End | KeyCode::Char('G') => scroll.set(usize::MAX),
             _ => {}
         }
         return KeyOutcome::Continue;
@@ -162,7 +165,10 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
     }
     let vim = model.ui.vim_mode;
-    let page = model.ui.page(PAGE as usize) as isize;
+    if list_active && let Some(step) = list_step(key.code, vim, model.ui.page(PAGE as usize)) {
+        move_cursor(model, step);
+        return KeyOutcome::Continue;
+    }
     let previous = model.selected.saturating_sub(1);
     let next = (model.selected + 1).min(count.saturating_sub(1));
     match key.code {
@@ -194,14 +200,6 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('c') if in_details => code::open(model),
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('Y') if list_active || in_details => llm::start(model),
-        KeyCode::Up if list_active => move_cursor(model, Move::By(-1)),
-        KeyCode::Down if list_active => move_cursor(model, Move::By(1)),
-        KeyCode::Char('k') if list_active && vim => move_cursor(model, Move::By(-1)),
-        KeyCode::Char('j') if list_active && vim => move_cursor(model, Move::By(1)),
-        KeyCode::PageUp if list_active => move_cursor(model, Move::By(-page)),
-        KeyCode::PageDown if list_active => move_cursor(model, Move::By(page)),
-        KeyCode::Home if list_active => move_cursor(model, Move::Top),
-        KeyCode::End | KeyCode::Char('G') if list_active => move_cursor(model, Move::Bottom),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -253,27 +251,32 @@ fn screen_key(model: &mut Model, code: KeyCode) -> bool {
 
 const PAGE: isize = 10;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Move {
-    By(isize),
-    Top,
-    Bottom,
+/// The move a key makes in a list: arrows, `j` and `k` in vim mode, the page
+/// keys, Home, End and `G`. `gg` arrives as Home.
+pub(crate) fn list_step(code: KeyCode, vim: bool, page: usize) -> Option<Step> {
+    let page = isize::try_from(page).unwrap_or(isize::MAX);
+    match code {
+        KeyCode::Up => Some(Step::Up),
+        KeyCode::Down => Some(Step::Down),
+        KeyCode::Char('k') if vim => Some(Step::Up),
+        KeyCode::Char('j') if vim => Some(Step::Down),
+        KeyCode::PageUp => Some(Step::Page(-page)),
+        KeyCode::PageDown => Some(Step::Page(page)),
+        KeyCode::Home => Some(Step::Top),
+        KeyCode::End | KeyCode::Char('G') => Some(Step::Bottom),
+        _ => None,
+    }
 }
 
-/// Moves the cursor, limited to the list.
-pub(crate) fn move_cursor(model: &mut Model, movement: Move) {
+/// Moves the cursor in the list.
+pub(crate) fn move_cursor(model: &mut Model, step: Step) {
     let rows: Vec<String> = model
         .dag_rows()
         .into_iter()
         .flat_map(|(_, rows)| rows.into_iter().map(|r| r.key().to_string()))
         .collect();
     let (selected, _) = model.nav.list_mut();
-    let last = rows.len().saturating_sub(1);
-    *selected = match movement {
-        Move::By(n) => selected.saturating_add_signed(n).min(last),
-        Move::Top => 0,
-        Move::Bottom => last,
-    };
+    *selected = cursor::land(*selected, rows.len(), step);
     model.ui.selected_dag = rows.get(*selected).cloned();
 }
 
@@ -421,24 +424,24 @@ fn scroll_text_dialog(model: &mut Model, code: KeyCode) {
         KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(last),
         KeyCode::PageUp => *scroll = scroll.saturating_sub(page),
         KeyCode::PageDown => *scroll = (*scroll + page).min(last),
+        KeyCode::Home => *scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => *scroll = last,
         _ => {}
     }
 }
 
 fn instances_key(model: &mut Model, code: KeyCode) {
-    let vim = model.ui.vim_mode;
+    let step = list_step(code, model.ui.vim_mode, model.ui.page(PAGE as usize));
+    let len = model.instances.len();
     let Some(Dialog::Instances { selected }) = &mut model.ui.dialog else {
         return;
     };
-    let last = model.instances.len().saturating_sub(1);
+    if let Some(step) = step {
+        *selected = cursor::land(*selected, len, step);
+        return;
+    }
     match code {
         KeyCode::Esc | KeyCode::Char('q' | 'I') => model.ui.dialog = None,
-        KeyCode::Up => *selected = selected.saturating_sub(1),
-        KeyCode::Down => *selected = (*selected + 1).min(last),
-        KeyCode::Char('k') if vim => *selected = selected.saturating_sub(1),
-        KeyCode::Char('j') if vim => *selected = (*selected + 1).min(last),
-        KeyCode::Home => *selected = 0,
-        KeyCode::End => *selected = last,
         KeyCode::Enter => {
             let index = *selected;
             model.ui.dialog = None;
@@ -493,22 +496,16 @@ fn open_tag_list(model: &mut Model) {
 }
 
 fn tag_list_key(model: &mut Model, code: KeyCode) {
-    let vim = model.ui.vim_mode;
-    let page = model.ui.page(PAGE as usize);
+    let step = list_step(code, model.ui.vim_mode, model.ui.page(PAGE as usize));
     let Some(Dialog::TagList { items, selected }) = &mut model.ui.dialog else {
         return;
     };
-    let last = items.len().saturating_sub(1);
+    if let Some(step) = step {
+        *selected = cursor::land(*selected, items.len(), step);
+        return;
+    }
     match code {
         KeyCode::Esc | KeyCode::Char('q' | '#') => model.ui.dialog = None,
-        KeyCode::Up => *selected = selected.saturating_sub(1),
-        KeyCode::Down => *selected = (*selected + 1).min(last),
-        KeyCode::Char('k') if vim => *selected = selected.saturating_sub(1),
-        KeyCode::Char('j') if vim => *selected = (*selected + 1).min(last),
-        KeyCode::PageUp => *selected = selected.saturating_sub(page),
-        KeyCode::PageDown => *selected = (*selected + page).min(last),
-        KeyCode::Home => *selected = 0,
-        KeyCode::End => *selected = last,
         KeyCode::Enter => {
             let tag = items.get(*selected).map(|(label, ..)| label.clone());
             model.ui.dialog = None;
@@ -541,6 +538,7 @@ fn open_tag_editor(model: &mut Model) {
 }
 
 fn tag_edit_key(model: &mut Model, code: KeyCode) {
+    let step = list_step(code, model.ui.vim_mode, model.ui.page(PAGE as usize));
     let Some(Dialog::TagEdit {
         dag_id,
         tags,
@@ -571,14 +569,16 @@ fn tag_edit_key(model: &mut Model, code: KeyCode) {
         }
         return;
     }
+    if let Some(step) = step {
+        *selected = cursor::land(*selected, tags.len(), step);
+        return;
+    }
     match code {
         KeyCode::Char('a') => *input = Some(String::new()),
         KeyCode::Char('d') | KeyCode::Delete if *selected < tags.len() => {
             tags.remove(*selected);
             *selected = (*selected).min(tags.len().saturating_sub(1));
         }
-        KeyCode::Up => *selected = selected.saturating_sub(1),
-        KeyCode::Down => *selected = (*selected + 1).min(tags.len().saturating_sub(1)),
         KeyCode::Esc => {
             let (dag_id, tags) = (dag_id.clone(), tags.clone());
             model.ui.dialog = None;
@@ -701,7 +701,6 @@ mod tests {
     fn enter_in_instance_list_switches() {
         let mut m = model(false);
         press(&mut m, KeyCode::Char('I'));
-        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         assert_eq!(m.ui.dialog, Some(Dialog::Instances { selected: 2 }));
@@ -1000,6 +999,145 @@ mod tests {
         assert_eq!(picked(&m), 1);
         press(&mut m, KeyCode::Char('k'));
         assert_eq!(picked(&m), 0);
+    }
+
+    /// The selected row of the open list dialog.
+    fn picked(m: &Model) -> usize {
+        match &m.ui.dialog {
+            Some(
+                Dialog::Instances { selected }
+                | Dialog::TagList { selected, .. }
+                | Dialog::TagEdit { selected, .. },
+            ) => *selected,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn gg(m: &mut Model) {
+        press(m, KeyCode::Char('g'));
+        press(m, KeyCode::Char('g'));
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_instance_list() {
+        let mut m = model(false);
+        press(&mut m, KeyCode::Char('I'));
+        press(&mut m, KeyCode::Up);
+        assert_eq!(picked(&m), 2);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_in_the_instance_list() {
+        let mut m = model(true);
+        press(&mut m, KeyCode::Char('I'));
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(picked(&m), 2);
+        gg(&mut m);
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_tag_list() {
+        let mut m = tagged();
+        press(&mut m, KeyCode::Char('#'));
+        let Some(Dialog::TagList { items, .. }) = &m.ui.dialog else {
+            panic!("{:?}", m.ui.dialog);
+        };
+        let last = items.len() - 1;
+        press(&mut m, KeyCode::Up);
+        assert_eq!(picked(&m), last);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_in_the_tag_list() {
+        let mut m = tagged();
+        m.ui.vim_mode = true;
+        press(&mut m, KeyCode::Char('#'));
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(picked(&m), 1);
+        gg(&mut m);
+        assert_eq!(picked(&m), 0);
+    }
+
+    fn editing_three_tags(vim: bool) -> Model {
+        let mut m = tagged();
+        m.ui.vim_mode = vim;
+        m.tags
+            .local
+            .set_exact("a1", vec!["x".into(), "y".into(), "z".into()]);
+        press(&mut m, KeyCode::Char('T'));
+        m
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_tag_editor() {
+        let mut m = editing_three_tags(false);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(picked(&m), 2);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn the_tag_editor_moves_with_j_k_g_and_gg_in_vim_mode() {
+        let mut m = editing_three_tags(true);
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(picked(&m), 1);
+        press(&mut m, KeyCode::Char('k'));
+        assert_eq!(picked(&m), 0);
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(picked(&m), 2);
+        gg(&mut m);
+        assert_eq!(picked(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_in_a_text_dialog() {
+        let mut m = loaded(true);
+        m.ui.dialog = Some(Dialog::Text {
+            title: "t".into(),
+            lines: (0..40).map(|i| i.to_string()).collect(),
+            scroll: 0,
+        });
+        let scroll = |m: &Model| match &m.ui.dialog {
+            Some(Dialog::Text { scroll, .. }) => *scroll,
+            other => panic!("{other:?}"),
+        };
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(scroll(&m), 39);
+        gg(&mut m);
+        assert_eq!(scroll(&m), 0);
+        press(&mut m, KeyCode::End);
+        assert_eq!(scroll(&m), 39);
+        press(&mut m, KeyCode::Home);
+        assert_eq!(scroll(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_in_the_help() {
+        let mut m = loaded(true);
+        press(&mut m, KeyCode::Char('?'));
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(m.ui.help_scroll.get(), usize::MAX, "drawing limits it");
+        gg(&mut m);
+        assert_eq!(m.ui.help_scroll.get(), 0);
+        press(&mut m, KeyCode::End);
+        assert_eq!(m.ui.help_scroll.get(), usize::MAX);
+        press(&mut m, KeyCode::Home);
+        assert_eq!(m.ui.help_scroll.get(), 0);
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_dag_list() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(cursor(&m), (3, Some("p".to_string())));
+        press(&mut m, KeyCode::Down);
+        assert_eq!(cursor(&m), (0, Some("a1".to_string())));
     }
 
     #[test]
@@ -1946,7 +2084,6 @@ mod tests {
             m.ui.dialog,
             Some(Dialog::TagList { selected: 0, .. })
         ));
-        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
         assert!(m.ui.dialog.is_none());

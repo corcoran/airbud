@@ -2,6 +2,8 @@
 
 use crossterm::event::KeyCode;
 
+use crate::handlers::keyboard::list_step;
+use crate::logic::cursor::{self, Step};
 use crate::logic::secrets::should_hide;
 use crate::model::{Model, Overlay, Toast};
 
@@ -98,23 +100,9 @@ pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
         return false;
     };
     let rows: Vec<i64> = model.mapped_refs().iter().map(|t| t.map_index).collect();
-    let last = rows.len().saturating_sub(1);
-    let at = at.min(last);
-    let page = model.ui.page(OVERLAY_PAGE) as isize;
-    let vim = model.ui.vim_mode;
-    let to = match code {
-        KeyCode::Up => Some(at.saturating_sub(1)),
-        KeyCode::Down => Some(at + 1),
-        KeyCode::Char('k') if vim => Some(at.saturating_sub(1)),
-        KeyCode::Char('j') if vim => Some(at + 1),
-        KeyCode::PageUp => Some(at.saturating_add_signed(-page)),
-        KeyCode::PageDown => Some(at.saturating_add_signed(page)),
-        KeyCode::Home => Some(0),
-        KeyCode::End | KeyCode::Char('G') => Some(last),
-        _ => None,
-    };
-    if let Some(to) = to {
-        model.ui.instance_list = Some(to.min(last));
+    let at = at.min(rows.len().saturating_sub(1));
+    if let Some(step) = list_step(code, model.ui.vim_mode, model.ui.page(OVERLAY_PAGE)) {
+        model.ui.instance_list = Some(cursor::land(at, rows.len(), step));
         return true;
     }
     match code {
@@ -193,16 +181,22 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
         Overlay::Rendered { .. } => model.rendered_fields().len(),
         Overlay::XcomValue { .. } | Overlay::Events => 0,
     };
-    let last = rows.saturating_sub(1);
-    let by = match code {
-        KeyCode::Up | KeyCode::Char('k') => -1,
-        KeyCode::Down | KeyCode::Char('j') => 1,
-        KeyCode::PageUp => -(model.ui.page(OVERLAY_PAGE) as isize),
-        KeyCode::PageDown => model.ui.page(OVERLAY_PAGE) as isize,
-        KeyCode::Home => isize::MIN / 2,
-        KeyCode::End => isize::MAX / 2,
-        _ => 0,
-    };
+    // `j` and `k` move here without vim mode too
+    if let Some(step) = list_step(code, true, model.ui.page(OVERLAY_PAGE)) {
+        model.ui.overlay = Some(match overlay {
+            Overlay::Xcom { selected } => Overlay::Xcom {
+                selected: cursor::land(selected, rows, step),
+            },
+            Overlay::Rendered { selected } => Overlay::Rendered {
+                selected: cursor::land(selected, rows, step),
+            },
+            Overlay::XcomValue { .. } | Overlay::Events => {
+                scroll(&model.ui.overlay_scroll, scroll_by(step));
+                overlay
+            }
+        });
+        return;
+    }
     match (&overlay, code) {
         (Overlay::XcomValue { key }, KeyCode::Esc | KeyCode::Char('q')) => {
             let selected = model
@@ -231,15 +225,18 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
         (Overlay::XcomValue { key }, KeyCode::Char('r')) if should_hide(key) => {
             model.ui.revealed.insert(format!("xcom/{key}"));
         }
-        (Overlay::Xcom { selected } | Overlay::Rendered { selected }, _) if by != 0 => {
-            let to = selected.saturating_add_signed(by).min(last);
-            model.ui.overlay = Some(match overlay {
-                Overlay::Xcom { .. } => Overlay::Xcom { selected: to },
-                _ => Overlay::Rendered { selected: to },
-            });
-        }
-        (_, _) if by != 0 => scroll(&model.ui.overlay_scroll, by),
         _ => {}
+    }
+}
+
+/// How far a step scrolls a view that drawing limits to its content.
+fn scroll_by(step: Step) -> isize {
+    match step {
+        Step::Up => -1,
+        Step::Down => 1,
+        Step::Page(by) => by,
+        Step::Top => isize::MIN / 2,
+        Step::Bottom => isize::MAX / 2,
     }
 }
 
@@ -505,6 +502,67 @@ mod tests {
         assert_eq!(m.ui.instance_list, Some(1));
         press(&mut m, KeyCode::Char('k'));
         assert_eq!(m.ui.instance_list, Some(0));
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_instance_list() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(m.ui.instance_list, Some(2));
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.instance_list, Some(0));
+    }
+
+    /// The rendered templates open on a task with two fields.
+    fn rendered_open() -> Model {
+        let mut m = model();
+        on_plain(&mut m);
+        let mut full = ti("plain", -1, "failed");
+        full.rendered_fields = Some(serde_json::json!({"sql": "select 1", "table": "t"}));
+        feed(&mut m, ResponseBody::Ti(Box::new(full)));
+        press(&mut m, KeyCode::Char('R'));
+        m
+    }
+
+    fn rendered_row(m: &Model) -> usize {
+        match m.ui.overlay {
+            Some(Overlay::Rendered { selected }) => selected,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_an_overlay_list() {
+        let mut m = rendered_open();
+        press(&mut m, KeyCode::Up);
+        assert_eq!(rendered_row(&m), 1);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(rendered_row(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_in_an_overlay_list() {
+        let mut m = rendered_open();
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(rendered_row(&m), 1);
+        press(&mut m, KeyCode::Char('g'));
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(rendered_row(&m), 0);
+    }
+
+    #[test]
+    fn g_scrolls_an_overlay_view_to_the_end_like_end() {
+        let mut m = model();
+        m.ui.overlay = Some(Overlay::Events);
+        press(&mut m, KeyCode::End);
+        let end = m.ui.overlay_scroll.get();
+        assert!(end > 0);
+        press(&mut m, KeyCode::Home);
+        assert_eq!(m.ui.overlay_scroll.get(), 0);
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(m.ui.overlay_scroll.get(), end);
     }
 
     #[test]

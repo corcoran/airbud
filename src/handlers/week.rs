@@ -1,7 +1,9 @@
 use chrono::Duration;
 use crossterm::event::KeyCode;
 
+use crate::handlers::keyboard::list_step;
 use crate::handlers::today::show_run;
+use crate::logic::cursor::{self, Step};
 use crate::logic::format::day_label;
 use crate::logic::week::week_days;
 use crate::model::{Model, Screen, Toast};
@@ -15,13 +17,11 @@ const PAGE: usize = 10;
 /// Enter opens the run in the cell, or the DAG's details for a row of counts.
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     let vim = model.ui.vim_mode;
-    let moves_row = matches!(
-        code,
-        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-    ) || (vim && matches!(code, KeyCode::Char('j' | 'k')));
-    if !moves_row {
-        model.ui.week_shown.take();
+    if let Some(step) = list_step(code, vim, model.ui.page(PAGE)) {
+        move_row(model, step);
+        return true;
     }
+    model.ui.week_shown.take();
     match code {
         KeyCode::Left => move_day(model, -1),
         KeyCode::Right => move_day(model, 1),
@@ -32,12 +32,6 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
             model.nav.toggle_schedule_view();
             model.load_schedule_view();
         }
-        KeyCode::Up => move_row(model, -1),
-        KeyCode::Down => move_row(model, 1),
-        KeyCode::Char('k') if vim => move_row(model, -1),
-        KeyCode::Char('j') if vim => move_row(model, 1),
-        KeyCode::PageUp => move_row(model, -(model.ui.page(PAGE) as isize)),
-        KeyCode::PageDown => move_row(model, model.ui.page(PAGE) as isize),
         KeyCode::Enter => open_cell(model),
         KeyCode::Char('j' | 'k' | 'h' | 'l') => {}
         _ => return false,
@@ -76,12 +70,12 @@ fn go_to_today(model: &mut Model) {
     model.request_week(true);
 }
 
-fn move_row(model: &mut Model, by: isize) {
+fn move_row(model: &mut Model, step: Step) {
     let rows = model.shown_week_rows().unwrap_or_else(|| model.week_rows());
-    let Some(last) = rows.len().checked_sub(1) else {
+    if rows.is_empty() {
         return;
-    };
-    let to = model.week_cursor(&rows).saturating_add_signed(by).min(last);
+    }
+    let to = cursor::land(model.week_cursor(&rows), rows.len(), step);
     if let Screen::Week { scroll_row, .. } = model.nav.base_mut() {
         *scroll_row = to;
     }
@@ -1099,6 +1093,38 @@ mod tests {
         press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Tab);
         m
+    }
+
+    fn week_row(m: &Model) -> usize {
+        match m.nav.base() {
+            Screen::Week { scroll_row, .. } => *scroll_row,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_rows() {
+        let mut m = on_week();
+        let last = m.week_rows().len() - 1;
+        assert!(last > 0);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(week_row(&m), last);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(week_row(&m), 0);
+    }
+
+    #[test]
+    fn g_and_gg_jump_and_keep_the_rows_on_screen() {
+        let mut m = on_week();
+        m.ui.vim_mode = true;
+        draw(&m);
+        let last = m.week_rows().len() - 1;
+        press(&mut m, KeyCode::Char('G'));
+        assert_eq!(week_row(&m), last);
+        press(&mut m, KeyCode::Char('g'));
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(week_row(&m), 0);
+        assert!(m.shown_week_rows().is_some());
     }
 
     #[test]

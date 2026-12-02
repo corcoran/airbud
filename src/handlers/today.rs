@@ -1,6 +1,8 @@
 use chrono::Duration;
 use crossterm::event::KeyCode;
 
+use crate::handlers::keyboard::list_step;
+use crate::logic::cursor::{self, Step};
 use crate::logic::grid::window_start;
 use crate::logic::today::{midnight, run_to_open, step_zoom};
 use crate::model::{GridCursor, Model, Screen, Toast};
@@ -13,6 +15,10 @@ const PAGE: usize = 10;
 /// on the DAG details page, or the latest run in the row when none is there.
 pub fn key(model: &mut Model, code: KeyCode) -> bool {
     let vim = model.ui.vim_mode;
+    if let Some(step) = list_step(code, vim, model.ui.page(PAGE)) {
+        move_row(model, step);
+        return true;
+    }
     match code {
         KeyCode::Left => move_window(model, -1),
         KeyCode::Right => move_window(model, 1),
@@ -31,12 +37,6 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
             model.nav.toggle_schedule_view();
             model.load_schedule_view();
         }
-        KeyCode::Up => move_row(model, -1),
-        KeyCode::Down => move_row(model, 1),
-        KeyCode::Char('k') if vim => move_row(model, -1),
-        KeyCode::Char('j') if vim => move_row(model, 1),
-        KeyCode::PageUp => move_row(model, -(model.ui.page(PAGE) as isize)),
-        KeyCode::PageDown => move_row(model, model.ui.page(PAGE) as isize),
         KeyCode::Enter => open_run(model),
         KeyCode::Char('j' | 'k' | 'h' | 'l') => {}
         _ => return false,
@@ -58,15 +58,12 @@ fn zoom(model: &mut Model, direction: i32) {
     model.note_schedule_move();
 }
 
-fn move_row(model: &mut Model, by: isize) {
+fn move_row(model: &mut Model, step: Step) {
     let rows = model.today_rows_now();
-    let Some(last) = rows.len().checked_sub(1) else {
+    if rows.is_empty() {
         return;
-    };
-    let to = model
-        .today_cursor(&rows)
-        .saturating_add_signed(by)
-        .min(last);
+    }
+    let to = cursor::land(model.today_cursor(&rows), rows.len(), step);
     if let Screen::Today { scroll_row, .. } = model.nav.base_mut() {
         *scroll_row = to;
     }
@@ -537,6 +534,32 @@ mod tests {
         press(&mut m, KeyCode::Down);
         assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 1, .. }));
         press(&mut m, KeyCode::Up);
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 0, .. }));
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_rows() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Up);
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 1, .. }));
+        press(&mut m, KeyCode::Down);
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 0, .. }));
+    }
+
+    #[test]
+    fn g_gg_end_and_home_jump_to_the_last_and_first_rows() {
+        let mut m = model();
+        m.ui.vim_mode = true;
+        press(&mut m, KeyCode::Char('2'));
+        press(&mut m, KeyCode::Char('G'));
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 1, .. }));
+        press(&mut m, KeyCode::Char('g'));
+        press(&mut m, KeyCode::Char('g'));
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 0, .. }));
+        press(&mut m, KeyCode::End);
+        assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 1, .. }));
+        press(&mut m, KeyCode::Home);
         assert!(matches!(m.nav.base(), Screen::Today { scroll_row: 0, .. }));
     }
 
