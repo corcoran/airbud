@@ -60,8 +60,10 @@
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
 //! - `SetPaused` answers one `PausedSet`, `Trigger` one `Triggered`, and
-//!   `Clear` one `ClearPreview` or `Cleared`. None is ever retried. A write
-//!   sent in the background lane runs in the foreground. A worker with no writer
+//!   `Clear` one `ClearPreview` or `Cleared`. None is ever retried or run
+//!   again. A write sent in the background lane runs in the foreground. A
+//!   write's key holds everything it sends, so the same change asked twice is
+//!   sent once and two different changes never share a request. A worker with no writer
 //!   answers `Error` with `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
@@ -298,15 +300,19 @@ pub enum RequestKey {
         dag_id: String,
         paused: bool,
     },
+    /// `body` is the request body as sent, so two different triggers never
+    /// share a key.
     Trigger {
         dag_id: String,
+        body: String,
     },
     Clear {
         dag_id: String,
-        task_id: Option<String>,
+        clear: crate::airflow::client::Clear,
     },
     ClearPreview {
         dag_id: String,
+        clear: crate::airflow::client::Clear,
     },
     Run {
         dag_id: String,
@@ -396,19 +402,21 @@ impl Request {
                 dag_id: dag_id.clone(),
                 paused: *paused,
             },
-            Request::Trigger { dag_id, .. } => RequestKey::Trigger {
+            Request::Trigger { dag_id, trigger } => RequestKey::Trigger {
                 dag_id: dag_id.clone(),
+                body: trigger.body().to_string(),
             },
             Request::Clear {
                 dag_id,
+                clear,
                 dry_run: true,
-                ..
             } => RequestKey::ClearPreview {
                 dag_id: dag_id.clone(),
+                clear: clear.clone(),
             },
             Request::Clear { dag_id, clear, .. } => RequestKey::Clear {
                 dag_id: dag_id.clone(),
-                task_id: clear.task_id.clone(),
+                clear: clear.clone(),
             },
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
@@ -965,10 +973,10 @@ impl Lanes {
         self.restart.remove(&finished.key)
     }
 
-    /// A foreground ask joined the started request. A fresh one makes it run
-    /// once more after it answers.
+    /// A foreground ask joined the started request. A fresh one makes a read
+    /// run once more after it answers. A write is never sent twice.
     fn run_again(&mut self, request: Request, fresh: bool, watch: &Watch) {
-        if fresh && !watch.again() {
+        if fresh && !request.is_write() && !watch.again() {
             self.restart.insert(request.key(), request);
         }
     }
@@ -2694,11 +2702,14 @@ mod tests {
                 panic!("{body:?}")
             };
             let expected = if dry_run {
-                RequestKey::ClearPreview { dag_id: "a".into() }
+                RequestKey::ClearPreview {
+                    dag_id: "a".into(),
+                    clear: a_clear(),
+                }
             } else {
                 RequestKey::Clear {
                     dag_id: "a".into(),
-                    task_id: Some("load".into()),
+                    clear: a_clear(),
                 }
             };
             assert_eq!(request, &expected);
@@ -2968,6 +2979,70 @@ mod tests {
             "the next refresh started at once: {:?}",
             ended.elapsed()
         );
+    }
+
+    #[test]
+    fn different_writes_never_share_a_request_and_the_same_write_does() {
+        use crate::airflow::client::{Clear, Trigger};
+        let clear = |run: &str, dry_run| Request::Clear {
+            dag_id: "a".into(),
+            clear: Clear {
+                run_id: run.into(),
+                task_id: Some("load".into()),
+                downstream: false,
+                only_failed: false,
+            },
+            dry_run,
+        };
+        let trigger = |conf: serde_json::Value| Request::Trigger {
+            dag_id: "a".into(),
+            trigger: Trigger {
+                conf: conf.as_object().unwrap().clone(),
+                logical_date: None,
+                note: None,
+            },
+        };
+        assert_ne!(clear("r1", false).key(), clear("r2", false).key());
+        assert_ne!(clear("r1", true).key(), clear("r2", true).key());
+        assert_ne!(
+            trigger(serde_json::json!({"a": 1})).key(),
+            trigger(serde_json::json!({"a": 2})).key()
+        );
+        assert_eq!(
+            trigger(serde_json::json!({"a": 1, "b": 2})).key(),
+            trigger(serde_json::json!({"b": 2, "a": 1})).key()
+        );
+        let mut lanes = Lanes::default();
+        assert!(matches!(
+            lanes.admit(clear("r1", false), false),
+            Admit::Start(..)
+        ));
+        assert!(
+            matches!(lanes.admit(clear("r2", false), false), Admit::Start(..)),
+            "a different clear is its own request"
+        );
+        assert!(
+            matches!(lanes.admit(clear("r1", false), false), Admit::Join(..)),
+            "the same clear is sent once"
+        );
+    }
+
+    #[test]
+    fn a_fresh_ask_never_runs_a_write_again() {
+        let mut lanes = Lanes::default();
+        let write = Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        };
+        let Admit::Start(_, watch) = lanes.admit(write.clone(), false) else {
+            panic!("the write did not start")
+        };
+        let Admit::Join(ask, joined) = lanes.admit(write, false) else {
+            panic!("the same write did not join")
+        };
+        lanes.run_again(ask, true, &joined);
+        assert!(!watch.close(), "the task sends the write once");
+        assert!(lanes.restart.is_empty());
     }
 
     #[test]

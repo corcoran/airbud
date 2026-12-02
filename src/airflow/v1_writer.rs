@@ -1,7 +1,6 @@
 use async_trait::async_trait;
-use chrono::SecondsFormat;
 use reqwest::Method;
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use super::client::{AirflowWriter, Clear, ClientError, Trigger};
 use super::types::{Dag, DagRun, TiRef};
@@ -79,22 +78,11 @@ impl AirflowWriter for V1Writer {
     }
 
     async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError> {
-        let mut body = Map::new();
-        body.insert("conf".into(), Value::Object(trigger.conf.clone()));
-        if let Some(at) = trigger.logical_date {
-            body.insert(
-                "logical_date".into(),
-                Value::String(at.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            );
-        }
-        if let Some(note) = trigger.note.as_ref().filter(|n| !n.is_empty()) {
-            body.insert("note".into(), Value::String(note.clone()));
-        }
         let req = self
             .client
             .request(Method::POST, &format!("/dags/{}/dagRuns", seg(dag_id)))
             .await?
-            .json(&body);
+            .json(&trigger.body());
         self.client.json(req).await
     }
 }

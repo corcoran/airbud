@@ -68,16 +68,14 @@ pub fn describe(key: &RequestKey) -> What {
             d,
             format!("{} {d}", if *paused { "pausing" } else { "unpausing" }),
         ),
-        RequestKey::Trigger { dag_id: d } => of_dag(d, format!("triggering {d}")),
-        RequestKey::Clear {
-            dag_id: d,
-            task_id: Some(t),
-        } => of_dag(d, format!("clearing {t} in {d}")),
-        RequestKey::Clear {
-            dag_id: d,
-            task_id: None,
-        } => of_dag(d, format!("clearing a run of {d}")),
-        RequestKey::ClearPreview { dag_id: d } => of_dag(d, format!("the clear preview for {d}")),
+        RequestKey::Trigger { dag_id: d, .. } => of_dag(d, format!("triggering {d}")),
+        RequestKey::Clear { dag_id: d, clear } => match &clear.task_id {
+            Some(t) => of_dag(d, format!("clearing {t} in {d}")),
+            None => of_dag(d, format!("clearing a run of {d}")),
+        },
+        RequestKey::ClearPreview { dag_id: d, .. } => {
+            of_dag(d, format!("the clear preview for {d}"))
+        }
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("the run {run_id} of {d}")),
@@ -120,6 +118,15 @@ mod tests {
             run_id: "r".into(),
             task_id: "t".into(),
             map_index: None,
+        }
+    }
+
+    fn clear(task: Option<&str>) -> crate::airflow::client::Clear {
+        crate::airflow::client::Clear {
+            run_id: "r".into(),
+            task_id: task.map(Into::into),
+            downstream: false,
+            only_failed: false,
         }
     }
 
@@ -220,14 +227,17 @@ mod tests {
                 d(),
             ),
             (
-                RequestKey::Trigger { dag_id: "d".into() },
+                RequestKey::Trigger {
+                    dag_id: "d".into(),
+                    body: String::new(),
+                },
                 "triggering d",
                 d(),
             ),
             (
                 RequestKey::Clear {
                     dag_id: "d".into(),
-                    task_id: Some("t".into()),
+                    clear: clear(Some("t")),
                 },
                 "clearing t in d",
                 d(),
@@ -235,13 +245,16 @@ mod tests {
             (
                 RequestKey::Clear {
                     dag_id: "d".into(),
-                    task_id: None,
+                    clear: clear(None),
                 },
                 "clearing a run of d",
                 d(),
             ),
             (
-                RequestKey::ClearPreview { dag_id: "d".into() },
+                RequestKey::ClearPreview {
+                    dag_id: "d".into(),
+                    clear: clear(None),
+                },
                 "the clear preview for d",
                 d(),
             ),

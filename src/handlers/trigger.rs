@@ -379,7 +379,7 @@ pub fn trigger_failed(
     request: &RequestKey,
     error: &ClientError,
 ) {
-    let RequestKey::Trigger { dag_id } = request else {
+    let RequestKey::Trigger { dag_id, .. } = request else {
         return;
     };
     if let Some(state) = model.instances.get_mut(instance) {
@@ -541,6 +541,7 @@ mod tests {
     fn trigger_key_of(dag_id: &str) -> RequestKey {
         RequestKey::Trigger {
             dag_id: dag_id.into(),
+            body: String::new(),
         }
     }
 

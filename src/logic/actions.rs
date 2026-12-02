@@ -37,7 +37,7 @@ pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
             };
             Some((action, dag_id))
         }
-        RequestKey::Trigger { dag_id } => Some((Action::Trigger, dag_id)),
+        RequestKey::Trigger { dag_id, .. } => Some((Action::Trigger, dag_id)),
         RequestKey::Clear { dag_id, .. } => Some((Action::Clear, dag_id)),
         _ => None,
     }
@@ -221,7 +221,10 @@ mod tests {
 
     #[test]
     fn trigger_texts() {
-        let key = RequestKey::Trigger { dag_id: "d".into() };
+        let key = RequestKey::Trigger {
+            dag_id: "d".into(),
+            body: String::new(),
+        };
         assert_eq!(write_action(&key), Some((Action::Trigger, "d")));
         assert_eq!(Action::Trigger.noun(), "trigger");
         assert_eq!(
@@ -305,13 +308,22 @@ mod tests {
 
     #[test]
     fn clear_is_a_write_and_its_preview_is_not() {
+        let run = crate::airflow::client::Clear {
+            run_id: "r".into(),
+            task_id: None,
+            downstream: false,
+            only_failed: true,
+        };
         let clear = RequestKey::Clear {
             dag_id: "d".into(),
-            task_id: None,
+            clear: run.clone(),
         };
         assert_eq!(write_action(&clear), Some((Action::Clear, "d")));
         assert_eq!(
-            write_action(&RequestKey::ClearPreview { dag_id: "d".into() }),
+            write_action(&RequestKey::ClearPreview {
+                dag_id: "d".into(),
+                clear: run,
+            }),
             None
         );
         assert_eq!(Action::Clear.noun(), "clear");

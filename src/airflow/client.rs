@@ -182,7 +182,7 @@ pub trait AirflowWriter: Send + Sync {
 
 /// What a clear covers, always inside one run. No task means every task of
 /// the run that matches `only_failed`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Clear {
     pub run_id: String,
     pub task_id: Option<String>,
@@ -196,6 +196,25 @@ pub struct Trigger {
     pub conf: serde_json::Map<String, serde_json::Value>,
     pub logical_date: Option<DateTime<Utc>>,
     pub note: Option<String>,
+}
+
+impl Trigger {
+    /// The body `POST /dags/{id}/dagRuns` sends: the whole conf, plus the
+    /// logical date and the note only when given.
+    pub fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::Map::new();
+        body.insert("conf".into(), serde_json::Value::Object(self.conf.clone()));
+        if let Some(at) = self.logical_date {
+            body.insert(
+                "logical_date".into(),
+                serde_json::Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            );
+        }
+        if let Some(note) = self.note.as_ref().filter(|n| !n.is_empty()) {
+            body.insert("note".into(), serde_json::Value::String(note.clone()));
+        }
+        serde_json::Value::Object(body)
+    }
 }
 
 #[async_trait]

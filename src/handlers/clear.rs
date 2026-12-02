@@ -231,7 +231,7 @@ pub fn preview_failed(
         state.preview_in_flight = false;
     }
     record_write_failure(model, instance, request, error);
-    let RequestKey::ClearPreview { dag_id } = request else {
+    let RequestKey::ClearPreview { dag_id, .. } = request else {
         return;
     };
     let Some(mut dialog) = take_waiting(model, instance, dag_id) else {
@@ -610,7 +610,10 @@ mod tests {
             &mut m,
             0,
             ResponseBody::Error {
-                request: RequestKey::ClearPreview { dag_id: "a".into() },
+                request: RequestKey::ClearPreview {
+                    dag_id: "a".into(),
+                    clear: the_clear(None, false, true),
+                },
                 error: ClientError::Timeout,
             },
         );
@@ -681,7 +684,7 @@ mod tests {
                 ResponseBody::Error {
                     request: RequestKey::Clear {
                         dag_id: "a".into(),
-                        task_id: None,
+                        clear: the_clear(None, false, true),
                     },
                     error,
                 },
