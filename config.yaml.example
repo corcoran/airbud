@@ -10,6 +10,12 @@
 #   work:
 #     command: "aws-login-op -K"
 
+# What `t` runs on a running task's log, when Airflow cannot reach the worker.
+# Every MWAA instance uses it, unless the instance sets its own `tail_command`.
+# Placeholders: {dag_id} {run_id} {task_id} {try} {map_index} {hostname} {log_path} {start}
+# {environment} {region}. The README lists what each one holds.
+# tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"
+
 # Your Airflow instances. The instance list (`I`) and Alt-1 to Alt-9 use this order.
 # airbud discover adds new MWAA environments here.
 instances:
@@ -24,6 +30,12 @@ instances:
     # A login name from `logins`. Press `A` to run it.
     # When there is only one login, this instance uses it without this line.
     # login: work
+    # This instance's own `tail_command`, in place of the one above.
+    # {environment} and {region} work only on MWAA instances.
+    # tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"
+    # Plain Airflow instances set their own, for example:
+    #   tail_command: "ssh {hostname} tail -f /opt/airflow/logs/{log_path}"
+    #   tail_command: "kubectl -n airflow logs -f {hostname}"
     # Show the instance tab in red (default: false)
     production: true
     # Where your local copy of the DAG files is.

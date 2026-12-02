@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod startup;
 pub mod states;
 pub mod tags;
+pub mod tail;
 pub mod today;
 pub mod traceback;
 pub mod varconn;

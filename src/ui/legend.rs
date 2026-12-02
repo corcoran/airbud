@@ -5,7 +5,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::logic::keys::{ScreenKind, fit, screen_keys};
+use crate::logic::keys::{ScreenKind, fit, shown_keys};
 use crate::model::search::TypingIn;
 use crate::model::{Dialog, Model, Overlay, Screen};
 use crate::ui::theme;
@@ -47,7 +47,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     } else {
         let kind = ScreenKind::of(model);
         let rows = fit(
-            &screen_keys(kind, model.ui.vim_mode),
+            &shown_keys(model),
             &kind.everywhere(),
             area.width,
             area.height,
@@ -135,6 +135,29 @@ mod tests {
                     assert_eq!(keys_box(&m, w, h), want, "{tab:?} {w}x{h}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_log_keys_box_shows_t_tail_only_with_a_tail_command() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for (tail, want) in [
+            ("", false),
+            ("    tail_command: \"tail {log_path}\"\n", true),
+        ] {
+            let yaml = format!(
+                "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n{tail}"
+            );
+            let mut m = crate::ui::testing::details_model_for(&yaml);
+            if let crate::model::Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+                *cursor = crate::model::GridCursor::Cell { task: 0, run: 0 };
+            }
+            crate::handlers::keyboard::handle_key(
+                &mut m,
+                KeyEvent::new(KeyCode::Char('L'), KeyModifiers::NONE),
+            );
+            let rows = keys_box(&m, 140, 30).join("\n");
+            assert_eq!(rows.contains("f follow  t tail"), want, "{rows}");
         }
     }
 

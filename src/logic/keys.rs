@@ -93,6 +93,28 @@ const COPY_FOR_LLM: KeyHint = hint(
     "copy a summary of this DAG or broken file for an LLM: runs, failures, logs and links, no source files",
 );
 pub const ERRORS: KeyHint = hint("!", "errors", "show the errors since airbud started");
+const TAIL: KeyHint = hint(
+    "t",
+    "tail",
+    "run tail_command to follow a running log in this terminal",
+);
+
+/// The keys of the screen on show. The log lists `t` only when the instance has a `tail_command`.
+pub fn shown_keys(model: &Model) -> Vec<KeyHint> {
+    let kind = ScreenKind::of(model);
+    let mut keys = screen_keys(kind, model.ui.vim_mode);
+    let tail = model
+        .selected_instance()
+        .is_some_and(|i| i.tail_command.is_some());
+    if kind == ScreenKind::Log && tail {
+        let at = keys
+            .iter()
+            .position(|k| k.keys == "f")
+            .map_or(keys.len(), |i| i + 1);
+        keys.insert(at, TAIL);
+    }
+    keys
+}
 
 /// The keys that work everywhere, the way back first among the ones that stay.
 pub fn everywhere_keys(top_level: bool) -> Vec<KeyHint> {

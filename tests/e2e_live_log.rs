@@ -51,6 +51,7 @@ async fn mount(server: &MockServer, started: &str, state: &str, log: &str) {
     let ti = json!({
         "dag_id": "live_dag", "dag_run_id": RUN_ID, "task_id": "query_api",
         "map_index": -1, "state": state, "try_number": 1, "start_date": started,
+        "hostname": "ip-10-0-0-1.ec2.internal",
     });
     let runs = json!({"dag_runs": [run], "total_entries": 1});
     let tis = json!({"task_instances": [ti.clone()], "total_entries": 1});
@@ -79,21 +80,26 @@ async fn mount(server: &MockServer, started: &str, state: &str, log: &str) {
     answer_ti(server, "/logs/1", text).await;
 }
 
-/// The app against `server` as the one instance `fake`, with its own cache.
-fn spawn(server: &MockServer, name: &str, cols: u16, rows: u16) -> (Tui, PathBuf) {
+fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The app against `server` as the one instance `fake`, with its own cache in
+/// `dir`. `extra` is more YAML for the instance.
+fn spawn(server: &MockServer, dir: &Path, extra: &str) -> Tui {
     let config = dir.join("fake.yaml");
     std::fs::write(
         &config,
         format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
+            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n{extra}",
             server.uri()
         ),
     )
     .unwrap();
     let cache = dir.join("cache");
-    let tui = Tui::spawn(
+    Tui::spawn(
         Path::new(BIN),
         &[
             "--config",
@@ -101,12 +107,64 @@ fn spawn(server: &MockServer, name: &str, cols: u16, rows: u16) -> (Tui, PathBuf
             "--cache-dir",
             &cache.to_string_lossy(),
         ],
-        cols,
-        rows,
+        120,
+        24,
         &[],
     )
-    .unwrap();
-    (tui, dir)
+    .unwrap()
+}
+
+/// From the DAG list to the running task's log.
+fn open_log(tui: &mut Tui) {
+    tui.wait_for("live_dag", WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    tui.wait_for("query_api", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("Could not read served logs", WAIT).unwrap();
+}
+
+#[test]
+fn t_runs_tail_command_with_the_task_filled_in() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(MockServer::start());
+    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
+    let dir = test_dir("tail");
+    let args = dir.join("args.txt");
+    let extra = format!(
+        "    tail_command: \"printf '%s\\\\n' {{log_path}} {{start}} {{hostname}} > {}\"\n",
+        args.display()
+    );
+    let mut tui = spawn(&server, &dir, &extra);
+    open_log(&mut tui);
+    tui.wait_for(&format!("{HINT} Press t to tail it here."), WAIT)
+        .unwrap();
+
+    tui.send("t").unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !args.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let written = std::fs::read_to_string(&args).unwrap_or_default();
+    let start = chrono::DateTime::parse_from_rfc3339(&started)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        vec![
+            "dag_id=live_dag/run_id=manual__2026-12-01T20:30:00+00:00/task_id=query_api/attempt=1.log",
+            start.as_str(),
+            "ip-10-0-0-1.ec2.internal",
+        ]
+    );
+    tui.wait_for(&format!("{HINT} Press t to tail it here."), WAIT)
+        .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -115,14 +173,9 @@ fn a_live_log_out_of_reach_says_follow_loads_it_and_follow_does() {
     let server = runtime.block_on(MockServer::start());
     let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
     runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
-    let (mut tui, dir) = spawn(&server, "live-log", 120, 24);
-    tui.wait_for("live_dag", WAIT).unwrap();
-    tui.send("Enter").unwrap();
-    tui.wait_for("query_api", WAIT).unwrap();
-    tui.send("Down Down").unwrap();
-    tui.wait_for("Try number", WAIT).unwrap();
-    tui.send("L").unwrap();
-    tui.wait_for("Could not read served logs", WAIT).unwrap();
+    let dir = test_dir("live-log");
+    let mut tui = spawn(&server, &dir, "");
+    open_log(&mut tui);
     tui.wait_for(
         &format!("{HINT} Press f and it loads when the task ends."),
         WAIT,

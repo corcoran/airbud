@@ -6,6 +6,8 @@ use anyhow::{Context, bail};
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 
+use crate::logic::tail::TailTemplate;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub instances: Vec<InstanceConfig>,
@@ -38,6 +40,8 @@ pub struct InstanceConfig {
     /// A name from `Config::logins`. With exactly one login, MWAA instances
     /// that name none get it.
     pub login: Option<String>,
+    /// What `t` runs for a running task, with its placeholders.
+    pub tail_command: Option<TailTemplate>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -100,6 +104,7 @@ struct RawConfig {
     hide_tags: Option<Vec<String>>,
     hide_tags_matching: Option<String>,
     logins: Option<BTreeMap<String, RawLogin>>,
+    tail_command: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -122,6 +127,7 @@ struct RawInstance {
     read_only: Option<bool>,
     source: Option<RawSource>,
     login: Option<String>,
+    tail_command: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -221,9 +227,21 @@ impl Config {
         let only_login = (logins.len() == 1)
             .then(|| logins.keys().next().cloned())
             .flatten();
+        let shared_tail = raw
+            .tail_command
+            .as_deref()
+            .map(|text| {
+                TailTemplate::parse(text, true)
+                    .map_err(|reason| anyhow::anyhow!("tail_command {reason}."))
+            })
+            .transpose()?;
         for instance in &mut instances {
-            if instance.login.is_none() && matches!(instance.kind, InstanceKind::Mwaa { .. }) {
+            let mwaa = matches!(instance.kind, InstanceKind::Mwaa { .. });
+            if instance.login.is_none() && mwaa {
                 instance.login = only_login.clone();
+            }
+            if instance.tail_command.is_none() && mwaa {
+                instance.tail_command = shared_tail.clone();
             }
             if let Some(login) = &instance.login
                 && !logins.contains_key(login)
@@ -343,6 +361,15 @@ fn validate_instance(
         })
         .transpose()?;
 
+    let mwaa = matches!(kind, InstanceKind::Mwaa { .. });
+    let tail_command = raw
+        .tail_command
+        .map(|text| {
+            TailTemplate::parse(&text, mwaa)
+                .map_err(|reason| anyhow::anyhow!("instance '{name}' tail_command {reason}."))
+        })
+        .transpose()?;
+
     Ok(InstanceConfig {
         name,
         kind,
@@ -350,6 +377,7 @@ fn validate_instance(
         read_only: raw.read_only.unwrap_or(false),
         source,
         login: raw.login,
+        tail_command,
     })
 }
 
@@ -419,6 +447,57 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
 "#;
 
     const ONE_AIRFLOW: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n";
+
+    #[test]
+    fn tail_command_is_read_per_instance() {
+        let tail = "ssh {hostname} tail -f /logs/{log_path}";
+        let yaml = format!(
+            "instances:\n  - name: a\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n    tail_command: \"{tail}\"\n  - name: b\n    kind: airflow\n    url: http://y\n    username: u\n    password: p\n"
+        );
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        assert_eq!(
+            config.instances[0].tail_command,
+            Some(TailTemplate::parse(tail, false).unwrap())
+        );
+        assert_eq!(config.instances[1].tail_command, None);
+    }
+
+    #[test]
+    fn a_bad_tail_command_names_the_instance() {
+        let yaml = format!("{ONE_AIRFLOW}    tail_command: \"tail {{regoin}}\"\n");
+        assert_eq!(
+            err_text(&yaml, &no_env),
+            "instance 'a' tail_command has an unknown placeholder {regoin}."
+        );
+    }
+
+    #[test]
+    fn a_root_tail_command_is_the_default_for_mwaa_instances() {
+        let shared = "aws logs tail airflow-{environment}-Task --log-stream-names {log_path}";
+        let own = "aws logs tail {log_path} --region {region}";
+        let mwaa = |name: &str, extra: &str| {
+            format!("  - name: {name}\n    kind: mwaa\n    environment: e\n    region: r\n{extra}")
+        };
+        let yaml = format!(
+            "tail_command: \"{shared}\"\ninstances:\n{}{}  - name: plain\n    kind: airflow\n    url: http://x\n    username: u\n    password: p\n",
+            mwaa("shared", ""),
+            mwaa("own", &format!("    tail_command: \"{own}\"\n")),
+        );
+        let config = Config::from_yaml(&yaml, &no_env).unwrap();
+        let tail = |i: usize| config.instances[i].tail_command.clone();
+        assert_eq!(tail(0), Some(TailTemplate::parse(shared, true).unwrap()));
+        assert_eq!(tail(1), Some(TailTemplate::parse(own, true).unwrap()));
+        assert_eq!(tail(2), None);
+    }
+
+    #[test]
+    fn a_bad_root_tail_command_is_an_error() {
+        let yaml = format!("tail_command: \"tail {{regoin}}\"\n{ONE_AIRFLOW}");
+        assert_eq!(
+            err_text(&yaml, &no_env),
+            "tail_command has an unknown placeholder {regoin}."
+        );
+    }
 
     fn with_login(logins: &str, login: &str) -> String {
         format!(

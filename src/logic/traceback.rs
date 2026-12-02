@@ -82,6 +82,15 @@ pub fn scan(lines: &[String]) -> LogScan {
     scan_with(lines, None)
 }
 
+/// Airflow's own `***` lines at the top of a log, under the host name. Task
+/// output comes after them, and a line of it can start with `***` too.
+pub fn airflow_messages(lines: &[String]) -> &[String] {
+    let from = usize::from(lines.first().is_some_and(|l| !l.starts_with("***")));
+    let rest = lines.get(from..).unwrap_or_default();
+    let count = rest.iter().take_while(|l| l.starts_with("***")).count();
+    &rest[..count]
+}
+
 /// `scan`, also resolving each `{name.py:N}` Airflow writes after the time.
 /// Its full path is the one path named `name.py` among the log's traceback
 /// paths and `dag_file`; with none, or two or more, it is no reference.
@@ -90,7 +99,7 @@ pub fn scan_with(lines: &[String], dag_file: Option<&str>) -> LogScan {
     let name_ref =
         regex::Regex::new(r"^\[[^\]]*\] \{([^{}:/\s]+\.py):(\d+)\}").expect("valid pattern");
     let mut out = LogScan {
-        live_log_unreachable: lines
+        live_log_unreachable: airflow_messages(lines)
             .iter()
             .any(|l| l.starts_with("*** Could not read served logs")),
         ..LogScan::default()
@@ -213,7 +222,7 @@ fn file_ref_in(pattern: &regex::Regex, index: usize, line: &str) -> Option<FileR
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn lines(text: &str) -> Vec<String> {
@@ -310,6 +319,33 @@ mod tests {
             "[t] {x.py:1} INFO - Could not read served logs".into(),
         ];
         assert!(!scan(&lines).live_log_unreachable);
+    }
+
+    /// A task that prints two lines in one message gets a second line with no
+    /// time in front of it.
+    pub(crate) fn task_output_with_a_served_logs_line() -> Vec<String> {
+        vec![
+            "host".to_string(),
+            "*** Found local files:".into(),
+            "***   * /opt/airflow/logs/dag_id=d/run_id=r/task_id=t/attempt=1.log".into(),
+            "[t] {x.py:1} INFO - start".into(),
+            "*** Could not read served logs: for url 'http://h:8793/log/elsewhere/attempt=1.log'"
+                .into(),
+        ]
+    }
+
+    #[test]
+    fn a_served_logs_line_in_the_task_output_is_not_airflows() {
+        let lines = task_output_with_a_served_logs_line();
+        assert!(!scan(&lines).live_log_unreachable);
+    }
+
+    #[test]
+    fn airflow_messages_are_the_star_lines_under_the_host() {
+        let lines = task_output_with_a_served_logs_line();
+        assert_eq!(airflow_messages(&lines), &lines[1..3]);
+        let no_host = vec!["*** Reading remote log".to_string(), "[t] x".into()];
+        assert_eq!(airflow_messages(&no_host), &no_host[..1]);
     }
 
     #[test]

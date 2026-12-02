@@ -9,6 +9,7 @@ use crate::airflow::types::TiState;
 use crate::logic::banner::{Target, panel_banner};
 use crate::logic::log_search::step;
 use crate::logic::paths::{SourceMap, infer_remote_dags};
+use crate::logic::tail::{FillError, TailValues, default_log_path, served_log_path};
 use crate::logic::wrap::line_rows;
 use crate::model::log::writes_log;
 use crate::model::search::BoxKey;
@@ -120,6 +121,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('[') => step_try(model, -1),
         KeyCode::Char(']') => step_try(model, 1),
         KeyCode::Char('f') => toggle_follow(model),
+        KeyCode::Char('t') => tail(model),
         KeyCode::Char('w') => model.ui.log_wrap = !model.ui.log_wrap,
         KeyCode::Char('c') => copy_line(model),
         KeyCode::Char('o') => open_in_pager(model),
@@ -288,6 +290,90 @@ fn toggle_follow(model: &mut Model) {
     if model.log.follow {
         model.log.last_poll = None;
         model.tick();
+    }
+}
+
+/// The tail command has ended. The log and the task instance load again, since
+/// the task may have ended meanwhile.
+pub fn tail_finished(model: &mut Model, result: std::io::Result<std::process::ExitStatus>) {
+    if let Err(err) = &result {
+        crate::handlers::terminal::handle_spawn_error(model, "sh", err);
+    }
+    model.request_log_and_ti();
+}
+
+/// Hands the terminal to the instance's `tail_command`, filled from the running task on screen.
+fn tail(model: &mut Model) {
+    let Screen::TaskLog { key, try_number } = model.nav.base().clone() else {
+        return;
+    };
+    let Some(instance) = model.selected_instance() else {
+        return;
+    };
+    let Some(template) = instance.tail_command.clone() else {
+        model.ui.toasts.push(Toast::info(
+            "Set tail_command for this instance to tail a running task.",
+        ));
+        return;
+    };
+    let mwaa = instance.mwaa;
+    let environment = instance.env.clone();
+    let region = instance.region.clone();
+    let aws_profile = instance.aws_profile.clone();
+    if !is_newest(model, &key, try_number) {
+        model
+            .ui
+            .toasts
+            .push(Toast::info("Only the newest try can be tailed."));
+        return;
+    }
+    if !matches!(
+        model.log.ti_state,
+        Some(TiState::Running | TiState::Deferred)
+    ) {
+        model
+            .ui
+            .toasts
+            .push(Toast::info("Only a running task can be tailed."));
+        return;
+    }
+    let known = model
+        .details(&key.dag_id)
+        .and_then(|d| d.known_ti(&TiId::of(&key)));
+    let hostname = known
+        .and_then(|t| t.hostname.clone())
+        .filter(|h| !h.is_empty());
+    let start = known.and_then(|t| t.start_date);
+    let log_path = served_log_path(&model.log.lines)
+        .unwrap_or_else(|| default_log_path(&key, try_number, mwaa));
+    let values = TailValues {
+        dag_id: &key.dag_id,
+        run_id: &key.run_id,
+        task_id: &key.task_id,
+        try_number,
+        map_index: key.map_index.unwrap_or(-1),
+        hostname: hostname.as_deref(),
+        log_path: &log_path,
+        start,
+        environment: &environment,
+        region: &region,
+    };
+    match template.fill(&values) {
+        Ok(command) => {
+            let env = aws_profile
+                .map(|p| vec![("AWS_PROFILE".to_string(), p)])
+                .unwrap_or_default();
+            model
+                .ui
+                .terminal_requests
+                .push(TerminalRequest::Tail { command, env });
+        }
+        Err(FillError::Missing(name)) => model.ui.toasts.push(Toast::info(format!(
+            "Airflow hasn't given this task's {{{name}}} yet, so tail_command can't run."
+        ))),
+        Err(FillError::Unsafe(name)) => model.ui.toasts.push(Toast::info(format!(
+            "This task's {{{name}}} looks unsafe, so tail_command won't run."
+        ))),
     }
 }
 
@@ -1503,5 +1589,165 @@ mod tests {
         assert!(m.instances[0].banner.is_none());
         feed(&mut m, "a\nb\n");
         assert!(m.log.error.is_none());
+    }
+
+    const SERVED: &str = "host\n*** Could not read served logs: HTTPConnectionPool(host='h', port=8793): Max retries exceeded with url: /log/custom/plain/attempt=1.log (Caused by X)\n";
+
+    /// The `plain` log of the first instance of `yaml`, open and running.
+    fn tailing_in(yaml: &str, text: &str) -> Model {
+        let mut m = crate::ui::testing::details_model_for(yaml);
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Cell { task: 0, run: 0 };
+        }
+        ch(&mut m, 'L');
+        feed(&mut m, text);
+        set_state(&mut m, TiState::Running);
+        m.outbox.clear();
+        m.ui.terminal_requests.clear();
+        m
+    }
+
+    fn tailing(template: &str, text: &str) -> Model {
+        tailing_in(
+            &format!(
+                "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    tail_command: \"{template}\"\n"
+            ),
+            text,
+        )
+    }
+
+    /// The words of the one queued tail command, and its environment.
+    fn tail_request(m: &Model) -> (Vec<String>, Vec<(String, String)>) {
+        match m.ui.terminal_requests.as_slice() {
+            [TerminalRequest::Tail { command, env }] => {
+                (shell_words::split(command).unwrap(), env.clone())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn t_hands_the_filled_command_to_the_terminal() {
+        let mut m = tailing("tail {dag_id} {run_id} {task_id} {try} {log_path}", SERVED);
+        ch(&mut m, 't');
+        let (args, env) = tail_request(&m);
+        assert_eq!(
+            args,
+            vec![
+                "tail",
+                "d",
+                "r1",
+                "plain",
+                "1",
+                "custom/plain/attempt=1.log"
+            ]
+        );
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn t_falls_back_to_airflows_log_path() {
+        let mut m = tailing("tail {log_path}", "host\n");
+        ch(&mut m, 't');
+        assert_eq!(
+            tail_request(&m).0,
+            vec!["tail", "dag_id=d/run_id=r1/task_id=plain/attempt=1.log"]
+        );
+    }
+
+    #[test]
+    fn t_passes_aws_profile_to_the_command() {
+        let yaml = "instances:\n  - name: demo\n    kind: mwaa\n    environment: e\n    region: us-east-1\n    aws_profile: work\n    tail_command: \"aws logs tail {log_path}\"\n";
+        let mut m = tailing_in(yaml, SERVED);
+        ch(&mut m, 't');
+        assert_eq!(
+            tail_request(&m).1,
+            vec![("AWS_PROFILE".to_string(), "work".to_string())]
+        );
+    }
+
+    #[test]
+    fn t_without_tail_command_says_how_to_set_it() {
+        let mut m = opened(SERVED);
+        set_state(&mut m, TiState::Running);
+        ch(&mut m, 't');
+        assert_eq!(
+            toast(&m),
+            "Set tail_command for this instance to tail a running task."
+        );
+        assert!(m.ui.terminal_requests.is_empty());
+    }
+
+    #[test]
+    fn t_on_a_finished_task_says_only_running_tasks() {
+        let mut m = tailing("tail {log_path}", SERVED);
+        set_state(&mut m, TiState::Failed);
+        ch(&mut m, 't');
+        assert_eq!(toast(&m), "Only a running task can be tailed.");
+        assert!(m.ui.terminal_requests.is_empty());
+    }
+
+    #[test]
+    fn t_on_an_earlier_try_says_only_the_newest() {
+        let mut m = tailing("tail {log_path}", SERVED);
+        feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(2, "running"))));
+        ch(&mut m, 't');
+        assert_eq!(toast(&m), "Only the newest try can be tailed.");
+        assert!(m.ui.terminal_requests.is_empty());
+    }
+
+    #[test]
+    fn tail_finished_reloads_the_log_and_the_task_instance() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut m = tailing("tail {log_path}", SERVED);
+        let toasts = m.ui.toasts.len();
+        let ctrl_c = std::process::ExitStatus::from_raw(signal_hook::consts::SIGINT);
+        tail_finished(&mut m, Ok(ctrl_c));
+        assert_eq!(log_requests(&m), 1);
+        assert!(m.outbox.iter().any(|c| matches!(
+            c,
+            WorkerCommand::Send {
+                request: Request::LoadTi(_),
+                ..
+            }
+        )));
+        assert_eq!(m.ui.toasts.len(), toasts);
+    }
+
+    #[test]
+    fn tail_finished_that_could_not_start_toasts() {
+        let mut m = tailing("tail {log_path}", SERVED);
+        tail_finished(&mut m, Err(std::io::ErrorKind::NotFound.into()));
+        assert!(
+            toast(&m).starts_with("Could not start sh:"),
+            "{}",
+            toast(&m)
+        );
+    }
+
+    #[test]
+    fn t_with_an_unsafe_host_name_refuses() {
+        let mut m = tailing("ssh {hostname} x", SERVED);
+        let mut ti = plain_try(1, "failed");
+        ti.hostname = Some("-oProxyCommand=touch x".into());
+        feed_body(&mut m, ResponseBody::Ti(Box::new(ti)));
+        set_state(&mut m, TiState::Running);
+        ch(&mut m, 't');
+        assert_eq!(
+            toast(&m),
+            "This task's {hostname} looks unsafe, so tail_command won't run."
+        );
+        assert!(m.ui.terminal_requests.is_empty());
+    }
+
+    #[test]
+    fn t_with_a_missing_host_name_names_it() {
+        let mut m = tailing("ssh {hostname} x", SERVED);
+        ch(&mut m, 't');
+        assert_eq!(
+            toast(&m),
+            "Airflow hasn't given this task's {hostname} yet, so tail_command can't run."
+        );
+        assert!(m.ui.terminal_requests.is_empty());
     }
 }

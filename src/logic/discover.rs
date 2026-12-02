@@ -374,6 +374,11 @@ const NEW_CONFIG_HEAD: &str = r#"# airbud configuration, written by `airbud disc
 #   work:
 #     command: "your-login-command"
 
+# What `t` runs on a running task's log, when Airflow cannot reach the worker.
+# Every MWAA instance uses it, unless the instance sets its own `tail_command`.
+# The README lists the placeholders.
+# tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"
+
 # Your Airflow instances. The instance list (`I`) and Alt-1 to Alt-9 use this order.
 # airbud discover adds new MWAA environments here.
 instances:
@@ -387,6 +392,8 @@ const NEW_CONFIG_INSTANCE_HINTS: &str = r#"
   #   aws_profile: default
   #   # A login name from `logins`. Press `A` to run it.
   #   login: work
+  #   # This instance's own `tail_command`, in place of the one above.
+  #   tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"
   #   # Show the instance tab in red (default: false)
   #   production: true
   #   # Where your local copy of the DAG files is.
@@ -1100,6 +1107,7 @@ instances:
         for key in [
             "aws_profile",
             "login",
+            "tail_command",
             "production",
             "source",
             "dags",

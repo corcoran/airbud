@@ -51,6 +51,29 @@ pub fn login_failed_prompt(status: ExitStatus) -> String {
     }
 }
 
+/// Ctrl-C ends a tail command by SIGINT, or with exit code 130 through `sh`
+/// or the AWS CLI. Either is a normal end.
+pub fn tail_ended_normally(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.success()
+        || status.code() == Some(130)
+        || status.signal() == Some(signal_hook::consts::SIGINT)
+}
+
+/// Whether to wait for Enter after a tail command. Some programs exit with an
+/// error after Ctrl-C (ssh exits 255), so a Ctrl-C while it ran never pauses.
+pub fn tail_needs_pause(status: ExitStatus, ctrl_c: bool) -> bool {
+    !(tail_ended_normally(status) || ctrl_c)
+}
+
+/// What the paused terminal says after a tail command fails.
+pub fn tail_failed_prompt(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("Tail command failed (exit {code}). Press Enter to go back."),
+        None => "Tail command was stopped. Press Enter to go back.".to_string(),
+    }
+}
+
 /// Raises a toast when a background program failed to start.
 pub fn handle_spawn_error(model: &mut Model, program: &str, err: &io::Error) {
     model
@@ -79,6 +102,39 @@ mod tests {
         assert_eq!(
             login_failed_prompt(ExitStatus::from_raw(signal_hook::consts::SIGINT)),
             "Login command was stopped. Press Enter to go back."
+        );
+    }
+
+    #[test]
+    fn tail_ends_normally_on_success_and_ctrl_c() {
+        assert!(tail_ended_normally(ExitStatus::from_raw(0)));
+        assert!(tail_ended_normally(ExitStatus::from_raw(
+            signal_hook::consts::SIGINT
+        )));
+        assert!(tail_ended_normally(ExitStatus::from_raw(130 << 8)));
+        assert!(!tail_ended_normally(ExitStatus::from_raw(1 << 8)));
+        assert!(!tail_ended_normally(ExitStatus::from_raw(
+            signal_hook::consts::SIGTERM
+        )));
+    }
+
+    #[test]
+    fn ctrl_c_during_the_tail_never_pauses() {
+        let ssh_after_ctrl_c = ExitStatus::from_raw(255 << 8);
+        assert!(!tail_needs_pause(ssh_after_ctrl_c, true));
+        assert!(tail_needs_pause(ssh_after_ctrl_c, false));
+        assert!(!tail_needs_pause(ExitStatus::from_raw(0), false));
+    }
+
+    #[test]
+    fn tail_failed_prompt_names_the_exit_code() {
+        assert_eq!(
+            tail_failed_prompt(ExitStatus::from_raw(255 << 8)),
+            "Tail command failed (exit 255). Press Enter to go back."
+        );
+        assert_eq!(
+            tail_failed_prompt(ExitStatus::from_raw(signal_hook::consts::SIGTERM)),
+            "Tail command was stopped. Press Enter to go back."
         );
     }
 

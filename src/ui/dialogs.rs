@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
-use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, screen_keys};
+use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, shown_keys};
 use crate::model::{Dialog, Model};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
@@ -253,7 +253,7 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
     let width = 68.min(area.width);
     let inner = usize::from(width.saturating_sub(2));
     let kind = ScreenKind::of(model);
-    let lines: Vec<Line> = help_lines(&screen_keys(kind, model.ui.vim_mode), &kind.everywhere())
+    let lines: Vec<Line> = help_lines(&shown_keys(model), &kind.everywhere())
         .into_iter()
         .flat_map(|line| match line {
             HelpLine::Heading(text) => vec![Line::styled(

@@ -1621,6 +1621,7 @@ mod tests {
             read_only: true,
             source: None,
             login: None,
+            tail_command: None,
         }
     }
 

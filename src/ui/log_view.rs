@@ -169,7 +169,12 @@ fn hint_text(model: &Model) -> String {
     if !(running && model.log.scan.live_log_unreachable) {
         return String::new();
     }
-    let then = if model.log.follow {
+    let tail = model
+        .selected_instance()
+        .is_some_and(|i| i.tail_command.is_some());
+    let then = if tail {
+        "Press t to tail it here."
+    } else if model.log.follow {
         "It loads when the task ends."
     } else {
         "Press f and it loads when the task ends."
@@ -687,6 +692,18 @@ mod tests {
         let line = bottom_line(&m);
         assert!(
             line.starts_with("Airflow cannot reach the live log. It loads when the task ends. "),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_live_log_out_of_reach_with_tail_command_says_t() {
+        let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    tail_command: \"tail {log_path}\"\n";
+        let mut m = reopen(crate::ui::testing::details_model_for(yaml), UNREACHABLE);
+        m.log.ti_state = Some(crate::airflow::types::TiState::Running);
+        let line = bottom_line(&m);
+        assert!(
+            line.starts_with("Airflow cannot reach the live log. Press t to tail it here. "),
             "{line}"
         );
     }

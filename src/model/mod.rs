@@ -165,6 +165,10 @@ pub struct InstanceState {
     pub source: Option<SourceConfig>,
     /// A name from `Model::logins`.
     pub login: Option<String>,
+    /// What `t` runs for a running task.
+    pub tail_command: Option<crate::logic::tail::TailTemplate>,
+    /// The MWAA instance's profile, handed to `tail_command` as `AWS_PROFILE`.
+    pub aws_profile: Option<String>,
     /// Naming for failure messages. For MWAA `host` is the environment name.
     pub host: String,
     pub env: String,
@@ -1238,6 +1242,11 @@ impl InstanceState {
             detail,
             source: instance.source.clone(),
             login: instance.login.clone(),
+            tail_command: instance.tail_command.clone(),
+            aws_profile: match &instance.kind {
+                InstanceKind::Mwaa { aws_profile, .. } => aws_profile.clone(),
+                InstanceKind::Airflow { .. } => None,
+            },
             web_base: match &instance.kind {
                 InstanceKind::Airflow { url, .. } => Some(url.trim_end_matches('/').to_string()),
                 InstanceKind::Mwaa { .. } => None,
@@ -1296,6 +1305,15 @@ impl InstanceState {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn instance_state_keeps_tail_command_and_aws_profile() {
+        let yaml = "instances:\n  - name: p\n    kind: mwaa\n    environment: e\n    region: us-east-1\n    aws_profile: work\n    tail_command: \"aws logs tail {log_path}\"\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        assert!(m.instances[0].tail_command.is_some());
+        assert_eq!(m.instances[0].aws_profile.as_deref(), Some("work"));
+    }
 
     #[test]
     fn send_background_targets_the_selected_instance_in_the_background_lane() {

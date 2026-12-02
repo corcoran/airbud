@@ -97,6 +97,11 @@ pub enum TerminalRequest {
     OpenInBackground { program: String, args: Vec<String> },
     /// Delete a temporary file once the requests before it have run
     RemoveFile(std::path::PathBuf),
+    /// Hand the terminal to `sh -c command`, an instance's filled `tail_command`, with `env` added
+    Tail {
+        command: String,
+        env: Vec<(String, String)>,
+    },
     /// Hand the terminal to `sh -c command`, the login named `name`
     Login { name: String, command: String },
 }

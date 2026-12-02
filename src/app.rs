@@ -24,7 +24,10 @@ use crate::handlers::{
     keyboard::{KeyOutcome, handle_key},
     login,
     responses::apply,
-    terminal::{copy_with_command, handle_run_result, handle_spawn_error, login_failed_prompt},
+    terminal::{
+        copy_with_command, handle_run_result, handle_spawn_error, login_failed_prompt,
+        tail_failed_prompt, tail_needs_pause,
+    },
 };
 use crate::logic;
 use crate::logic::tags::LocalTags;
@@ -86,16 +89,27 @@ pub fn run(
 
 /// Keeps Ctrl-C and Ctrl-\ from killing us while a program owns the terminal. Raw mode
 /// is off then, so the terminal sends those signals to the whole foreground group.
-/// The handlers do nothing. They are not `SIG_IGN` on purpose: an ignored signal stays
-/// ignored in programs we start, a caught one goes back to the default there.
+/// The SIGINT handler only sets `CTRL_C`. They are not `SIG_IGN` on purpose: an ignored
+/// signal stays ignored in programs we start, a caught one goes back to the default there.
 fn guard_signals() {
-    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT] {
-        // SAFETY: the handler is empty, so it is async-signal-safe.
-        if let Err(err) = unsafe { signal_hook::low_level::register(signal, || {}) } {
+    // SAFETY: an atomic store is async-signal-safe.
+    let ctrl_c = unsafe {
+        signal_hook::low_level::register(signal_hook::consts::SIGINT, || {
+            CTRL_C.store(true, Ordering::SeqCst);
+        })
+    };
+    // SAFETY: the handler is empty, so it is async-signal-safe.
+    let quit = unsafe { signal_hook::low_level::register(signal_hook::consts::SIGQUIT, || {}) };
+    for (signal, result) in [("SIGINT", ctrl_c), ("SIGQUIT", quit)] {
+        if let Err(err) = result {
             debug_log(&format!("could not guard signal {signal}: {err}"));
         }
     }
 }
+
+/// Set by Ctrl-C while a program owns the terminal. `spawn_tail` clears it before
+/// the command starts and reads it when the command ends.
+static CTRL_C: AtomicBool = AtomicBool::new(false);
 
 /// Set when the app gets SIGTERM. The main loop then quits as it does for `q`,
 /// so the terminal is restored and the cache saved.
@@ -430,18 +444,46 @@ where
     Ok(out)
 }
 
+/// Runs an instance's filled `tail_command` with the terminal and `env`. Ctrl-C
+/// ends it normally; any other failure waits for Enter, as a login does.
+fn run_tail(command: &str, env: &[(String, String)]) -> io::Result<std::process::ExitStatus> {
+    let (status, ctrl_c) = spawn_tail(command, env)?;
+    if tail_needs_pause(status, ctrl_c) {
+        wait_for_enter(&tail_failed_prompt(status));
+    }
+    Ok(status)
+}
+
+/// Runs the command and says whether Ctrl-C came while it ran.
+fn spawn_tail(
+    command: &str,
+    env: &[(String, String)],
+) -> io::Result<(std::process::ExitStatus, bool)> {
+    CTRL_C.store(false, Ordering::SeqCst);
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .status()?;
+    Ok((status, CTRL_C.swap(false, Ordering::SeqCst)))
+}
+
 /// Runs a login command with the terminal. On failure it waits for Enter, so
 /// the command's output stays readable. EOF on stdin also continues.
 fn run_login(command: &str) -> io::Result<std::process::ExitStatus> {
     let status = Command::new("sh").arg("-c").arg(command).status()?;
     if !status.success() {
-        println!();
-        print!("{}", login_failed_prompt(status));
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        let _ = io::stdin().read_line(&mut line);
+        wait_for_enter(&login_failed_prompt(status));
     }
     Ok(status)
+}
+
+fn wait_for_enter(prompt: &str) {
+    println!();
+    print!("{prompt}");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
 }
 
 /// Carries out the terminal work handlers queued since the last frame
@@ -492,6 +534,11 @@ where
                 let result = with_terminal_handed_over(terminal, || run_login(&command))?;
                 debug_log(&format!("Login {name} -> {result:?}"));
                 login::finished(model, &name, result);
+            }
+            TerminalRequest::Tail { command, env } => {
+                let result = with_terminal_handed_over(terminal, || run_tail(&command, &env))?;
+                debug_log(&format!("Tail {command} -> {result:?}"));
+                crate::handlers::log::tail_finished(model, result);
             }
         }
     }
@@ -688,6 +735,21 @@ mod tests {
         });
         let status = run_child("sleep", &["0.4".to_string()]).unwrap();
         raiser.join().unwrap();
+        assert!(status.success(), "{status:?}");
+    }
+
+    #[test]
+    fn ctrl_c_during_the_tail_is_noticed() {
+        guard_signals();
+        let (status, ctrl_c) = spawn_tail("kill -INT $PPID; sleep 0.2; exit 255", &[]).unwrap();
+        assert_eq!(status.code(), Some(255));
+        assert!(ctrl_c);
+    }
+
+    #[test]
+    fn run_tail_passes_the_environment() {
+        let env = [("AWS_PROFILE".to_string(), "work".to_string())];
+        let status = run_tail("test \"$AWS_PROFILE\" = work", &env).unwrap();
         assert!(status.success(), "{status:?}");
     }
 

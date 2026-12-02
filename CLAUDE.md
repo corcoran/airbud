@@ -18,7 +18,7 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 - `airbud discover` may call MWAA `ListEnvironments` and `GetEnvironment`. Nothing else in the app does.
 - **Search only on two screens.** `/` filters the DAG list (fuzzy, ranked) and searches the task log (plain text). No other screen has search, and there are no type-to-filter pickers.
 - MWAA is reached only through the web login token and the session cookie. Never `InvokeRestApi`.
-- The app never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`. It uses the standard AWS chain, or `aws_profile` when set.
+- The app never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`, and an instance's `tail_command`, only when you press `t` on a running task's log. It uses the standard AWS chain, or `aws_profile` when set.
 - The task-instance batch call is always bounded by `dag_ids` and `dag_run_ids`.
 - Real MWAA is touched only by the probe task and `discover --print`, read-only, and only when the author asks. If AWS credentials are missing or expired, ask the author to log in. Never attempt a login.
 

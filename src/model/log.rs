@@ -177,9 +177,9 @@ impl crate::model::Model {
         self.tick_web();
         self.tick_rest();
         self.tick_schedule();
-        let crate::model::Screen::TaskLog { key, .. } = self.nav.base().clone() else {
+        if !matches!(self.nav.base(), crate::model::Screen::TaskLog { .. }) {
             return;
-        };
+        }
         let due = self
             .log
             .last_poll
@@ -187,6 +187,14 @@ impl crate::model::Model {
         if !self.log.follow || self.log.pending || !due {
             return;
         }
+        self.request_log_and_ti();
+    }
+
+    /// Asks for the log of the open try and for its task instance, as one follow step does.
+    pub fn request_log_and_ti(&mut self) {
+        let crate::model::Screen::TaskLog { key, .. } = self.nav.base().clone() else {
+            return;
+        };
         self.outbox.push(crate::model::WorkerCommand::Send {
             instance: self.selected,
             request: crate::services::instance::Request::LoadTi(key),

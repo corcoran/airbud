@@ -31,7 +31,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **Several instances, one key to switch.** `i` moves to the next instance and `I` lists them all with their status. An instance with a problem shows as `⚠ name` next to the current one. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
 - **DAG list.** Failing DAGs first. Each one has a line below it with the task that failed and its error. A DAG file that fails to import is a row at the top of "failing now", and `Enter` shows the full traceback. Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
 - **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
-- **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task. Paths in a traceback map to your local files and open in your editor.
+- **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
@@ -97,10 +97,11 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 | `clipboard_command` | the terminal (OSC 52) | A command that reads text on stdin |
 | `hide_tags`, `hide_tags_matching` | none | Tags to keep out of the tag row, by name or by pattern |
 | `logins` | none | Named login commands. `A` runs the instance's login. With one login, every MWAA instance uses it; with more, an instance picks one with `login:` |
+| `tail_command` | none | What `t` runs on a running task's log. Every MWAA instance uses it unless it sets its own. See [Tailing a running task](#tailing-a-running-task) |
 
 ### MWAA
 
-The app asks AWS for a web login token, trades it for a session cookie, and then calls Airflow's REST API. It never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`. It uses the standard AWS chain, or `aws_profile` when you set it.
+The app asks AWS for a web login token, trades it for a session cookie, and then calls Airflow's REST API. It never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`, and an instance's `tail_command`, only when you press `t` on a running task's log. It uses the standard AWS chain, or `aws_profile` when you set it.
 
 The session lasts 12 hours and is renewed on its own. If your AWS login has expired, a banner says so. Press `A` to run the instance's login command, or log in with your usual tool and press `r`.
 
@@ -131,6 +132,51 @@ Basic auth. Write the password with `password:` or read it from an environment v
 ### Local DAG files
 
 `source.dags` is the folder on your machine that matches Airflow's dags folder. `source.remote_dags` is Airflow's path for it (MWAA default: `/usr/local/airflow/dags`). With both, traceback paths in logs map to your files, and the code view compares the deployed source with your copy. A path that does not exist locally is shown but not underlined. The app never creates files.
+
+### Tailing a running task
+
+While a task runs, Airflow fetches its log from the worker. When the web server cannot reach the worker, as on MWAA, the log screen shows only `Could not read served logs` until the task ends. Follow is on for a running task, so the full log loads as soon as the task ends.
+
+To watch the live log in the meantime, set a `tail_command`. `t` on a running task's log runs it on your machine, in this terminal, with the task's values filled in. Ctrl-C brings you back, and the log loads again.
+
+At the top of the config, every MWAA instance uses it:
+
+```yaml
+tail_command: "aws logs tail airflow-{environment}-Task --log-stream-names {log_path} --follow --since {start} --region {region}"
+instances:
+  - name: production
+    kind: mwaa
+    environment: my-mwaa-env
+    region: us-east-1
+```
+
+An instance can set its own `tail_command` in place of that one. Plain Airflow instances always set their own, since `{environment}` and `{region}` work only on MWAA instances.
+
+| Placeholder | Value |
+|---|---|
+| `{dag_id}` `{run_id}` `{task_id}` | The task instance on screen |
+| `{try}` | The try on screen |
+| `{map_index}` | The map index, `-1` when the task is not mapped |
+| `{hostname}` | The worker Airflow recorded for the task instance |
+| `{log_path}` | The task's log path, such as `dag_id=d/run_id=r/task_id=t/attempt=1.log`. On MWAA it is the CloudWatch log stream |
+| `{start}` | When the task instance started, in UTC, such as `2026-12-01T20:30:05Z` |
+| `{environment}` `{region}` | The MWAA instance's settings. MWAA only |
+
+How the command is built:
+
+- It runs with `sh -c`. With `aws_profile` set, it also gets `AWS_PROFILE`.
+- Each placeholder becomes its value in single quotes. Write placeholders bare: `{log_path}`, not `"{log_path}"`. Inside other quotes, airbud's quotes become part of the text.
+- Write `{{` and `}}` for literal braces.
+- A value may hold only letters, digits and `_ . ~ : + = / -`, and may not start with `-` or `~`. A host name may hold only letters, digits, `.`, `_` and `-`. If a value has anything else, `t` shows a toast and runs nothing. Airflow's default rules for DAG, task and run IDs already keep to these characters.
+- `t` works on the newest try of a task that is running or deferred.
+- When the command fails for a reason other than Ctrl-C, its output stays on screen until you press Enter.
+
+Other setups use their own tools:
+
+- **Workers you can reach with ssh:** `ssh {hostname} tail -f /opt/airflow/logs/{log_path}`. airbud starts ssh on your machine. ssh logs in to the worker that ran the task, runs `tail -f` there, and shows its output here. Change `/opt/airflow/logs` to your workers' log folder. ssh hands the words after the host name to the worker's shell, which reads them again without airbud's quotes. Because every value is plain, both shells read it the same way.
+- **Kubernetes executor:** `kubectl -n airflow logs -f {hostname}`. There the host name is the task's pod name.
+
+You cannot ssh into MWAA workers, so on MWAA use `aws logs tail`. Your AWS role needs read access to the task log group.
 
 ### Tags
 
@@ -210,6 +256,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `n` `N` | Next or previous match, or error when no search is on. Wraps at the ends |
 | `[` `]` | Other tries |
 | `f` | Follow a running task |
+| `t` | Tail a running task with the instance's `tail_command` |
 | `w` | Wrap long lines (on by default) |
 | `Enter` | Open the underlined file at that line |
 | `c` | Copy the selected line or block |
