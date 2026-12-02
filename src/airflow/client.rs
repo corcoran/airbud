@@ -170,6 +170,15 @@ pub struct BatchRunQuery {
 #[async_trait]
 pub trait AirflowWriter: Send + Sync {
     async fn set_paused(&self, dag_id: &str, paused: bool) -> Result<Dag, ClientError>;
+    async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError>;
+}
+
+/// A new run of a DAG. `conf` holds every value to send, not only the changed ones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trigger {
+    pub conf: serde_json::Map<String, serde_json::Value>,
+    pub logical_date: Option<DateTime<Utc>>,
+    pub note: Option<String>,
 }
 
 #[async_trait]

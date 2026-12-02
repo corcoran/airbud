@@ -59,9 +59,9 @@
 //!   Only a failed DAG details call sends `Error`; any other failed call
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
-//! - `SetPaused` answers one `PausedSet`. It is never sent in the background
-//!   lane and never retried. A worker with no writer answers `Error` with
-//!   `NotAllowed` and calls nothing.
+//! - `SetPaused` answers one `PausedSet` and `Trigger` one `Triggered`. Neither
+//!   is ever sent in the background lane or retried. A worker with no writer
+//!   answers `Error` with `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
 //!   always before its answer. A background request no foreground ask joined
@@ -207,6 +207,11 @@ pub enum Request {
         dag_id: String,
         paused: bool,
     },
+    /// Starts a run of one DAG. Needs the instance's writer.
+    Trigger {
+        dag_id: String,
+        trigger: crate::airflow::client::Trigger,
+    },
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
     /// and how many of those failed. `finished` says the day will not change
     /// any more; the answer carries it back.
@@ -284,6 +289,9 @@ pub enum RequestKey {
     SetPaused {
         dag_id: String,
         paused: bool,
+    },
+    Trigger {
+        dag_id: String,
     },
     Run {
         dag_id: String,
@@ -364,6 +372,9 @@ impl Request {
             Request::SetPaused { dag_id, paused } => RequestKey::SetPaused {
                 dag_id: dag_id.clone(),
                 paused: *paused,
+            },
+            Request::Trigger { dag_id, .. } => RequestKey::Trigger {
+                dag_id: dag_id.clone(),
             },
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
@@ -492,6 +503,11 @@ pub enum ResponseBody {
     /// Airflow's answer to a pause or unpause: the DAG as it now is.
     PausedSet {
         dag: Box<Dag>,
+    },
+    /// Airflow's answer to a trigger: the new run.
+    Triggered {
+        dag_id: String,
+        run: Box<DagRun>,
     },
     /// The run exists.
     Run {
@@ -1229,6 +1245,21 @@ fn spawn_request(
                     ctx.gated(writer.set_paused(&dag_id, paused))
                         .await
                         .map(|dag| ResponseBody::PausedSet { dag: Box::new(dag) }),
+                ),
+            },
+            Request::Trigger { dag_id, trigger } => match &ctx.writer {
+                None => ResponseBody::Error {
+                    request: key,
+                    error: ClientError::NotAllowed("a write from a read-only instance".into()),
+                },
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.trigger(&dag_id, &trigger))
+                        .await
+                        .map(|run| ResponseBody::Triggered {
+                            dag_id,
+                            run: Box::new(run),
+                        }),
                 ),
             },
             Request::LoadDayCounts {
@@ -2408,6 +2439,96 @@ mod tests {
                 body,
                 ResponseBody::Error {
                     request: RequestKey::SetPaused { .. },
+                    error: ClientError::Timeout,
+                }
+            ),
+            "{body:?}"
+        );
+        until_refresh_done(&mut rx).await;
+        assert_eq!(w.calls().len(), 1);
+    }
+
+    fn a_trigger() -> crate::airflow::client::Trigger {
+        crate::airflow::client::Trigger {
+            conf: serde_json::json!({"window_days": 7})
+                .as_object()
+                .unwrap()
+                .clone(),
+            logical_date: None,
+            note: None,
+        }
+    }
+
+    fn a_run(dag_id: &str, run_id: &str) -> DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": dag_id, "dag_run_id": run_id, "state": "queued", "run_type": "manual",
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn trigger_answers_with_the_run() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_trigger(Ok(a_run("a", "manual__1")));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::Trigger {
+            dag_id: "a".into(),
+            trigger: a_trigger(),
+        });
+        let ResponseBody::Triggered { dag_id, run } = next(&mut rx).await.body else {
+            panic!("no Triggered")
+        };
+        assert_eq!(
+            (dag_id.as_str(), run.dag_run_id.as_str()),
+            ("a", "manual__1")
+        );
+        assert_eq!(
+            w.calls(),
+            vec![r#"trigger dag_id=a conf={"window_days":7} logical_date=none note=none"#]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_trigger() {
+        let f = fake(1);
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::Trigger {
+            dag_id: "a".into(),
+            trigger: a_trigger(),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::Trigger { .. },
+                    error: ClientError::NotAllowed(_),
+                }
+            ),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_trigger_is_an_error_and_is_not_retried() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_trigger(Err(ClientError::Timeout));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(15));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::Trigger {
+            dag_id: "a".into(),
+            trigger: a_trigger(),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::Trigger { .. },
                     error: ClientError::Timeout,
                 }
             ),

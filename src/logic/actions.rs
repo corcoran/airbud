@@ -8,6 +8,7 @@ use crate::services::instance::RequestKey;
 pub enum Action {
     Pause,
     Unpause,
+    Trigger,
 }
 
 impl Action {
@@ -15,6 +16,7 @@ impl Action {
         match self {
             Action::Pause => "pause",
             Action::Unpause => "unpause",
+            Action::Trigger => "trigger",
         }
     }
 }
@@ -30,6 +32,7 @@ pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
             };
             Some((action, dag_id))
         }
+        RequestKey::Trigger { dag_id } => Some((Action::Trigger, dag_id)),
         _ => None,
     }
 }
@@ -38,14 +41,60 @@ pub fn success_text(action: Action, dag_id: &str) -> String {
     match action {
         Action::Pause => format!("Paused {dag_id}."),
         Action::Unpause => format!("Unpaused {dag_id}."),
+        Action::Trigger => format!("Triggered {dag_id}."),
     }
+}
+
+pub fn triggered_text(dag_id: &str, run_id: &str) -> String {
+    format!("Triggered {dag_id}. Run {run_id}.")
+}
+
+/// The write may or may not have landed: no answer, a gateway that gave up,
+/// or a success answer airbud couldn't read.
+fn unknown_outcome(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Timeout
+            | ClientError::Network(_)
+            | ClientError::Decode(_)
+            | ClientError::Http {
+                status: 502..=504,
+                ..
+            }
+    )
+}
+
+/// Airflow's own words for a refused trigger: the `detail` of a 400 or 409.
+pub fn airflow_detail(error: &ClientError) -> Option<String> {
+    let ClientError::Http {
+        status: 400 | 409,
+        body,
+    } = error
+    else {
+        return None;
+    };
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let detail = value.get("detail")?.as_str()?.trim();
+    (!detail.is_empty()).then(|| detail.to_string())
+}
+
+/// A refusal the trigger form shows in place, with the edits kept.
+pub fn shown_in_form(action: Action, error: &ClientError) -> bool {
+    action == Action::Trigger
+        && matches!(
+            error,
+            ClientError::Http {
+                status: 400 | 409,
+                ..
+            }
+        )
 }
 
 pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String {
     match error {
         ClientError::Forbidden => "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.".to_string(),
         ClientError::NotFound => "Airflow no longer has that DAG or run.".to_string(),
-        ClientError::Timeout | ClientError::Network(_) => format!(
+        e if unknown_outcome(e) => format!(
             "Airflow did not answer. The {} may or may not have happened. Refreshing to check.",
             action.noun()
         ),
@@ -61,10 +110,7 @@ pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String
 /// True when the write may or may not have landed, or its target is gone, so
 /// the screen's data is worth reloading.
 pub fn refresh_after(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::NotFound | ClientError::Timeout | ClientError::Network(_)
-    )
+    matches!(error, ClientError::NotFound) || unknown_outcome(error)
 }
 
 #[cfg(test)]
@@ -145,5 +191,78 @@ mod tests {
         assert_eq!(write_action(&RequestKey::DagRuns), None);
         assert_eq!(Action::Pause.noun(), "pause");
         assert_eq!(Action::Unpause.noun(), "unpause");
+    }
+
+    fn http(status: u16, body: &str) -> ClientError {
+        ClientError::Http {
+            status,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn trigger_texts() {
+        let key = RequestKey::Trigger { dag_id: "d".into() };
+        assert_eq!(write_action(&key), Some((Action::Trigger, "d")));
+        assert_eq!(Action::Trigger.noun(), "trigger");
+        assert_eq!(
+            triggered_text("write_trigger", "manual__2026-12-01T06:00:00+00:00"),
+            "Triggered write_trigger. Run manual__2026-12-01T06:00:00+00:00."
+        );
+        assert_eq!(
+            failure_text(Action::Trigger, "d", &ClientError::Timeout),
+            "Airflow did not answer. The trigger may or may not have happened. Refreshing to check."
+        );
+    }
+
+    #[test]
+    fn gateway_errors_and_bad_answers_are_unknown_outcomes() {
+        for e in [
+            http(502, "bad gateway"),
+            http(503, ""),
+            http(504, "<html>gateway timeout</html>"),
+            ClientError::Decode("expected value".into()),
+        ] {
+            for (action, noun) in [(Action::Pause, "pause"), (Action::Trigger, "trigger")] {
+                assert_eq!(
+                    failure_text(action, "d", &e),
+                    format!(
+                        "Airflow did not answer. The {noun} may or may not have happened. Refreshing to check."
+                    ),
+                    "{e:?}"
+                );
+            }
+            assert!(refresh_after(&e), "{e:?}");
+        }
+        assert!(!refresh_after(&http(500, "")));
+        assert!(!refresh_after(&http(400, "")));
+    }
+
+    #[test]
+    fn airflow_detail_reads_the_problem_detail() {
+        let detail = "Invalid input for param window_days: 99 is greater than the maximum of 31";
+        let body = format!(
+            r#"{{"detail":"{detail}","status":400,"title":"Bad Request","type":"https://airflow.apache.org/docs/apache-airflow/2.10.1/stable-rest-api-ref.html#section/Errors/BadRequest"}}"#
+        );
+        assert_eq!(airflow_detail(&http(400, &body)).as_deref(), Some(detail));
+        let exists = r#"{"detail":"DAGRun with DAG ID: 'd' and DAGRun logical date: '2026-12-01 06:00:00+00:00' already exists","status":409,"title":"Conflict","type":"x"}"#;
+        assert!(
+            airflow_detail(&http(409, exists))
+                .unwrap()
+                .contains("already exists")
+        );
+        assert_eq!(airflow_detail(&http(500, &body)), None);
+        assert_eq!(airflow_detail(&http(400, "not json")), None);
+        assert_eq!(airflow_detail(&http(400, r#"{"detail":""}"#)), None);
+        assert_eq!(airflow_detail(&ClientError::Forbidden), None);
+    }
+
+    #[test]
+    fn only_trigger_400_and_409_show_in_the_form() {
+        assert!(shown_in_form(Action::Trigger, &http(400, "")));
+        assert!(shown_in_form(Action::Trigger, &http(409, "")));
+        assert!(!shown_in_form(Action::Trigger, &http(500, "")));
+        assert!(!shown_in_form(Action::Trigger, &ClientError::Forbidden));
+        assert!(!shown_in_form(Action::Pause, &http(400, "")));
     }
 }

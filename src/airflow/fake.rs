@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, Trigger, WebLogin,
 };
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -361,11 +361,16 @@ impl AirflowClient for FakeClient {
 pub struct FakeWriter {
     calls: Mutex<Vec<String>>,
     set_paused: Mutex<Option<Result<Dag, ClientError>>>,
+    trigger: Mutex<Option<Result<DagRun, ClientError>>>,
 }
 
 impl FakeWriter {
     pub fn answer_set_paused(&self, result: Result<Dag, ClientError>) {
         *self.set_paused.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_trigger(&self, result: Result<DagRun, ClientError>) {
+        *self.trigger.lock().unwrap() = Some(result);
     }
 
     /// Every call so far, oldest first, as `"method arg=value …"`.
@@ -385,6 +390,23 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for set_paused".into(),
+            )),
+        }
+    }
+
+    async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError> {
+        let date = trigger
+            .logical_date
+            .map_or("none".to_string(), |d| d.to_rfc3339());
+        let note = trigger.note.as_deref().unwrap_or("none");
+        let conf = serde_json::Value::Object(trigger.conf.clone());
+        self.calls.lock().unwrap().push(format!(
+            "trigger dag_id={dag_id} conf={conf} logical_date={date} note={note}"
+        ));
+        match &*self.trigger.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for trigger".into(),
             )),
         }
     }

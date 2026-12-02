@@ -1,23 +1,23 @@
 use async_trait::async_trait;
+use chrono::SecondsFormat;
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use super::allow::Lane;
-use super::client::{AirflowWriter, ClientError};
-use super::types::Dag;
+use super::client::{AirflowWriter, ClientError, Trigger};
+use super::types::{Dag, DagRun};
 use super::v1::{V1Client, seg};
 
-/// The only client that sends writes. It shares the read client's HTTP client
-/// and MWAA login but runs in the write lane of the allow-list.
+/// The only client that sends writes. It shares the read client's MWAA login
+/// but runs in the write lane of the allow-list and follows no redirect.
 pub struct V1Writer {
     client: V1Client,
 }
 
 impl V1Writer {
     pub fn sharing(read: &V1Client) -> V1Writer {
-        let mut client = read.clone();
-        client.lane = Lane::Write;
-        V1Writer { client }
+        V1Writer {
+            client: read.for_writes(),
+        }
     }
 }
 
@@ -32,6 +32,26 @@ impl AirflowWriter for V1Writer {
             .json(&json!({ "is_paused": paused }));
         self.client.json(req).await
     }
+
+    async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError> {
+        let mut body = Map::new();
+        body.insert("conf".into(), Value::Object(trigger.conf.clone()));
+        if let Some(at) = trigger.logical_date {
+            body.insert(
+                "logical_date".into(),
+                Value::String(at.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            );
+        }
+        if let Some(note) = trigger.note.as_ref().filter(|n| !n.is_empty()) {
+            body.insert("note".into(), Value::String(note.clone()));
+        }
+        let req = self
+            .client
+            .request(Method::POST, &format!("/dags/{}/dagRuns", seg(dag_id)))
+            .await?
+            .json(&body);
+        self.client.json(req).await
+    }
 }
 
 #[cfg(test)]
@@ -44,7 +64,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::airflow::auth::Auth;
-    use crate::airflow::client::{AirflowWriter, ClientError};
+    use crate::airflow::client::{AirflowWriter, ClientError, Trigger};
     use crate::airflow::v1::V1Client;
     use crate::airflow::v1_writer::V1Writer;
 
@@ -78,6 +98,95 @@ mod tests {
             .await
             .unwrap();
         assert!(dag.is_paused);
+    }
+
+    const RUN: &str = r#"{"dag_id":"a b","dag_run_id":"manual__2026-12-01T06:00:00+00:00","state":"queued","run_type":"manual"}"#;
+
+    fn trigger(conf: serde_json::Value) -> Trigger {
+        Trigger {
+            conf: conf.as_object().unwrap().clone(),
+            logical_date: None,
+            note: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn trigger_posts_the_whole_conf_and_only_the_fields_given() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/a%20b/dagRuns"))
+            .and(body_json(
+                json!({"conf": {"window_days": 7, "region": "east"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(RUN, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/a%20b/dagRuns"))
+            .and(body_json(json!({
+                "conf": {},
+                "logical_date": "2026-12-01T06:00:00Z",
+                "note": "x"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(RUN, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let w = V1Writer::sharing(&read(&server));
+        let run = w
+            .trigger("a b", &trigger(json!({"window_days": 7, "region": "east"})))
+            .await
+            .unwrap();
+        assert_eq!(run.dag_run_id, "manual__2026-12-01T06:00:00+00:00");
+        let with_date = Trigger {
+            logical_date: Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-01T06:00:00Z")
+                    .unwrap()
+                    .into(),
+            ),
+            note: Some("x".into()),
+            ..trigger(json!({}))
+        };
+        w.trigger("a b", &with_date).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_trigger_with_an_empty_or_tilde_dag_id_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let w = V1Writer::sharing(&read(&server));
+        for id in ["", "~"] {
+            assert!(matches!(
+                w.trigger(id, &trigger(json!({}))).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/api/v1/other"))
+            .mount(&server)
+            .await;
+        let err = V1Writer::sharing(&read(&server))
+            .set_paused("a b", true)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ClientError::Http { status: 302, .. }),
+            "{err:?}"
+        );
+        let other = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == "/api/v1/other")
+            .count();
+        assert_eq!(other, 0);
     }
 
     #[tokio::test]

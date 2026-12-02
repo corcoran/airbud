@@ -68,6 +68,7 @@ pub fn describe(key: &RequestKey) -> What {
             d,
             format!("{} {d}", if *paused { "pausing" } else { "unpausing" }),
         ),
+        RequestKey::Trigger { dag_id: d } => of_dag(d, format!("triggering {d}")),
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("the run {run_id} of {d}")),
@@ -207,6 +208,11 @@ mod tests {
                     paused: false,
                 },
                 "unpausing d",
+                d(),
+            ),
+            (
+                RequestKey::Trigger { dag_id: "d".into() },
+                "triggering d",
                 d(),
             ),
             (

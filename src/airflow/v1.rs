@@ -41,6 +41,7 @@ pub struct V1Client {
     http: reqwest::Client,
     base: String,
     auth: Auth,
+    timeout: Duration,
     pub(super) lane: Lane,
 }
 
@@ -74,7 +75,25 @@ impl V1Client {
             http,
             base: format!("{}/api/v1", base_url.as_str().trim_end_matches('/')),
             auth,
+            timeout,
             lane: Lane::Read,
+        }
+    }
+
+    /// The same server and login in the write lane, over an HTTP client that
+    /// follows no redirect, so every request it sends is one the allow-list saw.
+    pub(super) fn for_writes(&self) -> V1Client {
+        let http = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest client builds with default TLS settings");
+        V1Client {
+            http,
+            base: self.base.clone(),
+            auth: self.auth.clone(),
+            timeout: self.timeout,
+            lane: Lane::Write,
         }
     }
 

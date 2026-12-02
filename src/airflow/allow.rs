@@ -30,12 +30,16 @@ pub fn check(
                     ))
         }
         Lane::Write => {
-            *method == Method::PATCH
+            let pause = *method == Method::PATCH
                 && query == Some("update_mask=is_paused")
+                && path.strip_prefix("/dags/").is_some_and(one_dag);
+            let trigger = *method == Method::POST
+                && query.is_none()
                 && path
                     .strip_prefix("/dags/")
-                    .and_then(|id| urlencoding::decode(id).ok())
-                    .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
+                    .and_then(|rest| rest.strip_suffix("/dagRuns"))
+                    .is_some_and(one_dag);
+            pause || trigger
         }
     };
     if ok {
@@ -43,6 +47,14 @@ pub fn check(
     } else {
         Err(ClientError::NotAllowed(format!("{method} {path}")))
     }
+}
+
+/// One DAG id, as the server will decode it: not empty, not `~` (every DAG),
+/// and no `/` that would route somewhere else.
+fn one_dag(encoded: &str) -> bool {
+    urlencoding::decode(encoded)
+        .ok()
+        .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
 }
 
 #[cfg(test)]
@@ -83,6 +95,33 @@ mod tests {
             Lane::Read,
             &Method::DELETE,
             "/variables/k",
+            None
+        )));
+    }
+
+    #[test]
+    fn the_write_lane_allows_only_pause_and_trigger() {
+        assert!(check(Lane::Write, &Method::POST, "/dags/a%20b/dagRuns", None).is_ok());
+        for (m, p, q) in [
+            (Method::POST, "/dags/~/dagRuns", None),
+            (Method::POST, "/dags//dagRuns", None),
+            (Method::POST, "/dags/a%2Fb/dagRuns", None),
+            (Method::POST, "/dags/x/dagRuns", Some("x=1")),
+            (Method::POST, "/dags/x/dagRuns/list", None),
+            (Method::POST, "/dags/x/clearTaskInstances", None),
+            (Method::DELETE, "/dags/x/dagRuns/r", None),
+            (
+                Method::PATCH,
+                "/dags/x/dagRuns",
+                Some("update_mask=is_paused"),
+            ),
+        ] {
+            assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
+        }
+        assert!(refused(check(
+            Lane::Read,
+            &Method::POST,
+            "/dags/x/dagRuns",
             None
         )));
     }
