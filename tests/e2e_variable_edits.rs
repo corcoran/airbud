@@ -131,7 +131,8 @@ fn add_edit_and_delete_a_variable_on_demo() {
     tui.send("Enter C-s").unwrap();
     tui.wait_for("Adds a line break at the end.", WAIT).unwrap();
     tui.send("Esc").unwrap();
-    tui.wait_for("⇥ next field", WAIT).unwrap();
+    tui.wait_for("⇥ next field  ^E editor  ^S review  Esc cancel", WAIT)
+        .unwrap();
     tui.send("Esc").unwrap();
     tui.wait_gone("Edit variable on demo", WAIT).unwrap();
 

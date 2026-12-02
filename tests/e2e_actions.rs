@@ -246,6 +246,7 @@ fn pause_and_unpause_on_a_plain_instance() {
     select(&mut tui);
     tui.send("p").unwrap();
     tui.wait_for("Pause write_pause?", WAIT).unwrap();
+    tui.wait_for("y or ⏎ pause  Esc cancel", WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_for("Paused write_pause.", WAIT).unwrap();
     assert!(is_paused());

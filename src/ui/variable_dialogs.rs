@@ -16,7 +16,7 @@ use crate::ui::dialogs::{around, centered, frame, scrolled};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
 
-const FORM_HINT: &str = " ⇥ next field   ^E editor   ^S review   Esc cancel ";
+const FORM_HINT: &str = " ⇥ next field  ^E editor  ^S review  Esc cancel ";
 const HIDDEN: &str = "••••••••  hidden · ^R shows";
 const LABEL_WIDTH: usize = 11;
 /// Value lines the form shows at once.
@@ -38,8 +38,8 @@ pub fn variable_hint(d: &VariableDialog) -> &'static str {
     }
     match d.stage {
         EditStage::Editing => FORM_HINT,
-        EditStage::Review if d.production => " y save   any other key goes back ",
-        EditStage::Review => " y or ⏎ save   Esc back ",
+        EditStage::Review if d.production => " y save  any other key goes back ",
+        EditStage::Review => " y or ⏎ save  Esc back ",
         EditStage::Sending => " Esc hides this ",
     }
 }
@@ -49,9 +49,9 @@ pub fn delete_hint(d: &VariableDelete) -> &'static str {
     if d.sending {
         " Esc hides this "
     } else if d.production {
-        " y delete   any other key cancels "
+        " y delete  any other key cancels "
     } else {
-        " y or ⏎ delete   Esc cancel "
+        " y or ⏎ delete  Esc cancel "
     }
 }
 
@@ -367,7 +367,7 @@ mod tests {
             "description",
             "write_a",
             "the A",
-            " ⇥ next field   ^E editor   ^S review   Esc cancel ",
+            " ⇥ next field  ^E editor  ^S review  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -487,7 +487,7 @@ mod tests {
             "+ new",
             "Every DAG that reads it gets the new value at once.",
             "A value kept in a secrets backend wins over this one.",
-            " y or ⏎ save   Esc back ",
+            " y or ⏎ save  Esc back ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -510,7 +510,7 @@ mod tests {
         d.stage = EditStage::Review;
         let out = draw_edit(&d);
         assert!(out.contains("Add variable on DEMO-PROD"), "{out}");
-        assert!(out.contains(" y save   any other key goes back "), "{out}");
+        assert!(out.contains(" y save  any other key goes back "), "{out}");
     }
 
     #[test]
@@ -563,13 +563,13 @@ mod tests {
     #[test]
     fn the_hints_follow_the_stage() {
         let mut d = review_dialog(false);
-        assert_eq!(variable_hint(&d), " y or ⏎ save   Esc back ");
+        assert_eq!(variable_hint(&d), " y or ⏎ save  Esc back ");
         d.production = true;
-        assert_eq!(variable_hint(&d), " y save   any other key goes back ");
+        assert_eq!(variable_hint(&d), " y save  any other key goes back ");
         d.stage = EditStage::Editing;
         assert_eq!(
             variable_hint(&d),
-            " ⇥ next field   ^E editor   ^S review   Esc cancel "
+            " ⇥ next field  ^E editor  ^S review  Esc cancel "
         );
         d.stage = EditStage::Sending;
         assert_eq!(variable_hint(&d), " Esc hides this ");
@@ -586,7 +586,7 @@ mod tests {
             "two",
             "DAGs that read it will fail or use their default.",
             "This can't be undone.",
-            " y or ⏎ delete   Esc cancel ",
+            " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -606,7 +606,7 @@ mod tests {
             "Delete the variable write_a?",
             "DAGs that read it will fail or use their default.",
             "This can't be undone.",
-            " y or ⏎ delete   Esc cancel ",
+            " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -624,7 +624,7 @@ mod tests {
             "Delete the variable write_a?",
             "the value",
             "This can't be undone.",
-            " y delete   any other key cancels ",
+            " y delete  any other key cancels ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -641,7 +641,7 @@ mod tests {
         for s in [
             "DAGs that read it will fail or use their default.",
             "This can't be undone.",
-            " y or ⏎ delete   Esc cancel ",
+            " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
         }
@@ -657,7 +657,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("Delete on DEMO-PROD"), "{out}");
-        assert!(out.contains(" y delete   any other key cancels "), "{out}");
+        assert!(out.contains(" y delete  any other key cancels "), "{out}");
         d.sending = true;
         assert_eq!(delete_hint(&d), " Esc hides this ");
     }

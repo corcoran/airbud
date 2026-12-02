@@ -155,7 +155,7 @@ mod tests {
         }));
         let rows = keys_box(&m, 100, 24).join(" ");
         assert!(
-            rows.contains("1-2 choose   y or ⏎ clear   Esc cancel"),
+            rows.contains("1-2 choose  y or ⏎ clear  Esc cancel"),
             "{rows}"
         );
     }

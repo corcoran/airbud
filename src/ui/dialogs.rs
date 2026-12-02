@@ -261,9 +261,9 @@ pub fn pause_hint(d: &PauseDialog) -> String {
     if d.sending {
         " Esc hides this ".to_string()
     } else if d.production {
-        format!(" y {verb}   any other key cancels ")
+        format!(" y {verb}  any other key cancels ")
     } else {
-        format!(" y or ⏎ {verb}   Esc cancel ")
+        format!(" y or ⏎ {verb}  Esc cancel ")
     }
 }
 
@@ -272,9 +272,9 @@ pub fn clear_hint(d: &ClearDialog) -> &'static str {
     if d.sending {
         " Esc hides this "
     } else if d.production {
-        " 1-2 choose   y clear   any other key cancels "
+        " 1-2 choose  y clear  any other key cancels "
     } else {
-        " 1-2 choose   y or ⏎ clear   Esc cancel "
+        " 1-2 choose  y or ⏎ clear  Esc cancel "
     }
 }
 
@@ -282,7 +282,7 @@ pub fn clear_hint(d: &ClearDialog) -> &'static str {
 pub fn trigger_hint(t: &TriggerForm) -> &'static str {
     match t.stage {
         TriggerStage::Editing => " ⏎ trigger  Esc cancel ",
-        TriggerStage::Summary => " y trigger   any other key goes back ",
+        TriggerStage::Summary => " y trigger  any other key goes back ",
         TriggerStage::Sending => " Esc hides this ",
     }
 }
@@ -906,7 +906,7 @@ mod tests {
             "now (UTC)",
             "rerun for ops",
             "\"batch_size\": 100",
-            "y trigger   any other key goes back",
+            "y trigger  any other key goes back",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");
         }
@@ -981,7 +981,7 @@ mod tests {
         let end = with(d.clone(), |f| f.scroll = 1000);
         let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &end));
         assert!(out.contains("param_29"), "{out}");
-        assert!(out.contains("y trigger   any other key goes back"), "{out}");
+        assert!(out.contains("y trigger  any other key goes back"), "{out}");
     }
 
     fn clear_dialog(production: bool, preview: crate::model::ui::Preview) -> Dialog {
@@ -1053,7 +1053,7 @@ mod tests {
             "already succeeded",
             "running",
             "will be stopped first",
-            "1-2 choose   y or ⏎ clear   Esc cancel",
+            "1-2 choose  y or ⏎ clear  Esc cancel",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");
         }
@@ -1066,7 +1066,7 @@ mod tests {
         let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
         assert!(out.contains("Clear on DEMO-PROD"), "{out}");
         assert!(
-            out.contains("1-2 choose   y clear   any other key cancels"),
+            out.contains("1-2 choose  y clear  any other key cancels"),
             "{out}"
         );
         let (x, y) = find(&b, "┌");
@@ -1131,7 +1131,7 @@ mod tests {
         let out = render_to_string(110, 20, |f| render_dialog(f, f.area(), &d));
         assert!(out.contains("more lines · ↑↓ scroll"), "{out}");
         assert!(
-            out.contains("1-2 choose   y or ⏎ clear   Esc cancel"),
+            out.contains("1-2 choose  y or ⏎ clear  Esc cancel"),
             "{out}"
         );
         assert!(
@@ -1168,7 +1168,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("Runs already going will finish."), "{out}");
-        assert!(out.contains("y pause   any other key cancels"), "{out}");
+        assert!(out.contains("y pause  any other key cancels"), "{out}");
         let (x, y) = find(&b, "┌");
         assert_eq!(b[(x, y)].fg, Color::Red);
         let (x, y) = find(&b, "Pause on");
@@ -1181,7 +1181,7 @@ mod tests {
         let b = render_to_buffer(90, 14, |f| render_dialog(f, f.area(), &d));
         let out = render_to_string(90, 14, |f| render_dialog(f, f.area(), &d));
         assert!(out.contains("Pause on demo-prod"), "{out}");
-        assert!(out.contains("y or ⏎ pause   Esc cancel"), "{out}");
+        assert!(out.contains("y or ⏎ pause  Esc cancel"), "{out}");
         let (x, y) = find(&b, "┌");
         assert_eq!(b[(x, y)].fg, Color::Cyan);
     }
