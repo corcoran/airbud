@@ -183,8 +183,72 @@ pub fn new_connection(form: &ConnectionForm) -> NewConnection {
     }
 }
 
+/// Compares two reads of one connection. In a JSON extra that holds `***`, each
+/// `***` in a string value stands for one or more characters, so a change
+/// inside text that one read hid can't be seen. Everything else compares
+/// exactly.
 pub fn same(opened: &Connection, now: &Connection) -> bool {
-    opened == now
+    let rest = |c: &Connection| Connection {
+        extra: None,
+        ..c.clone()
+    };
+    rest(opened) == rest(now) && same_extra(opened.extra.as_deref(), now.extra.as_deref())
+}
+
+fn same_extra(a: Option<&str>, b: Option<&str>) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Some(a), Some(b)) if a != b && (a.contains("***") || b.contains("***")) => {
+            match (
+                serde_json::from_str::<Value>(a),
+                serde_json::from_str::<Value>(b),
+            ) {
+                (Ok(a), Ok(b)) => values_match(&a, &b),
+                _ => false,
+            }
+        }
+        _ => a == b,
+    }
+}
+
+fn values_match(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::String(a), Value::String(b)) => hides(a, b) || hides(b, a),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_match(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, v)| b.get(key).is_some_and(|w| values_match(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// True when `text` reads as `masked` with each `***` standing for one or more
+/// characters.
+fn hides(masked: &str, text: &str) -> bool {
+    let parts: Vec<&str> = masked.split("***").collect();
+    let [first, middle @ .., last] = parts.as_slice() else {
+        return masked == text;
+    };
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    for part in middle {
+        let mut chars = rest.chars();
+        if chars.next().is_none() {
+            return false;
+        }
+        let after = chars.as_str();
+        let Some(at) = after.find(part) else {
+            return false;
+        };
+        rest = &after[at + part.len()..];
+    }
+    rest.len() > last.len() && rest.ends_with(last)
 }
 
 /// Text lines of an extra. Empty text has none.
@@ -664,13 +728,99 @@ mod tests {
         );
     }
 
+    fn with_extra(extra: &str) -> Connection {
+        Connection {
+            extra: Some(extra.into()),
+            ..conn()
+        }
+    }
+
     #[test]
-    fn same_is_exact_equality() {
+    fn same_sees_any_change_outside_the_extra() {
         let c = conn();
         let mut d = c.clone();
         assert!(same(&c, &d));
         d.port = None;
         assert!(!same(&c, &d));
+        let hidden = with_extra(r#"{"dsn": "u:***@h"}"#);
+        let shown = Connection {
+            host: Some("other".into()),
+            ..with_extra(r#"{"dsn": "u:s3cretpw99@h"}"#)
+        };
+        assert!(!same(&hidden, &shown));
+    }
+
+    #[test]
+    fn same_ignores_a_password_one_read_hid() {
+        let plain = with_extra(r#"{"dsn": "u:s3cretpw99@h", "x": 1}"#);
+        let hidden = with_extra(r#"{"dsn": "u:***@h", "x": 1}"#);
+        let partly = with_extra(r#"{"dsn": "u:s3cret***99@h", "x": 1}"#);
+        assert!(same(&plain, &hidden));
+        assert!(same(&hidden, &plain));
+        assert!(same(&partly, &hidden));
+        assert!(same(&partly, &plain));
+        assert!(same(
+            &with_extra(r#"{"a": {"b": ["k=s3cret", 2]}}"#),
+            &with_extra(r#"{"a": {"b": ["k=***", 2]}}"#)
+        ));
+        assert!(same(
+            &with_extra(r#"{"x": "pw é pw"}"#),
+            &with_extra(r#"{"x": "*** é ***"}"#)
+        ));
+        assert!(same(
+            &with_extra(r#""u:pw@h""#),
+            &with_extra(r#""u:***@h""#)
+        ));
+    }
+
+    #[test]
+    fn same_compares_an_extra_without_stars_as_text() {
+        assert!(!same(
+            &with_extra(r#"{"id": 123456789012345678901234}"#),
+            &with_extra(r#"{"id": 123456789012345678901235}"#)
+        ));
+        assert!(!same(
+            &with_extra(r#"{"x": 0.0}"#),
+            &with_extra(r#"{"x": -0.0}"#)
+        ));
+    }
+
+    #[test]
+    fn same_still_sees_a_real_change_in_the_extra() {
+        let base = with_extra(r#"{"dsn": "u:***@h", "x": 1}"#);
+        assert!(!same(&base, &with_extra(r#"{"dsn": "v:pw@h", "x": 1}"#)));
+        assert!(!same(&base, &with_extra(r#"{"dsn": "u:pw@g", "x": 1}"#)));
+        assert!(!same(&base, &with_extra(r#"{"dsn": "u:***@h", "x": 2}"#)));
+        assert!(!same(
+            &base,
+            &with_extra(r#"{"dsn": "u:***@h", "x": 1, "y": 0}"#)
+        ));
+        assert!(!same(
+            &with_extra(r#"{"x": "ab"}"#),
+            &with_extra(r#"{"x": "a***b"}"#)
+        ));
+        assert!(!same(
+            &with_extra(r#"{"x": "a***b***c"}"#),
+            &with_extra(r#"{"x": "acxb"}"#)
+        ));
+        let pairs = [
+            (r#"{"a": "***"}"#, r#"{"b": "pw"}"#),
+            (r#"["***", 1]"#, r#"["pw", 1, 2]"#),
+            (r#"["***", 1]"#, r#"[1, "pw"]"#),
+            (r#"{"d": "***", "n": "1"}"#, r#"{"d": "pw", "n": 1}"#),
+            (r#"{"d": "***"}"#, r#"{"d": "pw""#),
+        ];
+        for (a, b) in pairs {
+            assert!(!same(&with_extra(a), &with_extra(b)), "{a} vs {b}");
+        }
+        assert!(!same(&with_extra("dsn=u:pw@h"), &with_extra("dsn=u:***@h")));
+        assert!(!same(
+            &with_extra(r#"{"x": 1}"#),
+            &Connection {
+                extra: None,
+                ..conn()
+            }
+        ));
     }
 
     #[test]
