@@ -10,10 +10,11 @@ use crate::airflow::client::{ClientError, RunQuery, TiKey};
 use crate::airflow::types::{DagRun, RunState, TaskInstance, TiState};
 use crate::logic::errors::reason;
 use crate::logic::failure::{error_summary, first_failed_task};
+use crate::logic::runs::sort_newest_first;
 use crate::model::llm::{FailureDetail, LlmBrokenFile, LlmBundle, Part, TryLine, WaitReason};
 use crate::model::waits;
 
-use super::instance::{Ctx, ResponseBody};
+use super::instance::{Ctx, NEWEST_MADE, ResponseBody};
 
 const RUNS: u32 = 25;
 const EVENTS: u32 = 100;
@@ -32,7 +33,7 @@ pub(super) async fn dag(
     let client = &ctx.client;
     let query = RunQuery {
         limit: RUNS,
-        order_by: Some("-execution_date".into()),
+        order_by: Some(NEWEST_MADE.into()),
         ..RunQuery::default()
     };
     let (details, tasks, runs, warnings, events, variables, connections, version) = tokio::join!(
@@ -46,7 +47,10 @@ pub(super) async fn dag(
         ctx.gated(client.version()),
     );
     let details = details?;
-    let runs = part(runs.map(|page| page.items));
+    let runs = part(runs.map(|mut page| {
+        sort_newest_first(&mut page.items);
+        page.items
+    }));
     let run_ids: Vec<String> = runs
         .as_deref()
         .unwrap_or_default()

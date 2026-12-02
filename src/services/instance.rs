@@ -111,6 +111,11 @@ const EVENT_LOG_LIMIT: u32 = 100;
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(60);
 const HISTORY_RETRY_AFTER: chrono::Duration = chrono::Duration::seconds(60);
 const HISTORY_RETRIES_PER_REFRESH: usize = 10;
+/// Runs in the order Airflow made them, newest first. A scheduled run is made
+/// when its interval ends, so this finds it even when more manual runs than
+/// the limit came later in logical date. Sort the page with
+/// [`crate::logic::runs::sort_newest_first`] before showing it.
+pub(super) const NEWEST_MADE: &str = "-id";
 
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -1938,7 +1943,7 @@ async fn first_runs(
         set.spawn(async move {
             let q = RunQuery {
                 limit: 10,
-                order_by: Some("-execution_date".into()),
+                order_by: Some(NEWEST_MADE.into()),
                 ..Default::default()
             };
             let page = ctx.gated(ctx.client.list_dag_runs(&id, &q)).await;
@@ -2119,6 +2124,17 @@ mod tests {
         assert!(matches!(out[0], ResponseBody::DagList { .. }));
         assert!(matches!(out[1], ResponseBody::RecentRuns(_)));
         assert!(matches!(out[2], ResponseBody::Failures24h(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_refresh_asks_for_the_runs_airflow_made_last() {
+        let f = fake(1);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::RefreshDagList);
+        until_refresh_done(&mut rx).await;
+        let queries = f.run_queries();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].1.order_by.as_deref(), Some("-id"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4778,6 +4794,46 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn gather_puts_the_runs_newest_first_by_the_time_they_ran() {
+        let f = gather_fake();
+        let run = |id: &str, run_type: &str, state: &str, logical: &str, end: &str| {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "x", "dag_run_id": id, "run_type": run_type, "state": state,
+                "logical_date": logical, "data_interval_end": end,
+            }))
+            .unwrap()
+        };
+        // Airflow's order: the manual run has the later logical date
+        f.set_list_dag_runs(Ok(page(vec![
+            run(
+                "manual",
+                "manual",
+                "success",
+                "2026-11-25T14:00:00Z",
+                "2026-11-02T10:00:00Z",
+            ),
+            run(
+                "r3",
+                "scheduled",
+                "failed",
+                "2026-11-02T10:00:00Z",
+                "2026-12-02T10:00:00Z",
+            ),
+        ])));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(gather_request(None));
+        let b = bundle(&mut rx).await;
+        let ids: Vec<&str> = b
+            .runs
+            .as_deref()
+            .unwrap()
+            .iter()
+            .map(|r| r.dag_run_id.as_str())
+            .collect();
+        assert_eq!(ids, ["r3", "manual"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn gather_reads_once_and_bounds_the_batch() {
         let f = gather_fake();
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
@@ -4801,10 +4857,7 @@ mod tests {
         assert_eq!(b.connections, Ok(vec!["c1".to_string()]));
         assert_eq!(b.version.as_deref(), Ok("2.10.1"));
         assert_eq!(b.source.as_deref(), Ok("print(1)\n"));
-        assert_eq!(
-            f.run_queries()[0].1.order_by.as_deref(),
-            Some("-execution_date")
-        );
+        assert_eq!(f.run_queries()[0].1.order_by.as_deref(), Some("-id"));
         let mut calls = f.calls();
         calls.sort();
         let mut want = vec![
