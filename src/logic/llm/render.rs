@@ -735,14 +735,17 @@ fn runs_section(doc: &mut Doc, cx: &DagContext, logs: &Logs, limits: &Limits) {
     while at < runs.len() {
         let streak = runs[at..]
             .iter()
-            .take_while(|r| r.state == RunState::Success)
+            .take_while(|r| r.state == RunState::Success && r.run_type == runs[at].run_type)
             .count();
         if streak >= FOLD_AT {
             let streak = &runs[at..at + streak];
-            let label = format!(
-                "{} → {}",
-                run_label(&streak[0], cx.tz),
-                run_label(&streak[streak.len() - 1], cx.tz)
+            let label = with_type(
+                format!(
+                    "{} → {}",
+                    run_label(&streak[0], cx.tz),
+                    run_label(&streak[streak.len() - 1], cx.tz)
+                ),
+                &streak[0],
             );
             let state = format!("success ×{}", streak.len());
             doc.line(row(&[&label, &state, &streak_took(streak), "", ""]));
@@ -765,10 +768,7 @@ fn runs_section(doc: &mut Doc, cx: &DagContext, logs: &Logs, limits: &Limits) {
             }
             None => String::new(),
         };
-        let mut label = run_label(run, cx.tz);
-        if run.run_type != "scheduled" {
-            label.push_str(&format!(" {}", run.run_type));
-        }
+        let label = with_type(run_label(run, cx.tz), run);
         let took = took(run).map(short_duration).unwrap_or_default();
         let task = task.unwrap_or_default();
         doc.line(row(&[&label, run.state.as_str(), &took, &task, &error]));
@@ -788,8 +788,16 @@ fn runs_section(doc: &mut Doc, cx: &DagContext, logs: &Logs, limits: &Limits) {
     }
 }
 
-/// A streak of this many successes in a row becomes one table row.
+/// A streak of this many successes of one run type in a row becomes one table row.
 const FOLD_AT: usize = 3;
+
+/// `label` with the run's type after it, unless the run is scheduled.
+fn with_type(mut label: String, run: &DagRun) -> String {
+    if run.run_type != "scheduled" {
+        label.push_str(&format!(" {}", run.run_type));
+    }
+    label
+}
 
 /// The shortest and longest time in a folded streak, or one time when they match.
 fn streak_took(streak: &[DagRun]) -> String {
@@ -2376,6 +2384,39 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("last success 11-25 14:00"), "{out}");
+    }
+
+    #[test]
+    fn a_folded_row_of_manual_runs_says_manual() {
+        let mut runs = hourly(&vec![(RunState::Success, 4); 3]);
+        for run in &mut runs {
+            run.run_type = "manual".into();
+            run.logical_date = run.start_date;
+        }
+        let out = text(&runs_bundle(runs));
+        assert_eq!(
+            table_rows(&out),
+            ["| 12-01 07:00 → 12-01 05:00 manual | success ×3 | 4m | | |"],
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn manual_and_scheduled_successes_fold_apart() {
+        let mut runs = hourly(&vec![(RunState::Success, 4); 6]);
+        for run in &mut runs[..3] {
+            run.run_type = "manual".into();
+            run.logical_date = run.start_date;
+        }
+        let out = text(&runs_bundle(runs));
+        assert_eq!(
+            table_rows(&out),
+            [
+                "| 12-01 07:00 → 12-01 05:00 manual | success ×3 | 4m | | |",
+                "| 12-01 04:00 → 12-01 02:00 | success ×3 | 4m | | |",
+            ],
+            "{out}"
+        );
     }
 
     #[test]

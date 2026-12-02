@@ -288,12 +288,13 @@ fn the_copy_for_an_llm_lists_runs_by_when_they_ran() {
         .skip(1)
         .take_while(|l| l.starts_with('|'))
         .collect();
-    assert_eq!(rows.len(), 2, "{text}");
+    assert_eq!(rows.len(), 3, "{text}");
     assert!(rows[0].starts_with("| 12-02 10:00 | failed |"), "{text}");
     assert!(
-        rows[1].starts_with("| 11-29 14:00 → 11-02 10:00 | success ×13 |"),
+        rows[1].starts_with("| 11-29 14:00 → 11-18 14:00 manual | success ×12 |"),
         "{text}"
     );
+    assert!(rows[2].starts_with("| 11-02 10:00 | success |"), "{text}");
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
