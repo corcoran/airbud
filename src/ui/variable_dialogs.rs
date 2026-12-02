@@ -8,9 +8,10 @@ use ratatui::{
     widgets::{Clear, Paragraph, Wrap},
 };
 
+use crate::logic::review::ReviewLine;
 use crate::logic::secrets::should_hide;
 use crate::logic::text_box::TextBox;
-use crate::logic::variable_edit::{ReviewLine, review};
+use crate::logic::variable_edit::review;
 use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
 use crate::ui::dialogs::{around, centered, frame, scrolled};
 use crate::ui::frame::fit_spans;
@@ -143,6 +144,7 @@ fn review_lines(d: &VariableDialog) -> Vec<Line<'static>> {
         ReviewLine::Label(s) => Line::styled(format!(" {s}"), theme::SECONDARY),
         ReviewLine::Old(s) => Line::styled(format!("   - {s}"), theme::ERROR),
         ReviewLine::New(s) => Line::styled(format!("   + {s}"), theme::OK),
+        ReviewLine::Change { label, new, .. } => Line::from(format!(" {label}  {new}")),
         ReviewLine::Note(s) => Line::styled(format!(" {s}"), theme::SECONDARY),
     })
     .collect()

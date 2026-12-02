@@ -24,6 +24,12 @@ fn char_len(line: &str) -> usize {
     line.chars().count()
 }
 
+/// A one-line box loaded with `old` shows its line breaks as spaces, so that
+/// text counts as unchanged too.
+pub fn one_line_changed(old: &str, new: &str) -> bool {
+    new != old && new != TextBox::one_line(old).text()
+}
+
 impl TextBox {
     pub fn one_line(text: &str) -> TextBox {
         TextBox::build(text, false)
@@ -173,6 +179,12 @@ impl TextBox {
 
     pub fn end(&mut self) {
         self.col = char_len(&self.lines[self.row]);
+    }
+
+    /// Puts the cursor at the start of the first line.
+    pub fn top(&mut self) {
+        self.row = 0;
+        self.col = 0;
     }
 }
 

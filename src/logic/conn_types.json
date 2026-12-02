@@ -1,0 +1,247 @@
+[
+ {
+  "id": "adls",
+  "name": "Azure Date Lake Storage V2",
+  "sample": "{\n  \"connection_string\": \"\",\n  \"tenant_id\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "athena",
+  "name": "Amazon Athena",
+  "sample": "{\n  \"aws_domain\": \"amazonaws.com\",\n  \"driver\": \"rest\",\n  \"s3_staging_dir\": \"s3://bucket_name/staging/\",\n  \"work_group\": \"primary\",\n  \"region_name\": \"us-east-1\",\n  \"session_kwargs\": {\n    \"profile_name\": \"default\"\n  },\n  \"config_kwargs\": {\n    \"retries\": {\n      \"mode\": \"standard\",\n      \"max_attempts\": 10\n    }\n  },\n  \"role_arn\": \"arn:aws:iam::123456789098:role/role-name\",\n  \"assume_role_method\": \"assume_role\",\n  \"assume_role_kwargs\": {\n    \"RoleSessionName\": \"airflow\"\n  },\n  \"aws_session_token\": \"AQoDYXdzEJr...EXAMPLETOKEN\",\n  \"endpoint_url\": \"http://localhost:4566\"\n}"
+ },
+ {
+  "id": "aws",
+  "name": "Amazon Web Services",
+  "sample": "{\n  \"region_name\": \"us-east-1\",\n  \"session_kwargs\": {\n    \"profile_name\": \"default\"\n  },\n  \"config_kwargs\": {\n    \"retries\": {\n      \"mode\": \"standard\",\n      \"max_attempts\": 10\n    }\n  },\n  \"role_arn\": \"arn:aws:iam::123456789098:role/role-name\",\n  \"assume_role_method\": \"assume_role\",\n  \"assume_role_kwargs\": {\n    \"RoleSessionName\": \"airflow\"\n  },\n  \"aws_session_token\": \"AQoDYXdzEJr...EXAMPLETOKEN\",\n  \"endpoint_url\": \"http://localhost:4566\"\n}"
+ },
+ {
+  "id": "azure",
+  "name": "Azure",
+  "sample": "{\n  \"tenantId\": \"\",\n  \"subscriptionId\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\",\n  \"key_path\": \"path to json file for auth\",\n  \"key_json\": \"specifies json dict for auth\"\n}"
+ },
+ {
+  "id": "azure_batch",
+  "name": "Azure Batch Service",
+  "sample": "{\n  \"account_url\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_container_instance",
+  "name": "Azure Container Instance",
+  "sample": null
+ },
+ {
+  "id": "azure_container_registry",
+  "name": "Azure Container Registry",
+  "sample": "{\n  \"subscription_id\": \"\",\n  \"resource_group\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_container_volume",
+  "name": "Azure Container Volume",
+  "sample": "{\n  \"connection_string\": \"\",\n  \"subscription_id\": \"\",\n  \"resource_group\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_cosmos",
+  "name": "Azure CosmosDB",
+  "sample": "{\n  \"database_name\": \"\",\n  \"collection_name\": \"\",\n  \"subscription_id\": \"\",\n  \"resource_group_name\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_data_explorer",
+  "name": "Azure Data Explorer",
+  "sample": "{\n  \"tenant\": \"\",\n  \"auth_method\": \"\",\n  \"certificate\": \"\",\n  \"thumbprint\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_data_factory",
+  "name": "Azure Data Factory",
+  "sample": "{\n  \"tenantId\": \"\",\n  \"subscriptionId\": \"\",\n  \"resource_group_name\": \"\",\n  \"factory_name\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_data_lake",
+  "name": "Azure Data Lake",
+  "sample": "{\n  \"tenant\": \"\",\n  \"account_name\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_fileshare",
+  "name": "Azure FileShare",
+  "sample": "{\n  \"sas_token\": \"\",\n  \"connection_string\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_service_bus",
+  "name": "Azure Service Bus",
+  "sample": "{\n  \"fully_qualified_namespace\": \"\",\n  \"credential\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "azure_synapse",
+  "name": "Azure Synapse",
+  "sample": "{\n  \"tenantId\": \"\",\n  \"subscriptionId\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "chime",
+  "name": "Amazon Chime Webhook",
+  "sample": null
+ },
+ {
+  "id": "dataprep",
+  "name": "Google Dataprep",
+  "sample": null
+ },
+ {
+  "id": "docker",
+  "name": "Docker",
+  "sample": "{\n  \"reauth\": false,\n  \"email\": \"Jane.Doe@example.org\"\n}"
+ },
+ {
+  "id": "elasticsearch",
+  "name": "Elasticsearch",
+  "sample": null
+ },
+ {
+  "id": "email",
+  "name": "Email",
+  "sample": null
+ },
+ {
+  "id": "emr",
+  "name": "Amazon Elastic MapReduce",
+  "sample": "{\n  \"Name\": \"MyClusterName\",\n  \"ReleaseLabel\": \"emr-5.36.0\",\n  \"Applications\": [\n    {\n      \"Name\": \"Spark\"\n    }\n  ],\n  \"Instances\": {\n    \"InstanceGroups\": [\n      {\n        \"Name\": \"Primary node\",\n        \"Market\": \"SPOT\",\n        \"InstanceRole\": \"MASTER\",\n        \"InstanceType\": \"m5.large\",\n        \"InstanceCount\": 1\n      }\n    ],\n    \"KeepJobFlowAliveWhenNoSteps\": false,\n    \"TerminationProtected\": false\n  },\n  \"StepConcurrencyLevel\": 2\n}"
+ },
+ {
+  "id": "fs",
+  "name": "File (path)",
+  "sample": "{\n  \"path\": \"\"\n}"
+ },
+ {
+  "id": "ftp",
+  "name": "FTP",
+  "sample": null
+ },
+ {
+  "id": "gcpbigquery",
+  "name": "Google Bigquery",
+  "sample": "{\n  \"project\": \"\",\n  \"key_path\": \"\",\n  \"keyfile_dict\": \"\",\n  \"credential_config_file\": \"\",\n  \"scope\": \"\",\n  \"key_secret_name\": \"\",\n  \"key_secret_project_id\": \"\",\n  \"num_retries\": 5,\n  \"impersonation_chain\": \"\",\n  \"idp_issuer_url\": \"\",\n  \"client_id\": \"\",\n  \"client_secret\": \"\",\n  \"idp_extra_parameters\": \"\",\n  \"is_anonymous\": false,\n  \"use_legacy_sql\": true,\n  \"location\": \"\",\n  \"priority\": \"INTERACTIVE\",\n  \"api_resource_configs\": \"\",\n  \"labels\": \"\"\n}"
+ },
+ {
+  "id": "gcpcloudsql",
+  "name": "Google Cloud SQL",
+  "sample": null
+ },
+ {
+  "id": "gcpcloudsqldb",
+  "name": "Google Cloud SQL Database",
+  "sample": null
+ },
+ {
+  "id": "gcpssh",
+  "name": "Google Cloud SSH",
+  "sample": null
+ },
+ {
+  "id": "generic",
+  "name": "Generic",
+  "sample": null
+ },
+ {
+  "id": "google_cloud_platform",
+  "name": "Google Cloud",
+  "sample": "{\n  \"project\": \"\",\n  \"key_path\": \"\",\n  \"keyfile_dict\": \"\",\n  \"credential_config_file\": \"\",\n  \"scope\": \"\",\n  \"key_secret_name\": \"\",\n  \"key_secret_project_id\": \"\",\n  \"num_retries\": 5,\n  \"impersonation_chain\": \"\",\n  \"idp_issuer_url\": \"\",\n  \"client_id\": \"\",\n  \"client_secret\": \"\",\n  \"idp_extra_parameters\": \"\",\n  \"is_anonymous\": false\n}"
+ },
+ {
+  "id": "grpc",
+  "name": "GRPC Connection",
+  "sample": "{\n  \"auth_type\": \"\",\n  \"credential_pem_file\": \"\",\n  \"scopes\": \"\"\n}"
+ },
+ {
+  "id": "http",
+  "name": "HTTP",
+  "sample": null
+ },
+ {
+  "id": "imap",
+  "name": "IMAP",
+  "sample": null
+ },
+ {
+  "id": "kubernetes",
+  "name": "Kubernetes Cluster Connection",
+  "sample": "{\n  \"in_cluster\": false,\n  \"kube_config_path\": \"\",\n  \"kube_config\": \"\",\n  \"namespace\": \"\",\n  \"cluster_context\": \"\",\n  \"disable_verify_ssl\": false,\n  \"disable_tcp_keepalive\": false,\n  \"xcom_sidecar_container_image\": \"\",\n  \"xcom_sidecar_container_resources\": \"\"\n}"
+ },
+ {
+  "id": "mysql",
+  "name": "MySQL",
+  "sample": null
+ },
+ {
+  "id": "odbc",
+  "name": "ODBC",
+  "sample": null
+ },
+ {
+  "id": "package_index",
+  "name": "Package Index (Python)",
+  "sample": null
+ },
+ {
+  "id": "postgres",
+  "name": "Postgres",
+  "sample": null
+ },
+ {
+  "id": "powerbi",
+  "name": "Power BI",
+  "sample": "{\n  \"tenant_id\": \"\"\n}"
+ },
+ {
+  "id": "redis",
+  "name": "Redis",
+  "sample": "{\n  \"db\": 0,\n  \"ssl\": false,\n  \"ssl_cert_reqs\": \"required\",\n  \"ssl_ca_certs\": null,\n  \"ssl_keyfile\": null,\n  \"ssl_certfile\": null,\n  \"ssl_check_hostname\": false\n}"
+ },
+ {
+  "id": "redshift",
+  "name": "Amazon Redshift",
+  "sample": null
+ },
+ {
+  "id": "sftp",
+  "name": "SFTP",
+  "sample": null
+ },
+ {
+  "id": "slack",
+  "name": "Slack API",
+  "sample": "{\n  \"timeout\": null,\n  \"base_url\": \"\",\n  \"proxy\": \"\"\n}"
+ },
+ {
+  "id": "slackwebhook",
+  "name": "Slack Incoming Webhook",
+  "sample": "{\n  \"timeout\": null,\n  \"proxy\": \"\"\n}"
+ },
+ {
+  "id": "smtp",
+  "name": "SMTP",
+  "sample": "{\n  \"from_email\": \"\",\n  \"timeout\": 30,\n  \"retry_limit\": 5,\n  \"disable_tls\": false,\n  \"disable_ssl\": false\n}"
+ },
+ {
+  "id": "snowflake",
+  "name": "Snowflake",
+  "sample": "{\n  \"account\": \"\",\n  \"warehouse\": \"\",\n  \"database\": \"\",\n  \"region\": \"\",\n  \"role\": \"\",\n  \"private_key_file\": \"private key\",\n  \"private_key_content\": \"\",\n  \"insecure_mode\": false,\n  \"authenticator\": \"snowflake oauth\",\n  \"session_parameters\": \"session parameters\",\n  \"client_request_mfa_token\": \"client request mfa token\"\n}"
+ },
+ {
+  "id": "sqlite",
+  "name": "Sqlite",
+  "sample": null
+ },
+ {
+  "id": "ssh",
+  "name": "SSH",
+  "sample": null
+ },
+ {
+  "id": "vault",
+  "name": "Hashicorp Vault",
+  "sample": "{\n  \"auth_type\": \"\",\n  \"auth_mount_point\": \"\",\n  \"kv_engine_version\": 2,\n  \"role_id\": \"\",\n  \"kubernetes_role\": \"\",\n  \"kubernetes_jwt_path\": \"\",\n  \"token_path\": \"\",\n  \"gcp_key_path\": \"\",\n  \"gcp_scopes\": \"\",\n  \"azure_tenant_id\": \"\",\n  \"azure_resource\": \"\",\n  \"radius_host\": \"\",\n  \"radius_port\": null,\n  \"use_tls\": true\n}"
+ },
+ {
+  "id": "wasb",
+  "name": "Azure Blob Storage",
+  "sample": "{\n  \"connection_string\": \"\",\n  \"shared_access_key\": \"\",\n  \"tenant_id\": \"\",\n  \"sas_token\": \"\",\n  \"managed_identity_client_id\": \"\",\n  \"workload_identity_tenant_id\": \"\"\n}"
+ }
+]

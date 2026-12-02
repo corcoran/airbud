@@ -338,7 +338,7 @@ pub struct Variable {
     pub description: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Connection {
     pub connection_id: String,
     pub conn_type: String,
@@ -348,6 +348,21 @@ pub struct Connection {
     pub port: Option<i64>,
     pub description: Option<String>,
     pub extra: Option<String>,
+}
+
+/// Leaves out `extra`, which can hold secrets that Airflow did not hide.
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("connection_id", &self.connection_id)
+            .field("conn_type", &self.conn_type)
+            .field("host", &self.host)
+            .field("schema", &self.schema)
+            .field("login", &self.login)
+            .field("port", &self.port)
+            .field("description", &self.description)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

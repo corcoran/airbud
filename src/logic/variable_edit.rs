@@ -2,7 +2,8 @@
 
 use crate::airflow::client::VariableEdit;
 use crate::airflow::types::Variable;
-use crate::logic::text_box::TextBox;
+use crate::logic::review::ReviewLine;
+use crate::logic::text_box::one_line_changed;
 
 const SPREAD: &str = "Every DAG that reads it gets the new value at once.";
 const BACKEND: &str = "A value kept in a secrets backend wins over this one.";
@@ -15,16 +16,10 @@ fn description_of(v: &Variable) -> &str {
     v.description.as_deref().unwrap_or("")
 }
 
-/// The one-line description box turns line breaks into spaces, so the text
-/// it showed on loading also counts as unchanged.
-fn description_changed(old: &str, description: &str) -> bool {
-    description != old && description != TextBox::one_line(old).text()
-}
-
 /// `None` when nothing changed. A null value or description counts as empty.
 pub fn edit(original: &Variable, value: &str, description: &str) -> Option<VariableEdit> {
     let value_changed = value != value_of(original);
-    let description_changed = description_changed(description_of(original), description);
+    let description_changed = one_line_changed(description_of(original), description);
     if !value_changed && !description_changed {
         return None;
     }
@@ -69,15 +64,6 @@ pub fn json_warning(old: &str, new: &str) -> Option<&'static str> {
     (was_json && !is_json).then_some("The old value was JSON. The new one isn't.")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReviewLine {
-    Key(String),
-    Label(&'static str),
-    Old(String),
-    New(String),
-    Note(String),
-}
-
 /// `original` is `None` for an add, which shows every non-empty field as new.
 /// A hidden value never appears in the lines.
 pub fn review(
@@ -100,7 +86,7 @@ pub fn review(
             push_lines(&mut out, old_value, value);
         }
     }
-    let description_changed = description_changed(old_description, description);
+    let description_changed = one_line_changed(old_description, description);
     if description_changed {
         out.push(ReviewLine::Label("description"));
         push_lines(&mut out, old_description, description);

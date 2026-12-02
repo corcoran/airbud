@@ -232,6 +232,94 @@ pub struct VariableEdit {
     pub description: Option<String>,
 }
 
+/// One field of a connection edit. The password and the extra stay out of
+/// `Debug`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum ConnChange {
+    ConnType(String),
+    Description(Option<String>),
+    Host(Option<String>),
+    Login(Option<String>),
+    Schema(Option<String>),
+    Port(Option<i64>),
+    Password(String),
+    Extra(Option<String>),
+}
+
+impl ConnChange {
+    /// Airflow's name for the field, as in the request body.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ConnType(_) => "conn_type",
+            Self::Description(_) => "description",
+            Self::Host(_) => "host",
+            Self::Login(_) => "login",
+            Self::Schema(_) => "schema",
+            Self::Port(_) => "port",
+            Self::Password(_) => "password",
+            Self::Extra(_) => "extra",
+        }
+    }
+
+    /// What the body sends: a string, a number for the port, or `null`.
+    pub fn value(&self) -> serde_json::Value {
+        use serde_json::Value;
+        let text = |o: &Option<String>| o.clone().map_or(Value::Null, Value::String);
+        match self {
+            Self::ConnType(s) | Self::Password(s) => Value::String(s.clone()),
+            Self::Description(o) | Self::Host(o) | Self::Login(o) | Self::Schema(o) => text(o),
+            Self::Extra(o) => text(o),
+            Self::Port(p) => p.map_or(Value::Null, Value::from),
+        }
+    }
+}
+
+impl std::fmt::Debug for ConnChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) | Self::Extra(_) => write!(f, "{}(..)", self.name()),
+            _ => write!(f, "{}({})", self.name(), self.value()),
+        }
+    }
+}
+
+/// The changed fields of one connection, in the order of the update mask.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ConnectionEdit {
+    pub changes: Vec<ConnChange>,
+}
+
+impl std::fmt::Debug for ConnectionEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionEdit")
+            .field("changes", &self.changes)
+            .finish()
+    }
+}
+
+/// A connection to create. An empty field is `None`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NewConnection {
+    pub connection_id: String,
+    pub conn_type: String,
+    pub host: Option<String>,
+    pub schema: Option<String>,
+    pub login: Option<String>,
+    pub port: Option<i64>,
+    pub password: Option<String>,
+    pub description: Option<String>,
+    pub extra: Option<String>,
+}
+
+impl std::fmt::Debug for NewConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewConnection")
+            .field("connection_id", &self.connection_id)
+            .field("conn_type", &self.conn_type)
+            .finish_non_exhaustive()
+    }
+}
+
 #[async_trait]
 pub trait AirflowClient: Send + Sync {
     async fn health(&self) -> Result<Health, ClientError>;
