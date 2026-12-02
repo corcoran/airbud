@@ -96,7 +96,8 @@ pub fn short_phrase(error: &ClientError) -> String {
         ClientError::NotFound => "Airflow doesn't have that page".to_string(),
         ClientError::Http { status, .. } => format!("Airflow returned an error (HTTP {status})"),
         ClientError::Timeout => format!("timed out after {} s", REQUEST_TIMEOUT.as_secs()),
-        ClientError::Network(_) => "can't reach Airflow".to_string(),
+        ClientError::Network(_) | ClientError::Connect(_) => "can't reach Airflow".to_string(),
+        ClientError::NotAllowed(_) => "airbud refused to send it".to_string(),
         ClientError::Decode(_) => "Airflow sent something unexpected".to_string(),
         ClientError::Unbounded => "the app refused to send an unbounded request".to_string(),
         ClientError::Login(_) => "can't log in".to_string(),
@@ -168,6 +169,18 @@ mod tests {
         assert!(!text.contains("secret"), "{text}");
         let login = details_banner(&ClientError::Login(LoginError::CredentialsExpired), &T);
         assert!(login.starts_with("AWS credentials expired"), "{login}");
+    }
+
+    #[test]
+    fn connect_reads_like_network_and_a_refusal_has_its_own_phrase() {
+        assert_eq!(
+            short_phrase(&ClientError::Connect("x".into())),
+            short_phrase(&ClientError::Network("x".into()))
+        );
+        assert_eq!(
+            short_phrase(&ClientError::NotAllowed("PATCH /dags/x".into())),
+            "airbud refused to send it"
+        );
     }
 
     #[test]

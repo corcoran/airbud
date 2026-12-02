@@ -1,3 +1,4 @@
+pub mod allow;
 pub mod auth;
 pub mod client;
 pub mod discover;

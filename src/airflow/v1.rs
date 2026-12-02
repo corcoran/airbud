@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 use urlencoding::encode;
 
+use super::allow::{self, Lane};
 use super::auth::Auth;
 use super::client::{
     AirflowClient, BatchRunQuery, ClientError, LoginError, RunQuery, TiKey, WebLogin,
@@ -35,15 +36,19 @@ fn truncate_body(body: &str) -> String {
     format!("{}… [truncated]", &body[..end])
 }
 
+#[derive(Clone)]
 pub struct V1Client {
     http: reqwest::Client,
     base: String,
     auth: Auth,
+    pub(super) lane: Lane,
 }
 
 fn net_error(e: reqwest::Error) -> ClientError {
     if e.is_timeout() {
         ClientError::Timeout
+    } else if e.is_connect() {
+        ClientError::Connect(e.to_string())
     } else {
         ClientError::Network(e.to_string())
     }
@@ -69,11 +74,16 @@ impl V1Client {
             http,
             base: format!("{}/api/v1", base_url.as_str().trim_end_matches('/')),
             auth,
+            lane: Lane::Read,
         }
     }
 
     /// `path` must already be percent-encoded.
-    async fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ClientError> {
+    pub(super) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<RequestBuilder, ClientError> {
         match &self.auth {
             Auth::Basic { username, password } => Ok(self
                 .http
@@ -92,9 +102,22 @@ impl V1Client {
         }
     }
 
-    async fn send(&self, req: RequestBuilder) -> Result<Vec<u8>, ClientError> {
+    pub(super) async fn send(&self, req: RequestBuilder) -> Result<Vec<u8>, ClientError> {
         let net = net_error;
         let req = req.build().map_err(net)?;
+        let url_path = req.url().path();
+        let api_path = url_path
+            .find("/api/v1")
+            .map(|i| &url_path[i + "/api/v1".len()..]);
+        match api_path {
+            Some(p) => allow::check(self.lane, req.method(), p, req.url().query())?,
+            None => {
+                return Err(ClientError::NotAllowed(format!(
+                    "{} {url_path}",
+                    req.method()
+                )));
+            }
+        }
         let sent_cookie = req
             .headers()
             .get(COOKIE)
@@ -131,7 +154,10 @@ impl V1Client {
         }
     }
 
-    async fn json<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T, ClientError> {
+    pub(super) async fn json<T: DeserializeOwned>(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<T, ClientError> {
         let body = self.send(req.header("Accept", "application/json")).await?;
         serde_json::from_slice(&body).map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -195,7 +221,7 @@ fn page_from<T: DeserializeOwned>(v: Value, items_key: &str) -> Result<Page<T>, 
     })
 }
 
-fn seg(s: &str) -> String {
+pub(super) fn seg(s: &str) -> String {
     encode(s).into_owned()
 }
 
@@ -984,6 +1010,32 @@ mod tests {
             client(&server).health().await.unwrap_err(),
             ClientError::Decode(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_a_connect_error() {
+        let c = V1Client::new(
+            Url::parse("http://127.0.0.1:1").unwrap(),
+            Auth::Basic {
+                username: "a".into(),
+                password: "b".into(),
+            },
+        );
+        assert!(matches!(c.health().await, Err(ClientError::Connect(_))));
+    }
+
+    #[tokio::test]
+    async fn send_refuses_what_the_allow_list_refuses_and_sends_nothing() {
+        let server = MockServer::start().await;
+        let c = client(&server);
+        let req = c.request(reqwest::Method::PATCH, "/dags/x").await.unwrap();
+        assert!(matches!(c.send(req).await, Err(ClientError::NotAllowed(_))));
+        let outside = c.http.get(format!("{}/other", server.uri()));
+        assert!(matches!(
+            c.send(outside).await,
+            Err(ClientError::NotAllowed(_))
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
     /// Calls every method of the client trait. A new method must be added here,

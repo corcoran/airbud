@@ -83,6 +83,10 @@ pub enum ClientError {
     /// The request ran past `REQUEST_TIMEOUT`.
     Timeout,
     Network(String),
+    /// The connection could not be made, so nothing was sent.
+    Connect(String),
+    /// The allow-list refused to send this request.
+    NotAllowed(String),
     Decode(String),
     Login(LoginError),
     /// A task-instance list call had no DAG ids or no run ids. Airflow ignores
@@ -98,7 +102,8 @@ impl fmt::Display for ClientError {
             Self::NotFound => write!(f, "Airflow does not have that (404)."),
             Self::Http { status, body } => write!(f, "Airflow answered {status}: {body}"),
             Self::Timeout => write!(f, "Airflow did not answer in time."),
-            Self::Network(e) => write!(f, "Could not reach Airflow: {e}"),
+            Self::Network(e) | Self::Connect(e) => write!(f, "Could not reach Airflow: {e}"),
+            Self::NotAllowed(r) => write!(f, "airbud refused to send {r}."),
             Self::Decode(e) => write!(f, "Airflow sent something unexpected: {e}"),
             Self::Login(e) => write!(f, "Login failed: {e}"),
             Self::Unbounded => write!(f, "Refused to list task instances without bounds."),

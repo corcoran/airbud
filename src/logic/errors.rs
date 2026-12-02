@@ -89,7 +89,10 @@ pub fn reason(error: &ClientError) -> String {
 
 /// A timeout or a network error may pass on its own, so a retry can help.
 pub fn transient(error: &ClientError) -> bool {
-    matches!(error, ClientError::Timeout | ClientError::Network(_))
+    matches!(
+        error,
+        ClientError::Timeout | ClientError::Network(_) | ClientError::Connect(_)
+    )
 }
 
 #[cfg(test)]

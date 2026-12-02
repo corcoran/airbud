@@ -73,11 +73,15 @@ fn to_check_error(mwaa: bool, err: &ClientError) -> CheckError {
             CheckError::Login(LoginError::Unreachable("timed out".to_string()))
         }
         ClientError::Timeout => CheckError::Unreachable("timed out".to_string()),
-        ClientError::Network(m) if mwaa => CheckError::Login(LoginError::Unreachable(m.clone())),
-        ClientError::Network(m) => CheckError::Unreachable(m.clone()),
+        ClientError::Network(m) | ClientError::Connect(m) if mwaa => {
+            CheckError::Login(LoginError::Unreachable(m.clone()))
+        }
+        ClientError::Network(m) | ClientError::Connect(m) => CheckError::Unreachable(m.clone()),
         ClientError::Decode(_) => CheckError::WrongAnswer,
         ClientError::Login(e) => CheckError::Login(e.clone()),
-        ClientError::Unbounded => CheckError::Other(format!("{err:?}")),
+        ClientError::Unbounded | ClientError::NotAllowed(_) => {
+            CheckError::Other(format!("{err:?}"))
+        }
     }
 }
 
@@ -91,6 +95,7 @@ fn classify_mwaa(err: &ClientError) -> (CheckStep, CheckError) {
         }
         ClientError::Login(LoginError::Unreachable(_) | LoginError::Rejected(_))
         | ClientError::Network(_)
+        | ClientError::Connect(_)
         | ClientError::Timeout => CheckStep::Webserver,
         _ => CheckStep::Api,
     };

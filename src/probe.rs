@@ -308,7 +308,7 @@ fn err_text(err: &ClientError) -> String {
     match err {
         ClientError::Http { status, .. } => format!("Airflow answered {status}"),
         ClientError::Decode(_) => "Airflow sent something unexpected".to_string(),
-        ClientError::Network(_) => "Could not reach Airflow".to_string(),
+        ClientError::Network(_) | ClientError::Connect(_) => "Could not reach Airflow".to_string(),
         other => one_line(&other.to_string()).chars().take(200).collect(),
     }
 }
