@@ -382,6 +382,7 @@ mod tests {
         let mut m = model();
         let request = RequestKey::Today {
             from: m.now,
+            to: None,
             band_dag_ids: vec![],
             full: true,
         };

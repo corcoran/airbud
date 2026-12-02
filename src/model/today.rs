@@ -30,10 +30,20 @@ pub struct TodayState {
 pub struct TodayLoad {
     /// Runs that started before this may be missing.
     pub from: DateTime<Utc>,
+    /// Runs that started after this may be missing. `None`: none are, as
+    /// refreshes add the new ones.
+    pub to: Option<DateTime<Utc>>,
     /// When the worker started the last fetch.
     pub at: DateTime<Utc>,
     /// The DAGs whose runs are only the failed and running ones, sorted.
     pub band_dag_ids: Vec<String>,
+}
+
+impl TodayLoad {
+    /// The runs hold every run that started in the window from `start` to `end`.
+    pub fn covers(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+        self.from <= start && self.to.is_none_or(|to| end <= to)
+    }
 }
 
 /// Zone requests per DAG per session.
@@ -50,6 +60,7 @@ impl TodayState {
     pub fn apply(
         &mut self,
         from: DateTime<Utc>,
+        to: Option<DateTime<Utc>>,
         at: DateTime<Utc>,
         full: bool,
         band_dag_ids: Vec<String>,
@@ -80,6 +91,7 @@ impl TodayState {
         band_dag_ids.sort();
         self.loaded = Some(TodayLoad {
             from,
+            to,
             at,
             band_dag_ids,
         });
@@ -185,13 +197,16 @@ impl Model {
         let mut band: Vec<String> = band.into_iter().map(|d| d.dag_id.clone()).collect();
         band.sort();
         let other: Vec<String> = other.into_iter().map(|d| d.dag_id.clone()).collect();
-        let (from, since) = match &instance.today.loaded {
-            Some(l) if l.from <= start && l.band_dag_ids == band => (l.from, Some(l.at)),
-            Some(l) => (l.from.min(start), None),
-            None => (start, None),
+        let end = self
+            .today_frame_at(start, cell_minutes, self.ui.width)
+            .end();
+        let (from, to, since) = match &instance.today.loaded {
+            Some(l) if l.covers(start, end) && l.band_dag_ids == band => (l.from, l.to, Some(l.at)),
+            _ => (start, (end < self.now).then_some(end), None),
         };
         Some(Request::LoadToday {
             from,
+            to,
             band_dag_ids: band,
             other_dag_ids: other,
             since,
@@ -243,12 +258,16 @@ impl Model {
         else {
             return None;
         };
-        Some(Frame {
-            start: *start,
-            cell_minutes: *cell_minutes,
-            cols: today::timeline_cols(today::layout(width).1, *cell_minutes),
+        Some(self.today_frame_at(*start, *cell_minutes, width))
+    }
+
+    fn today_frame_at(&self, start: DateTime<Utc>, cell_minutes: i64, width: u16) -> Frame {
+        Frame {
+            start,
+            cell_minutes,
+            cols: today::timeline_cols(today::layout(width).1, cell_minutes),
             now: self.now,
-        })
+        }
     }
 
     /// The rows as drawn at the terminal's width.

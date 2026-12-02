@@ -38,11 +38,12 @@ impl Model {
             return false;
         };
         match self.nav.base() {
-            Screen::Today { start, .. } => instance
-                .today
-                .loaded
-                .as_ref()
-                .is_some_and(|l| l.from <= *start && self.is_fresh(Some(l.at))),
+            Screen::Today { .. } => {
+                let frame = self.today_frame(self.ui.width);
+                instance.today.loaded.as_ref().is_some_and(|l| {
+                    frame.is_some_and(|f| l.covers(f.start, f.end())) && self.is_fresh(Some(l.at))
+                })
+            }
             Screen::Week { end_day, .. } => {
                 let days = week_days(*end_day, self.week_day_count());
                 let from = day_bounds(days[0], self.tz).0;
@@ -560,6 +561,7 @@ mod tests {
             0,
             ResponseBody::Today {
                 from,
+                to: None,
                 at: at(0),
                 full: true,
                 band_dag_ids,

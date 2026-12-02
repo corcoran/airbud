@@ -598,11 +598,12 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         }
         ResponseBody::Today {
             from,
+            to,
             at,
             full,
             band_dag_ids,
             runs,
-        } => instance.today.apply(from, at, full, band_dag_ids, runs),
+        } => instance.today.apply(from, to, at, full, band_dag_ids, runs),
         ResponseBody::WeekRuns { from, to, at, runs } => {
             instance.week.apply_runs(from, to, at, runs);
         }
@@ -1504,6 +1505,7 @@ mod tests {
             },
             Request::LoadToday {
                 from: m.now,
+                to: None,
                 band_dag_ids: vec![],
                 other_dag_ids: vec!["a".into()],
                 since: None,

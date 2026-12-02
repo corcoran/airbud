@@ -47,8 +47,9 @@
 //!   makes two: the newest page in logical date order, and the runs Airflow
 //!   made last. Both must succeed.
 //! - `LoadToday` answers with one `Today`: one batch call for the band DAGs
-//!   (failed and running runs since `from`), and for the others one call, or
-//!   two when it has `since` (ended since, plus queued or running).
+//!   (failed and running runs that started since `from`, and by `to` when it
+//!   is set), and for the others one call over the same window, or two when
+//!   it has `since` (ended since, plus queued or running).
 //! - `LoadWeekRuns` answers with one `WeekRuns`: one batch call bounded by the
 //!   given DAG ids and the runs' start window, plus one for their queued runs.
 //!   `LoadWeekChanges` answers with one `WeekChanges`: three batch calls bounded
@@ -169,12 +170,14 @@ pub enum Request {
         dag_id: String,
         file_token: String,
     },
-    /// The runs the Today view draws, from `from` on. A band DAG (one that
-    /// runs more often than a cell) gets only its failed and running runs.
-    /// With `since`, the other DAGs get only what ended since then and what is
-    /// still active; band DAGs are always fetched whole.
+    /// The runs the Today view draws, from `from` on, and up to `to` when it
+    /// is set. A band DAG (one that runs more often than a cell) gets only its
+    /// failed and running runs. With `since`, the other DAGs get only what
+    /// ended since then and what is still active; band DAGs are always
+    /// fetched whole.
     LoadToday {
         from: DateTime<Utc>,
+        to: Option<DateTime<Utc>>,
         band_dag_ids: Vec<String>,
         other_dag_ids: Vec<String>,
         since: Option<DateTime<Utc>>,
@@ -352,6 +355,7 @@ pub enum RequestKey {
     /// not be dropped as a duplicate of one still running.
     Today {
         from: DateTime<Utc>,
+        to: Option<DateTime<Utc>>,
         band_dag_ids: Vec<String>,
         full: bool,
     },
@@ -478,11 +482,13 @@ impl Request {
             },
             Request::LoadToday {
                 from,
+                to,
                 band_dag_ids,
                 since,
                 ..
             } => RequestKey::Today {
                 from: *from,
+                to: *to,
                 band_dag_ids: band_dag_ids.clone(),
                 full: since.is_none(),
             },
@@ -639,6 +645,7 @@ pub enum ResponseBody {
     /// replace the band DAGs' and merge into the others'.
     Today {
         from: DateTime<Utc>,
+        to: Option<DateTime<Utc>>,
         at: DateTime<Utc>,
         full: bool,
         band_dag_ids: Vec<String>,
@@ -1373,12 +1380,13 @@ fn spawn_request(
             ),
             Request::LoadToday {
                 from,
+                to,
                 band_dag_ids,
                 other_dag_ids,
                 since,
             } => or_error(
                 key,
-                load_today(&ctx, from, band_dag_ids, other_dag_ids, since).await,
+                load_today(&ctx, from, to, band_dag_ids, other_dag_ids, since).await,
             ),
             Request::LoadWeekRuns { dag_ids, from, to } => {
                 or_error(key, load_week_runs(&ctx, dag_ids, from, to).await)
@@ -1807,6 +1815,7 @@ async fn load_failed_task(
 async fn load_today(
     ctx: &Ctx,
     from: DateTime<Utc>,
+    to: Option<DateTime<Utc>>,
     band_dag_ids: Vec<String>,
     other_dag_ids: Vec<String>,
     since: Option<DateTime<Utc>>,
@@ -1816,6 +1825,7 @@ async fn load_today(
         dag_ids: band_dag_ids.clone(),
         states: vec!["failed".into(), "running".into()],
         start_date_gte: Some(from),
+        start_date_lte: to,
         ..Default::default()
     });
     let (finished, active) = if other_dag_ids.is_empty() {
@@ -1838,6 +1848,7 @@ async fn load_today(
             Some(BatchRunQuery {
                 dag_ids: other_dag_ids,
                 start_date_gte: Some(from),
+                start_date_lte: to,
                 ..Default::default()
             }),
             None,
@@ -1855,6 +1866,7 @@ async fn load_today(
     runs.extend(active?);
     Ok(ResponseBody::Today {
         from,
+        to,
         at,
         full: since.is_none(),
         band_dag_ids,
@@ -2349,6 +2361,7 @@ mod tests {
     fn today(since: Option<DateTime<Utc>>) -> Request {
         Request::LoadToday {
             from: now() - chrono::Duration::hours(12),
+            to: None,
             band_dag_ids: ids(&["busy"]),
             other_dag_ids: ids(&["a", "b"]),
             since,
@@ -2373,6 +2386,32 @@ mod tests {
         let other = q.iter().find(|q| q.dag_ids == ["a", "b"]).unwrap();
         assert!(other.states.is_empty());
         assert_eq!(other.start_date_gte, from);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_today_load_with_an_end_asks_for_runs_that_started_by_then() {
+        let f = fake(0);
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let end = now() - chrono::Duration::hours(2);
+        for since in [None, Some(now())] {
+            h.send(Request::LoadToday {
+                from: now() - chrono::Duration::hours(12),
+                to: Some(end),
+                band_dag_ids: ids(&["busy"]),
+                other_dag_ids: ids(&["a", "b"]),
+                since,
+            });
+            rx.recv().await.unwrap();
+        }
+        let q = f.batch_queries();
+        let band: Vec<_> = q.iter().filter(|q| q.dag_ids == ["busy"]).collect();
+        assert_eq!(band.len(), 2, "{q:?}");
+        assert!(band.iter().all(|q| q.start_date_lte == Some(end)), "{q:?}");
+        let full = q
+            .iter()
+            .find(|q| q.dag_ids == ["a", "b"] && q.start_date_gte.is_some())
+            .unwrap();
+        assert_eq!(full.start_date_lte, Some(end));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2435,6 +2474,7 @@ mod tests {
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send(Request::LoadToday {
             from: now(),
+            to: None,
             band_dag_ids: vec![],
             other_dag_ids: ids(&["a"]),
             since: None,
@@ -2452,11 +2492,19 @@ mod tests {
         h.send(today(None));
         h.send(Request::LoadToday {
             from: now() - chrono::Duration::hours(13),
+            to: None,
             band_dag_ids: ids(&["busy"]),
             other_dag_ids: ids(&["a", "b"]),
             since: None,
         });
-        for _ in 0..2 {
+        h.send(Request::LoadToday {
+            from: now() - chrono::Duration::hours(12),
+            to: Some(now() - chrono::Duration::hours(1)),
+            band_dag_ids: ids(&["busy"]),
+            other_dag_ids: ids(&["a", "b"]),
+            since: None,
+        });
+        for _ in 0..3 {
             assert!(matches!(
                 rx.recv().await.unwrap().body,
                 ResponseBody::Today { .. }
@@ -5041,6 +5089,7 @@ mod tests {
         for hours in [0, 1] {
             h.send_background(Request::LoadToday {
                 from: now() - chrono::Duration::hours(hours),
+                to: None,
                 band_dag_ids: vec!["b".into()],
                 other_dag_ids: vec!["c".into()],
                 since: Some(now()),

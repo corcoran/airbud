@@ -234,6 +234,7 @@ mod tests {
             m,
             ResponseBody::Today {
                 from: at(0, 0),
+                to: None,
                 at: at(9, 10),
                 full,
                 band_dag_ids: vec!["busy".into()],
@@ -253,6 +254,7 @@ mod tests {
         let [
             Request::LoadToday {
                 from,
+                to,
                 band_dag_ids,
                 other_dag_ids,
                 since,
@@ -262,6 +264,7 @@ mod tests {
             panic!("expected one LoadToday")
         };
         assert_eq!(*from, at(0, 0));
+        assert_eq!(*to, None, "the window holds now");
         assert_eq!(band_dag_ids, &["busy"]);
         assert_eq!(other_dag_ids, &["daily"]);
         assert_eq!(*since, None);
@@ -468,6 +471,7 @@ mod tests {
             &mut m,
             ResponseBody::Today {
                 from: at(0, 0),
+                to: None,
                 at: at(9, 10),
                 full: true,
                 band_dag_ids: vec!["every10".into()],
@@ -500,6 +504,7 @@ mod tests {
             &mut m,
             ResponseBody::Today {
                 from: at(0, 0),
+                to: None,
                 at: at(9, 10),
                 full: true,
                 band_dag_ids: vec!["every10".into()],
@@ -519,6 +524,7 @@ mod tests {
             &mut m,
             ResponseBody::Today {
                 from: at(0, 0),
+                to: None,
                 at: at(9, 11),
                 full: true,
                 band_dag_ids: vec![],
@@ -529,11 +535,95 @@ mod tests {
     }
 
     #[test]
+    fn a_full_reload_asks_only_for_the_window_on_screen() {
+        let mut m = model();
+        m.instances[0].dags = vec![dag("every10", "*/10 * * * *"), dag("daily", "0 13 * * *")];
+        press(&mut m, KeyCode::Char('2'));
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: at(0, 0) - Duration::days(1),
+                to: None,
+                at: at(9, 10),
+                full: true,
+                band_dag_ids: vec!["every10".into()],
+                runs: vec![],
+            },
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Char('+'));
+        settle(&mut m);
+        let reqs = sent(&mut m);
+        let [
+            Request::LoadToday {
+                from, since: None, ..
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(*from, at(0, 0), "the day before is off screen");
+    }
+
+    #[test]
+    fn a_window_in_the_past_asks_for_runs_up_to_its_end() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        today_answer(&mut m, true, vec![]);
+        m.outbox.clear();
+        // 18 hours wide, so a day back it ends before now
+        for _ in 0..24 {
+            press(&mut m, KeyCode::Left);
+        }
+        settle(&mut m);
+        let reqs = sent(&mut m);
+        let [Request::LoadToday { from, to, .. }] = &reqs[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(*from, at(0, 0) - Duration::days(1));
+        assert_eq!(*to, Some(at(18, 0) - Duration::days(1)));
+    }
+
+    #[test]
+    fn the_runs_of_a_past_window_do_not_cover_today() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        let day_before = at(0, 0) - Duration::days(1);
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: day_before,
+                to: Some(day_before + Duration::hours(18)),
+                at: at(9, 10),
+                full: true,
+                band_dag_ids: vec!["busy".into()],
+                runs: vec![],
+            },
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Char('t'));
+        let reqs = sent(&mut m);
+        let [
+            Request::LoadToday {
+                from,
+                to: None,
+                since: None,
+                ..
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(*from, at(0, 0));
+    }
+
+    #[test]
     fn an_answer_fetched_before_the_one_shown_is_dropped() {
         let mut m = model();
         press(&mut m, KeyCode::Char('2'));
         let answer = |fetched: DateTime<Utc>, runs| ResponseBody::Today {
             from: at(0, 0),
+            to: None,
             at: fetched,
             full: true,
             band_dag_ids: vec!["busy".into()],
@@ -808,6 +898,7 @@ mod tests {
             &mut m,
             ResponseBody::Today {
                 from: at(0, 0),
+                to: None,
                 at: at(9, 10),
                 full: true,
                 band_dag_ids: vec!["eee_busy_one".into()],

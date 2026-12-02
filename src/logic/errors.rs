@@ -238,6 +238,7 @@ mod tests {
             (
                 RequestKey::Today {
                     from: now,
+                    to: None,
                     band_dag_ids: vec![],
                     full: true,
                 },

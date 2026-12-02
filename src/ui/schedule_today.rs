@@ -387,6 +387,7 @@ mod tests {
                 instance: 0,
                 body: ResponseBody::Today {
                     from: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
+                    to: None,
                     at,
                     full: true,
                     band_dag_ids: vec![
