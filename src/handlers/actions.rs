@@ -203,12 +203,18 @@ fn close_dialog(model: &mut Model, instance: usize, dag_id: &str) {
 }
 
 /// Reloads the instance's DAG list, and the DAG's view when it is on screen.
+/// Every ask is fresh, so an answer read before the write landed is not the last.
 pub(crate) fn refresh(model: &mut Model, instance: usize, dag_id: &str) {
-    model.send_to(instance, Request::RefreshDagList);
+    model.send_fresh(instance, Request::RefreshDagList);
     let open = instance == model.selected
         && matches!(model.nav.base(), Screen::DagDetails { dag_id: d, .. } if d == dag_id);
     if open {
-        model.refresh_details();
+        let loads = model.dag_load_requests(dag_id.to_string());
+        let grid = model.visible_tis_request();
+        for request in loads.into_iter().chain(grid) {
+            model.send_fresh(instance, request);
+        }
+        model.refresh_panel();
     }
 }
 
@@ -323,17 +329,21 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// A foreground send, plain or fresh: `(instance, request)`.
+    fn foreground(c: &WorkerCommand) -> Option<(usize, &Request)> {
+        match c {
+            WorkerCommand::Send { instance, request }
+            | WorkerCommand::SendFresh { instance, request } => Some((*instance, request)),
+            _ => None,
+        }
+    }
+
     /// The instances a foreground `RefreshDagList` went to.
     pub(crate) fn refreshes(m: &Model) -> Vec<usize> {
         m.outbox
             .iter()
-            .filter_map(|c| match c {
-                WorkerCommand::Send {
-                    instance,
-                    request: Request::RefreshDagList,
-                } => Some(*instance),
-                _ => None,
-            })
+            .filter_map(foreground)
+            .filter_map(|(i, r)| matches!(r, Request::RefreshDagList).then_some(i))
             .collect()
     }
 
@@ -341,11 +351,9 @@ pub(crate) mod tests {
     pub(crate) fn details_asked(m: &Model) -> Vec<(usize, String)> {
         m.outbox
             .iter()
-            .filter_map(|c| match c {
-                WorkerCommand::Send {
-                    instance,
-                    request: Request::LoadDagDetails { dag_id },
-                } => Some((*instance, dag_id.clone())),
+            .filter_map(foreground)
+            .filter_map(|(i, r)| match r {
+                Request::LoadDagDetails { dag_id } => Some((i, dag_id.clone())),
                 _ => None,
             })
             .collect()
@@ -684,6 +692,72 @@ pub(crate) mod tests {
         assert_eq!(details_asked(&m), [(0, "a".to_string())]);
         let loaded = m.instances[0].details["a"].details.as_ref().unwrap();
         assert!(loaded.dag.is_paused, "the loaded details show it at once");
+    }
+
+    #[test]
+    fn a_write_refreshes_with_fresh_asks() {
+        let mut m = model();
+        m.ui.width = 120;
+        m.open_details("a".into());
+        feed(
+            &mut m,
+            0,
+            ResponseBody::DagDetails {
+                details: Box::new(details("a", false, Some(false))),
+                tasks: vec![],
+            },
+        );
+        let run: crate::airflow::types::DagRun = serde_json::from_value(serde_json::json!({
+            "dag_id": "a", "dag_run_id": "r1", "run_type": "manual", "state": "failed",
+        }))
+        .unwrap();
+        feed(
+            &mut m,
+            0,
+            ResponseBody::Runs {
+                dag_id: "a".into(),
+                runs: vec![run],
+            },
+        );
+        m.outbox.clear();
+        refresh(&mut m, 0, "a");
+        let fresh: Vec<&Request> = m
+            .outbox
+            .iter()
+            .filter_map(|c| match c {
+                WorkerCommand::SendFresh {
+                    instance: 0,
+                    request,
+                } => Some(request),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(fresh[0], Request::RefreshDagList), "{fresh:?}");
+        for kind in [
+            "LoadDagDetails",
+            "LoadDagWarnings",
+            "LoadRuns",
+            "LoadGridTis",
+        ] {
+            assert!(
+                fresh.iter().any(|r| format!("{r:?}").starts_with(kind)),
+                "no fresh {kind}: {fresh:?}"
+            );
+        }
+        let plain = m.outbox.iter().any(|c| {
+            matches!(
+                c,
+                WorkerCommand::Send {
+                    request: Request::RefreshDagList
+                        | Request::LoadDagDetails { .. }
+                        | Request::LoadDagWarnings { .. }
+                        | Request::LoadRuns { .. }
+                        | Request::LoadGridTis { .. },
+                    ..
+                }
+            )
+        });
+        assert!(!plain, "{:?}", m.outbox);
     }
 
     #[test]

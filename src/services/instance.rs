@@ -3,7 +3,7 @@
 //! The app sends `Request`s and gets `Response`s back; the worker holds no UI
 //! data. Rules:
 //! - A request whose `RequestKey` is already queued or running, in either
-//!   lane, is dropped.
+//!   lane, is dropped, except as the next two bullets say.
 //! - A background request (`send_background`) starts only when no call is
 //!   waiting for a permit. At most `MAX_BACKGROUND` run at once. A foreground
 //!   request with the same key as a queued background one takes its place and
@@ -12,10 +12,10 @@
 //!   foreground, with a `Slow` timer from this ask and `Error`, not
 //!   `BackgroundError`, if it fails. An ask that comes after the request has
 //!   fixed its answer is dropped.
-//! - A foreground `RefreshDagList`, or `LoadDagDetails` for the same DAG, that
-//!   finds the request started is never dropped: the request runs once more
-//!   right after it answers, so the last answer the app gets was read after
-//!   the ask. Any number of asks during one run add one more run. A timer tick
+//! - A `send_fresh` ask that finds its request started is never dropped: the
+//!   request runs once more right after it answers, so the last answer the
+//!   app gets was read after the ask. Any number of fresh asks during one run
+//!   add one more run. A plain foreground ask only joins, and a timer tick
 //!   while a request of its kind is started does nothing.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
 //!   a permit, including the per-DAG run calls inside one refresh.
@@ -60,8 +60,8 @@
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
 //! - `SetPaused` answers one `PausedSet`, `Trigger` one `Triggered`, and
-//!   `Clear` one `ClearPreview` or `Cleared`. None is ever sent in the
-//!   background lane or retried. A worker with no writer
+//!   `Clear` one `ClearPreview` or `Cleared`. None is ever retried. A write
+//!   sent in the background lane runs in the foreground. A worker with no writer
 //!   answers `Error` with `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
@@ -329,6 +329,14 @@ pub enum RequestKey {
 }
 
 impl Request {
+    /// A request that changes Airflow, or asks the write endpoint for a dry run.
+    pub fn is_write(&self) -> bool {
+        matches!(
+            self,
+            Request::SetPaused { .. } | Request::Trigger { .. } | Request::Clear { .. }
+        )
+    }
+
     pub fn key(&self) -> RequestKey {
         match self {
             Request::Check => RequestKey::Check,
@@ -606,6 +614,9 @@ pub struct WorkerHandle {
 struct Sent {
     request: Request,
     background: bool,
+    /// The answer must be read after this ask: one that joins a started
+    /// request makes it run once more.
+    fresh: bool,
 }
 
 impl WorkerHandle {
@@ -613,6 +624,17 @@ impl WorkerHandle {
         let _ = self.tx.send(Sent {
             request,
             background: false,
+            fresh: false,
+        });
+    }
+
+    /// Like `send`, but an answer already being read when this arrives is not
+    /// enough: the request runs once more after it. For reloads after a write.
+    pub fn send_fresh(&self, request: Request) {
+        let _ = self.tx.send(Sent {
+            request,
+            background: false,
+            fresh: true,
         });
     }
 
@@ -621,6 +643,7 @@ impl WorkerHandle {
         let _ = self.tx.send(Sent {
             request,
             background: true,
+            fresh: false,
         });
     }
 
@@ -866,14 +889,6 @@ impl Watch {
     }
 }
 
-/// A foreground ask that joins one of these runs it once more after it answers.
-fn runs_again(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::RefreshDagList | Request::LoadDagDetails { .. }
-    )
-}
-
 impl Drop for Done {
     fn drop(&mut self) {
         let _ = self.tx.send(Finished {
@@ -907,8 +922,9 @@ enum Admit {
 impl Lanes {
     /// A duplicate is dropped, but a foreground one joins the started
     /// request. A foreground request whose key is queued in the background
-    /// takes that place and starts now.
+    /// takes that place and starts now. A write is always foreground.
     fn admit(&mut self, request: Request, background: bool) -> Admit {
+        let background = background && !request.is_write();
         let key = request.key();
         if let Some(watch) = self.in_flight.get(&key) {
             if background {
@@ -949,10 +965,10 @@ impl Lanes {
         self.restart.remove(&finished.key)
     }
 
-    /// A foreground ask joined the started request. One that `runs_again`
-    /// makes it run once more after it answers.
-    fn run_again(&mut self, request: Request, watch: &Watch) {
-        if runs_again(&request) && !watch.again() {
+    /// A foreground ask joined the started request. A fresh one makes it run
+    /// once more after it answers.
+    fn run_again(&mut self, request: Request, fresh: bool, watch: &Watch) {
+        if fresh && !watch.again() {
             self.restart.insert(request.key(), request);
         }
     }
@@ -1045,6 +1061,7 @@ async fn run(
                 Sent {
                     request,
                     background: false,
+                    fresh: false,
                 }
             }
         };
@@ -1062,6 +1079,7 @@ async fn run(
         for Sent {
             request,
             background,
+            fresh,
         } in batch
         {
             match lanes.admit(request, background) {
@@ -1070,7 +1088,7 @@ async fn run(
                 }
                 Admit::Join(request, watch) => {
                     watch.ask(&ctx, request.key());
-                    lanes.run_again(request, &watch);
+                    lanes.run_again(request, fresh, &watch);
                 }
                 Admit::Queued | Admit::Dropped => {}
             }
@@ -1119,7 +1137,7 @@ fn spawn_request(
     if !background {
         watch.ask(ctx, key.clone());
     }
-    let again = runs_again(&request).then(|| request.clone());
+    let again = request.clone();
     let ctx = ctx.clone();
     tokio::spawn(BACKGROUND.scope(background, async move {
         let last = match request {
@@ -1354,7 +1372,7 @@ fn spawn_request(
         let resend = if check_ok {
             Some(Request::RefreshDagList)
         } else {
-            again.filter(|_| watch.close())
+            watch.close().then_some(again)
         };
         if let Some(request) = resend
             && let Some(tx) = ctx.requeue.upgrade()
@@ -1362,6 +1380,7 @@ fn spawn_request(
             let _ = tx.send(Sent {
                 request,
                 background: false,
+                fresh: false,
             });
         }
     }));
@@ -2822,9 +2841,9 @@ mod tests {
         h.send(Request::RefreshDagList);
         let first = next(&mut rx).await.body;
         assert_eq!(last_dag_list(&[first]), Some(&list_with(false)));
-        // Two asks while it runs, then Airflow changes
-        h.send(Request::RefreshDagList);
-        h.send(Request::RefreshDagList);
+        // Two fresh asks while it runs, then Airflow changes
+        h.send_fresh(Request::RefreshDagList);
+        h.send_fresh(Request::RefreshDagList);
         tokio::task::yield_now().await;
         f.set_list_dags(Ok(list_with(true)));
         refresh_within_30s(&mut rx)
@@ -2851,7 +2870,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_details_load_asked_for_while_one_runs_runs_once_more_after_it() {
+    async fn a_fresh_ask_that_joins_runs_once_more() {
         let f = fake(0);
         f.set_delay(Duration::from_secs(1));
         f.set_dag_details(Ok(details_value("x")));
@@ -2862,7 +2881,7 @@ mod tests {
         // The first load has read the DAG and waits on its tasks
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(count(&f.calls(), "dag_details"), 1);
-        h.send(load());
+        h.send_fresh(load());
         tokio::task::yield_now().await;
         let mut paused = details_value("x");
         paused.dag.is_paused = true;
@@ -2883,6 +2902,48 @@ mod tests {
         next(&mut rx).await;
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plain_ask_that_joins_does_not_run_again() {
+        let f = fake(0);
+        f.set_delay(Duration::from_secs(1));
+        f.set_dag_details(Ok(details_value("x")));
+        f.set_list_tasks(Ok(vec![task("a")]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let load = || Request::LoadDagDetails { dag_id: "x".into() };
+        h.send(load());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        h.send(load());
+        tokio::task::yield_now().await;
+        next(&mut rx).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(count(&f.calls(), "dag_details"), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_sent_in_the_background_runs_in_the_foreground() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_set_paused(Err(ClientError::Forbidden));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send_background(Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::SetPaused { .. },
+                    error: ClientError::Forbidden,
+                }
+            ),
+            "{body:?}"
+        );
     }
 
     /// A tick while a refresh runs adds no refresh after it: the next one
@@ -2910,11 +2971,26 @@ mod tests {
     }
 
     #[test]
+    fn a_write_admitted_in_the_background_starts_now() {
+        let mut lanes = Lanes::default();
+        let write = Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        };
+        assert!(matches!(lanes.admit(write, true), Admit::Start(..)));
+        assert!(lanes.queued.is_empty());
+    }
+
+    #[test]
     fn an_ask_after_the_task_answered_starts_the_request_once_its_key_is_free() {
         let details = || Request::LoadDagDetails { dag_id: "x".into() };
         let runs = || runs_request("x");
         let mut lanes = Lanes::default();
-        for request in [Request::RefreshDagList, details(), runs()] {
+        for (request, fresh) in [
+            (Request::RefreshDagList, true),
+            (details(), true),
+            (runs(), false),
+        ] {
             let Admit::Start(_, watch) = lanes.admit(request.clone(), false) else {
                 panic!("{request:?} did not start")
             };
@@ -2923,7 +2999,7 @@ mod tests {
             let Admit::Join(ask, watch) = lanes.admit(request.clone(), false) else {
                 panic!("{request:?} did not join")
             };
-            lanes.run_again(ask, &watch);
+            lanes.run_again(ask, fresh, &watch);
         }
         let done = |lanes: &mut Lanes, request: Request| {
             lanes.finish(&Finished {
@@ -2941,7 +3017,7 @@ mod tests {
         );
         assert!(
             done(&mut lanes, runs()).is_none(),
-            "other kinds don't run again"
+            "a plain ask doesn't run again"
         );
         assert!(lanes.restart.is_empty());
     }

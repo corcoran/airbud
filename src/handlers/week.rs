@@ -192,7 +192,9 @@ mod tests {
         std::mem::take(&mut m.outbox)
             .into_iter()
             .filter_map(|c| match c {
-                WorkerCommand::Send { request, .. } => Some(request),
+                WorkerCommand::Send { request, .. } | WorkerCommand::SendFresh { request, .. } => {
+                    Some(request)
+                }
                 WorkerCommand::Background { .. } | WorkerCommand::SetActive { .. } => None,
             })
             .filter(|r| !matches!(r, Request::LoadDagDetails { .. }))

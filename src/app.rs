@@ -211,6 +211,11 @@ fn dispatch(
                     worker.send(request);
                 }
             }
+            WorkerCommand::SendFresh { instance, request } => {
+                if let Some(Some(worker)) = workers.get(instance) {
+                    worker.send_fresh(request);
+                }
+            }
             WorkerCommand::Background { instance, request } => {
                 if let Some(Some(worker)) = workers.get(instance) {
                     worker.send_background(request);

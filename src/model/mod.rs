@@ -141,6 +141,11 @@ pub enum WorkerCommand {
         instance: usize,
         request: Request,
     },
+    /// A foreground send whose answer must be read after it. See `WorkerHandle::send_fresh`.
+    SendFresh {
+        instance: usize,
+        request: Request,
+    },
     /// Starts only when no foreground request is waiting.
     Background {
         instance: usize,
@@ -1158,6 +1163,13 @@ impl Model {
 
     /// Asks for the task instances of exactly the runs on screen.
     pub fn request_visible_tis(&mut self) {
+        if let Some(request) = self.visible_tis_request() {
+            self.send_selected(request);
+        }
+    }
+
+    /// The task instances of the grid's visible runs, if a DAG view is open.
+    pub(crate) fn visible_tis_request(&self) -> Option<Request> {
         // The last details screen, so a log or code screen on top of it doesn't stop its grid loading
         let Some(Screen::DagDetails {
             dag_id,
@@ -1171,11 +1183,9 @@ impl Model {
             .find(|s| matches!(s, Screen::DagDetails { .. }))
             .cloned()
         else {
-            return;
+            return None;
         };
-        let Some(state) = self.details(&dag_id) else {
-            return;
-        };
+        let state = self.details(&dag_id)?;
         let visible = self.visible_runs(&dag_id);
         let start = grid::window_start(scroll, cursor.run(), visible, state.runs.len());
         let run_ids: Vec<String> = state
@@ -1185,9 +1195,7 @@ impl Model {
             .take(visible)
             .map(|r| r.dag_run_id.clone())
             .collect();
-        if !run_ids.is_empty() {
-            self.send_selected(Request::LoadGridTis { dag_id, run_ids });
-        }
+        (!run_ids.is_empty()).then_some(Request::LoadGridTis { dag_id, run_ids })
     }
 
     fn run_limit(&self, dag_id: &str) -> u32 {
@@ -1200,6 +1208,11 @@ impl Model {
 
     pub fn send_to(&mut self, instance: usize, request: Request) {
         self.outbox.push(WorkerCommand::Send { instance, request });
+    }
+
+    pub fn send_fresh(&mut self, instance: usize, request: Request) {
+        self.outbox
+            .push(WorkerCommand::SendFresh { instance, request });
     }
 
     /// Asks the selected instance for one DAG's details.

@@ -209,6 +209,7 @@ mod tests {
             .into_iter()
             .filter_map(|c| match c {
                 WorkerCommand::Send { request, .. } => Some(("send", request)),
+                WorkerCommand::SendFresh { request, .. } => Some(("fresh", request)),
                 WorkerCommand::Background { request, .. } => Some(("background", request)),
                 WorkerCommand::SetActive { .. } => None,
             })
