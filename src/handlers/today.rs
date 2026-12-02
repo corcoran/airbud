@@ -534,6 +534,91 @@ mod tests {
         assert!(!band(&m), "10 minutes is not a band at 5");
     }
 
+    fn screen_text(m: &Model) -> String {
+        crate::ui::testing::render_to_string(100, 30, |f| crate::ui::render(f, m))
+    }
+
+    /// `every10` is a band at 15 minutes per cell. Its runs at 15 have loaded,
+    /// and `+` has sent the full reload that 5 minutes per cell needs.
+    fn zoomed_in_before_its_runs_arrive() -> Model {
+        let mut m = model();
+        m.instances[0].dags = vec![dag("every10", "*/10 * * * *"), dag("daily", "0 13 * * *")];
+        press(&mut m, KeyCode::Char('2'));
+        assert!(
+            !screen_text(&m).contains("Loading runs"),
+            "the header says loading… for the first load"
+        );
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: at(0, 0),
+                to: None,
+                at: at(9, 10),
+                full: true,
+                band_dag_ids: vec!["every10".into()],
+                runs: vec![],
+            },
+        );
+        press(&mut m, KeyCode::Char('+'));
+        settle(&mut m);
+        m
+    }
+
+    #[test]
+    fn a_reload_of_the_runs_on_screen_says_loading_until_they_arrive() {
+        let mut m = zoomed_in_before_its_runs_arrive();
+        assert!(screen_text(&m).contains("Loading runs…"));
+        let reqs = sent(&mut m);
+        let Some(Request::LoadToday {
+            from,
+            to,
+            band_dag_ids,
+            since: None,
+            ..
+        }) = reqs.last()
+        else {
+            panic!("{reqs:?}")
+        };
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: *from,
+                to: *to,
+                at: at(9, 11),
+                full: true,
+                band_dag_ids: band_dag_ids.clone(),
+                runs: vec![],
+            },
+        );
+        assert!(!screen_text(&m).contains("Loading runs"));
+    }
+
+    #[test]
+    fn zooming_back_before_the_reload_answers_stops_saying_loading() {
+        let mut m = zoomed_in_before_its_runs_arrive();
+        press(&mut m, KeyCode::Char('-'));
+        settle(&mut m);
+        assert!(!screen_text(&m).contains("Loading runs"));
+    }
+
+    #[test]
+    fn a_failed_reload_stops_saying_loading() {
+        let mut m = zoomed_in_before_its_runs_arrive();
+        let reqs = sent(&mut m);
+        let Some(load) = reqs.last() else {
+            panic!("no reload")
+        };
+        feed(
+            &mut m,
+            ResponseBody::Error {
+                request: load.key(),
+                error: crate::airflow::client::ClientError::Network("down".into()),
+            },
+        );
+        m.ui.toasts.clear();
+        assert!(!screen_text(&m).contains("Loading runs"));
+    }
+
     #[test]
     fn a_full_reload_asks_only_for_the_window_on_screen() {
         let mut m = model();

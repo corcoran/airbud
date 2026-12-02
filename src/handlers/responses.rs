@@ -113,6 +113,11 @@ pub fn apply(model: &mut Model, r: Response) {
     let selected = r.instance == model.selected;
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
+        if let (RequestKey::Today { .. }, Some(instance)) =
+            (request, model.instances.get_mut(r.instance))
+        {
+            instance.today.load_failed(request);
+        }
         if let RequestKey::DagDetails(dag_id) = request {
             crate::handlers::trigger::details_failed(model, r.instance, dag_id, error);
         }

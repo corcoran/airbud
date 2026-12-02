@@ -65,8 +65,8 @@ async fn airflow_with(dag: Value) -> MockServer {
 
 /// A DAG that runs every 5 minutes: a band at 15 minutes per cell, but not
 /// at 5. A runs batch with no `states`, which asks for all of its runs,
-/// takes 20 s.
-async fn slow_full_runs_airflow() -> MockServer {
+/// takes `delay`.
+async fn slow_full_runs_airflow(delay: Duration) -> MockServer {
     let server = airflow_with(json!({
         "dag_id": "every5", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
         "schedule_interval": {"__type": "TimeDelta", "days": 0, "seconds": 300, "microseconds": 0},
@@ -85,7 +85,7 @@ async fn slow_full_runs_airflow() -> MockServer {
             r.body_json::<Value>()
                 .is_ok_and(|b| b.get("states").is_none())
         })
-        .respond_with(ok(no_runs.clone()).set_delay(Duration::from_secs(20)))
+        .respond_with(ok(no_runs.clone()).set_delay(delay))
         .with_priority(1)
         .mount(&server)
         .await;
@@ -230,7 +230,7 @@ fn a_slow_today_load_says_still_waiting() {
 #[test]
 fn a_dag_zoomed_out_of_its_band_stays_a_band_until_its_runs_arrive() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let server = runtime.block_on(slow_full_runs_airflow());
+    let server = runtime.block_on(slow_full_runs_airflow(Duration::from_secs(20)));
     let (mut tui, dir) = spawn(&server, "band-wait", 140, 24);
     tui.wait_for("every5", Duration::from_secs(5)).unwrap();
     tui.send("2").unwrap();
@@ -248,6 +248,26 @@ fn a_dag_zoomed_out_of_its_band_stays_a_band_until_its_runs_arrive() {
         .find(|l| l.contains("every5"))
         .expect("the every5 row");
     assert!(row.contains('▒'), "{screen}");
+    tui.wait_for("Loading runs…", Duration::from_secs(5))
+        .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loading_toast_goes_once_the_runs_arrive() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(slow_full_runs_airflow(Duration::from_secs(3)));
+    let (mut tui, dir) = spawn(&server, "loading-toast", 140, 24);
+    tui.wait_for("every5", Duration::from_secs(5)).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("15 min per cell", Duration::from_secs(5))
+        .unwrap();
+    tui.send("+").unwrap();
+    tui.wait_for("Loading runs…", Duration::from_secs(5))
+        .unwrap();
+    tui.wait_gone("Loading runs…", Duration::from_secs(10))
+        .unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

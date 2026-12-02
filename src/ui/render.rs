@@ -55,6 +55,12 @@ pub fn render(f: &mut Frame, model: &Model) {
     }
     if let Some(latest) = model.ui.toasts.last() {
         toast::render(f, f.area(), latest);
+    } else if matches!(model.nav.current(), Screen::Today { .. })
+        && model
+            .selected_instance()
+            .is_some_and(|i| i.today.reloading.is_some())
+    {
+        toast::render(f, f.area(), &crate::model::Toast::info("Loading runs…"));
     }
 }
 

@@ -9,7 +9,7 @@ use crate::logic::runs::merge_runs;
 use crate::logic::schedule::dag_zone;
 use crate::logic::today::{self, Frame, Row, Zone};
 use crate::model::{Model, Screen};
-use crate::services::instance::Request;
+use crate::services::instance::{Request, RequestKey};
 
 /// How long the Today or Week window must stay put before it loads.
 pub const SETTLE: chrono::Duration = chrono::Duration::milliseconds(300);
@@ -24,6 +24,9 @@ pub struct TodayState {
     pub zone_asked: HashMap<String, u8>,
     /// Zone requests sent and not answered yet.
     pub zone_pending: HashSet<String>,
+    /// The full load asked for while runs were already on screen, until it
+    /// answers or fails, or the window no longer needs it.
+    pub reloading: Option<RequestKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +58,13 @@ impl TodayState {
         self.zone_pending.remove(dag_id);
     }
 
+    /// The load of `request` failed.
+    pub fn load_failed(&mut self, request: &RequestKey) {
+        if self.reloading.as_ref() == Some(request) {
+            self.reloading = None;
+        }
+    }
+
     /// An answer whose fetch started before the loaded one's is dropped: the
     /// loaded one was asked for later, for the window on screen then.
     pub fn apply(
@@ -66,6 +76,17 @@ impl TodayState {
         band_dag_ids: Vec<String>,
         runs: Vec<DagRun>,
     ) {
+        let mut band_dag_ids = band_dag_ids;
+        band_dag_ids.sort();
+        let key = RequestKey::Today {
+            from,
+            to,
+            band_dag_ids: band_dag_ids.clone(),
+            full,
+        };
+        if self.reloading.as_ref() == Some(&key) {
+            self.reloading = None;
+        }
         if self.loaded.as_ref().is_some_and(|l| at < l.at) {
             return;
         }
@@ -87,8 +108,6 @@ impl TodayState {
             (Some(l), false) => l.from.min(from),
             _ => from,
         };
-        let mut band_dag_ids = band_dag_ids;
-        band_dag_ids.sort();
         self.loaded = Some(TodayLoad {
             from,
             to,
@@ -171,7 +190,10 @@ impl Model {
         if !only_if_uncovered {
             self.send_zone_lookups(retry_zones);
         }
-        if only_if_uncovered && matches!(request, Request::LoadToday { since: Some(_), .. }) {
+        let full = matches!(request, Request::LoadToday { since: None, .. });
+        let today = &mut self.instances[self.selected].today;
+        today.reloading = (full && today.loaded.is_some()).then(|| request.key());
+        if !full && only_if_uncovered {
             return;
         }
         self.outbox.push(crate::model::WorkerCommand::Send {
