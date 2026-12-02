@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::airflow::client::{Clear, ClientError};
 use crate::airflow::types::TiRef;
-use crate::handlers::actions::{close_dialog, placed, refresh, write_target};
+use crate::handlers::actions::{close_dialog, confirms, placed, refresh, write_target};
 use crate::handlers::errors::record_write_failure;
 use crate::logic::actions::cleared_text;
 use crate::logic::clear::{choices, clear_for, default_choice, preview_error, preview_rows};
@@ -138,12 +138,7 @@ pub fn clear_key(model: &mut Model, key: KeyEvent) {
             }
             _ => false,
         };
-    let confirms = plain
-        && match key.code {
-            KeyCode::Char('y') => true,
-            KeyCode::Enter => !dialog.production,
-            _ => false,
-        };
+    let confirms = confirms(key, dialog.production);
     if !own && !confirms {
         if !dialog.production && key.code != KeyCode::Esc {
             model.ui.dialog = Some(Dialog::Clear(dialog));

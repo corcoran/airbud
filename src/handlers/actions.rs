@@ -93,6 +93,17 @@ pub fn open_pause(model: &mut Model) {
     }
 }
 
+/// Whether a key confirms a write dialog. Only a key with no modifier does:
+/// `y`, or ⏎ when the instance is not production.
+pub(crate) fn confirms(key: KeyEvent, production: bool) -> bool {
+    key.modifiers.is_empty()
+        && match key.code {
+            KeyCode::Char('y') => true,
+            KeyCode::Enter => !production,
+            _ => false,
+        }
+}
+
 /// A key while the pause dialog is open. While sending only Esc works. Only a
 /// key with no modifier confirms. On a production instance that is `y`, and
 /// any other key cancels, Alt-y and Ctrl-y included. Elsewhere it is `y` or
@@ -107,13 +118,7 @@ pub fn pause_key(model: &mut Model, key: KeyEvent) {
         }
         return;
     }
-    let confirms = key.modifiers.is_empty()
-        && match key.code {
-            KeyCode::Char('y') => true,
-            KeyCode::Enter => !dialog.production,
-            _ => false,
-        };
-    if !confirms {
+    if !confirms(key, dialog.production) {
         if dialog.production || key.code == KeyCode::Esc {
             model.ui.dialog = None;
         }
@@ -246,6 +251,35 @@ pub(crate) mod tests {
     /// A key with no modifier to the pause dialog.
     fn press(m: &mut Model, code: KeyCode) {
         pause_key(m, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn confirms_takes_a_plain_y_and_enter_only_off_production() {
+        let none = KeyModifiers::NONE;
+        let others = [
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::SHIFT,
+        ];
+        for production in [false, true] {
+            for (code, plain_result) in [
+                (KeyCode::Char('y'), true),
+                (KeyCode::Enter, !production),
+                (KeyCode::Char('n'), false),
+            ] {
+                assert_eq!(
+                    confirms(KeyEvent::new(code, none), production),
+                    plain_result,
+                    "{code:?} production={production}"
+                );
+                for m in others {
+                    assert!(
+                        !confirms(KeyEvent::new(code, m), production),
+                        "{code:?} {m:?} production={production}"
+                    );
+                }
+            }
+        }
     }
 
     const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";

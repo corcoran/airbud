@@ -6,8 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::airflow::client::{ClientError, Trigger};
 use crate::airflow::types::{DagDetails, DagRun};
 use crate::handlers::actions::{placed, refresh, write_target};
+use crate::handlers::editor::edit_request;
 use crate::handlers::errors::{note_write_failure, record_write_failure};
-use crate::handlers::log::editor_command;
 use crate::logic::actions::{
     Action, airflow_detail, failure_text, refresh_after, shown_in_form, triggered_text,
 };
@@ -16,7 +16,7 @@ use crate::logic::trigger::{
     FieldKind, apply_json, build_conf, conf_json, fields_from_params, parse_logical_date,
 };
 use crate::model::ui::{TriggerForm, TriggerStage};
-use crate::model::{Dialog, Model, Screen, TerminalRequest, Toast};
+use crate::model::{Dialog, Model, Screen, Toast};
 use crate::services::instance::{Request, RequestKey};
 
 /// `t` on the DAG list or the DAG view. Opens the form for the selected DAG,
@@ -258,28 +258,8 @@ fn edit_in_editor(model: &mut Model) {
         return;
     };
     let fields = form.fields.as_deref().unwrap_or_default();
-    let prepared = conf_json(fields, &form.other).and_then(|json| {
-        crate::files::write_private(&model.cache_dir, "conf-", ".json", &json)
-            .map_err(|e| format!("Couldn't write the conf for the editor: {e}."))
-    });
-    let request = prepared.and_then(|path| {
-        editor_command(
-            model.editor.as_deref(),
-            std::env::var("VISUAL").ok().as_deref(),
-            std::env::var("EDITOR").ok().as_deref(),
-            None,
-            &path,
-        )
-        .map(|(program, args)| TerminalRequest::EditFile {
-            path: path.clone(),
-            program,
-            args,
-        })
-        .ok_or_else(|| {
-            let _ = std::fs::remove_file(&path);
-            "Couldn't read the editor setting.".to_string()
-        })
-    });
+    let request = conf_json(fields, &form.other)
+        .and_then(|json| edit_request(model, "conf-", ".json", &json, "the conf"));
     match request {
         Ok(r) => model.ui.terminal_requests.push(r),
         Err(e) => {

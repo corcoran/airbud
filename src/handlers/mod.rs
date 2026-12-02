@@ -14,6 +14,7 @@ pub mod clear;
 pub mod code;
 pub mod dag_filter;
 pub mod details;
+pub mod editor;
 pub mod errors;
 pub mod failure;
 pub mod keyboard;

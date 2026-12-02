@@ -7,9 +7,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::airflow::client::ClientError;
 use crate::airflow::types::Variable;
-use crate::handlers::actions::{placed, write_instance};
+use crate::handlers::actions::{confirms, placed, write_instance};
+use crate::handlers::editor::edit_request;
 use crate::handlers::errors::{note_named_write_failure, note_write_failure, record_write_failure};
-use crate::handlers::log::editor_command;
 use crate::handlers::varconn::shown_variable;
 use crate::logic::actions::{
     Action, airflow_detail, failure_text, refresh_after, shown_in_form, stop_text, success_text,
@@ -22,7 +22,7 @@ use crate::logic::text_box::TextBox;
 use crate::logic::varconn::one_line;
 use crate::logic::variable_edit::{check_key, edit, from_editor};
 use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
-use crate::model::{Dialog, Model, TerminalRequest, Toast};
+use crate::model::{Dialog, Model, Toast};
 use crate::services::instance::{Request, RequestKey, Stop, VariableWrite};
 
 const SLASH: &str = "airbud can't change a key with / in it. Use W.";
@@ -170,13 +170,7 @@ pub fn delete_key(model: &mut Model, key: KeyEvent) {
         d.revealed = !d.revealed;
         return;
     }
-    let confirms = key.modifiers.is_empty()
-        && match key.code {
-            KeyCode::Char('y') => true,
-            KeyCode::Enter => !d.production,
-            _ => false,
-        };
-    if !confirms {
+    if !confirms(key, d.production) {
         if d.production || key.code == KeyCode::Esc {
             model.ui.dialog = None;
         }
@@ -330,7 +324,7 @@ fn review_key(model: &mut Model, key: KeyEvent) {
     let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog else {
         return;
     };
-    let plain = key.modifiers.is_empty();
+    let confirmed = confirms(key, d.production);
     match key.code {
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             d.revealed = !d.revealed;
@@ -339,8 +333,7 @@ fn review_key(model: &mut Model, key: KeyEvent) {
         KeyCode::PageDown => d.scroll += 10,
         KeyCode::Up => d.scroll = d.scroll.saturating_sub(1),
         KeyCode::PageUp => d.scroll = d.scroll.saturating_sub(10),
-        KeyCode::Char('y') if plain => send(model),
-        KeyCode::Enter if plain && !d.production => send(model),
+        _ if confirmed => send(model),
         KeyCode::Esc => d.stage = EditStage::Editing,
         _ if d.production => d.stage = EditStage::Editing,
         _ => {}
@@ -392,31 +385,15 @@ fn editing_key(model: &mut Model, key: KeyEvent) {
 /// Ctrl-E. The value goes to a private file and the editor opens on it. A
 /// secret-looking key gets a warning, since the editor may keep its own copy.
 fn edit_in_editor(model: &mut Model) {
-    let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog else {
+    let Some(Dialog::VariableEdit(d)) = &model.ui.dialog else {
         return;
     };
     let warn = should_hide(&d.key.text());
     let text = d.value.text();
-    let request = crate::files::write_private(&model.cache_dir, "value-", ".txt", &text)
-        .map_err(|e| format!("Couldn't write the value for the editor: {e}."))
-        .and_then(|path| {
-            editor_command(
-                model.editor.as_deref(),
-                std::env::var("VISUAL").ok().as_deref(),
-                std::env::var("EDITOR").ok().as_deref(),
-                None,
-                &path,
-            )
-            .map(|(program, args)| TerminalRequest::EditFile {
-                path: path.clone(),
-                program,
-                args,
-            })
-            .ok_or_else(|| {
-                let _ = std::fs::remove_file(&path);
-                "Couldn't read the editor setting.".to_string()
-            })
-        });
+    let request = edit_request(model, "value-", ".txt", &text, "the value");
+    let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog else {
+        return;
+    };
     match request {
         Ok(r) => {
             d.editor_warned = warn;
