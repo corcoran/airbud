@@ -217,6 +217,15 @@ impl Trigger {
     }
 }
 
+/// A change to one variable. `value` is always sent. `description` is `Some`
+/// only when it changed, and `Some("")` empties it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableEdit {
+    pub value: String,
+    pub value_changed: bool,
+    pub description: Option<String>,
+}
+
 #[async_trait]
 pub trait AirflowClient: Send + Sync {
     async fn health(&self) -> Result<Health, ClientError>;
