@@ -7,7 +7,7 @@ use crate::logic::grid::{task_order, window_start};
 use crate::logic::runs::{merge_recent, merge_runs};
 use crate::model::week::FirstRun;
 use crate::model::{Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId};
-use crate::services::instance::{RequestKey, Response, ResponseBody};
+use crate::services::instance::{Item, RequestKey, Response, ResponseBody};
 
 const RUNS_KEPT: usize = 10;
 
@@ -68,14 +68,24 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
-        ResponseBody::VariableWritten { key, write } => {
+        ResponseBody::ItemWritten {
+            item: Item::Variable,
+            key,
+            write,
+        } => {
             crate::handlers::variable_edit::written(model, r.instance, &key, write);
             return;
         }
-        ResponseBody::VariableStopped { key, write, stop } => {
+        ResponseBody::ItemStopped {
+            item: Item::Variable,
+            key,
+            write,
+            stop,
+        } => {
             crate::handlers::variable_edit::stopped(model, r.instance, &key, write, stop);
             return;
         }
+        ResponseBody::ItemWritten { .. } | ResponseBody::ItemStopped { .. } => return,
         body => Response {
             instance: r.instance,
             body,
@@ -98,8 +108,10 @@ pub fn apply(model: &mut Model, r: Response) {
     {
         if action == crate::logic::actions::Action::Trigger {
             crate::handlers::trigger::trigger_failed(model, r.instance, request, error);
-        } else if action.is_variable() {
+        } else if action.item() == Some(Item::Variable) {
             crate::handlers::variable_edit::write_failed(model, r.instance, request, error);
+        } else if action.item() == Some(Item::Connection) {
+            // No connection dialog sends a write yet
         } else {
             crate::handlers::actions::write_failed(model, r.instance, request, error);
         }
@@ -620,8 +632,8 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Highlighted { .. }
         | ResponseBody::Variables(_)
         | ResponseBody::Variable(_)
-        | ResponseBody::VariableWritten { .. }
-        | ResponseBody::VariableStopped { .. }
+        | ResponseBody::ItemWritten { .. }
+        | ResponseBody::ItemStopped { .. }
         | ResponseBody::Connections(_)
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)

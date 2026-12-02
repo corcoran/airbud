@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
-use super::client::{AirflowWriter, Clear, ClientError, Trigger, VariableEdit};
+use super::client::{
+    AirflowWriter, Clear, ClientError, ConnectionEdit, NewConnection, Trigger, VariableEdit,
+};
 use super::types::{Dag, DagRun, TiRef, Variable};
 use super::v1::{V1Client, seg};
 
@@ -140,15 +142,88 @@ impl AirflowWriter for V1Writer {
             .await?;
         self.client.send(req).await.map(|_| ())
     }
+
+    async fn add_connection(&self, c: &NewConnection) -> Result<(), ClientError> {
+        plain_id(&c.connection_id, "an add of")?;
+        let mut body = Map::new();
+        body.insert("connection_id".into(), json!(c.connection_id));
+        body.insert("conn_type".into(), json!(c.conn_type));
+        let texts = [
+            ("host", &c.host),
+            ("schema", &c.schema),
+            ("login", &c.login),
+            ("password", &c.password),
+            ("description", &c.description),
+            ("extra", &c.extra),
+        ];
+        for (name, value) in texts {
+            if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
+                body.insert(name.into(), json!(v));
+            }
+        }
+        if let Some(port) = c.port {
+            body.insert("port".into(), json!(port));
+        }
+        let req = self
+            .client
+            .request(Method::POST, "/connections")
+            .await?
+            .json(&body);
+        self.client.send(req).await.map(|_| ())
+    }
+
+    async fn edit_connection(&self, id: &str, edit: &ConnectionEdit) -> Result<(), ClientError> {
+        plain_id(id, "an edit of")?;
+        if edit.changes.is_empty() {
+            return Err(ClientError::NotAllowed(
+                "an edit of a connection that changes nothing".into(),
+            ));
+        }
+        let mut body = Map::new();
+        let mut names = Vec::new();
+        for change in &edit.changes {
+            body.insert(change.name().into(), change.value());
+            names.push(change.name());
+        }
+        let req = self
+            .client
+            .request(Method::PATCH, &format!("/connections/{}", seg(id)))
+            .await?
+            .query(&[("update_mask", names.join(","))])
+            .json(&body);
+        self.client.send(req).await.map(|_| ())
+    }
+
+    async fn delete_connection(&self, id: &str) -> Result<(), ClientError> {
+        plain_id(id, "a delete of")?;
+        let req = self
+            .client
+            .request(Method::DELETE, &format!("/connections/{}", seg(id)))
+            .await?;
+        self.client.send(req).await.map(|_| ())
+    }
 }
 
-/// A key the allow-list will route to one variable: not empty, no `/`, and
-/// not `.` or `..`, which a URL turns into a different path.
+/// An id the allow-list will route to one item: not empty, no `/`, and not
+/// `.` or `..`, which a URL turns into a different path.
+fn plain(id: &str) -> bool {
+    !(id.is_empty() || id.contains('/') || id == "." || id == "..")
+}
+
 fn plain_key(key: &str, what: &str) -> Result<(), ClientError> {
-    if key.is_empty() || key.contains('/') || key == "." || key == ".." {
-        return Err(ClientError::NotAllowed(format!("{what} a variable key")));
+    if plain(key) {
+        Ok(())
+    } else {
+        Err(ClientError::NotAllowed(format!("{what} a variable key")))
     }
-    Ok(())
+}
+
+fn plain_id(id: &str, what: &str) -> Result<(), ClientError> {
+    if plain(id) {
+        Ok(())
+    } else {
+        Err(ClientError::NotAllowed(format!("{what} a connection id")))
+    }
 }
 
 #[cfg(test)]
@@ -161,7 +236,10 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::airflow::auth::Auth;
-    use crate::airflow::client::{AirflowWriter, Clear, ClientError, Trigger, VariableEdit};
+    use crate::airflow::client::{
+        AirflowWriter, Clear, ClientError, ConnChange, ConnectionEdit, NewConnection, Trigger,
+        VariableEdit,
+    };
     use crate::airflow::types::{TiRef, Variable};
     use crate::airflow::v1::V1Client;
     use crate::airflow::v1_writer::V1Writer;
@@ -533,6 +611,175 @@ mod tests {
         };
         assert!(matches!(
             w.edit_variable("k", &nothing).await,
+            Err(ClientError::NotAllowed(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn new_connection(id: &str) -> NewConnection {
+        NewConnection {
+            connection_id: id.into(),
+            conn_type: "http".into(),
+            host: Some("h".into()),
+            schema: None,
+            login: None,
+            port: Some(80),
+            password: None,
+            description: None,
+            extra: None,
+        }
+    }
+
+    fn conn_ok() -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_raw(
+            r#"{"connection_id":"write_c","conn_type":"http"}"#,
+            "application/json",
+        )
+    }
+
+    #[tokio::test]
+    async fn add_connection_posts_only_filled_fields() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/connections"))
+            .and(body_json(
+                json!({"connection_id":"write_c","conn_type":"http","host":"h","port":80}),
+            ))
+            .respond_with(conn_ok())
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/connections"))
+            .and(body_json(json!({
+                "connection_id":"write_c","conn_type":"http","host":"h","schema":"s",
+                "login":"l","port":80,"password":"pw","description":"d","extra":"{}"
+            })))
+            .respond_with(conn_ok())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let w = V1Writer::sharing(&read(&server));
+        w.add_connection(&new_connection("write_c")).await.unwrap();
+        let full = NewConnection {
+            schema: Some("s".into()),
+            login: Some("l".into()),
+            password: Some("pw".into()),
+            description: Some("d".into()),
+            extra: Some("{}".into()),
+            ..new_connection("write_c")
+        };
+        w.add_connection(&full).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn edit_connection_sends_only_the_changed_fields() {
+        let server = MockServer::start().await;
+        for (mask, body) in [
+            ("host,port", json!({"host":"h2","port":null})),
+            ("password", json!({"password":"pw"})),
+        ] {
+            Mock::given(method("PATCH"))
+                .and(path("/api/v1/connections/a%20b"))
+                .and(query_param("update_mask", mask))
+                .and(body_json(body))
+                .respond_with(conn_ok())
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let w = V1Writer::sharing(&read(&server));
+        let edit = |changes| ConnectionEdit { changes };
+        w.edit_connection(
+            "a b",
+            &edit(vec![
+                ConnChange::Host(Some("h2".into())),
+                ConnChange::Port(None),
+            ]),
+        )
+        .await
+        .unwrap();
+        w.edit_connection("a b", &edit(vec![ConnChange::Password("pw".into())]))
+            .await
+            .unwrap();
+    }
+
+    struct NoContentType;
+
+    impl wiremock::Match for NoContentType {
+        fn matches(&self, request: &wiremock::Request) -> bool {
+            !request.headers.contains_key("content-type")
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_connection_accepts_no_content() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/connections/a%20b"))
+            .and(NoContentType)
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        V1Writer::sharing(&read(&server))
+            .delete_connection("a b")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_connection_edit_is_not_resent_after_a_timeout() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(conn_ok().set_delay(Duration::from_secs(1)))
+            .mount(&server)
+            .await;
+        let read = V1Client::with_timeout(
+            Url::parse(&server.uri()).unwrap(),
+            Auth::Basic {
+                username: "admin".into(),
+                password: "admin".into(),
+            },
+            Duration::from_millis(200),
+        );
+        let err = V1Writer::sharing(&read)
+            .edit_connection(
+                "c",
+                &ConnectionEdit {
+                    changes: vec![ConnChange::Host(Some("h".into()))],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, ClientError::Timeout);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_connection_write_without_a_plain_id_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let w = V1Writer::sharing(&read(&server));
+        let edit = ConnectionEdit {
+            changes: vec![ConnChange::Host(Some("h".into()))],
+        };
+        for id in ["", "a/b", ".", ".."] {
+            assert!(matches!(
+                w.add_connection(&new_connection(id)).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+            assert!(matches!(
+                w.edit_connection(id, &edit).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+            assert!(matches!(
+                w.delete_connection(id).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+        }
+        assert!(matches!(
+            w.edit_connection("c", &ConnectionEdit { changes: vec![] })
+                .await,
             Err(ClientError::NotAllowed(_))
         ));
         assert!(server.received_requests().await.unwrap().is_empty());

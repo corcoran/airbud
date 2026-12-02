@@ -63,9 +63,10 @@
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
 //! - `SetPaused` answers one `PausedSet`, `Trigger` one `Triggered`, and
-//!   `Clear` one `ClearPreview` or `Cleared`. `AddVariable`, `EditVariable`
-//!   and `DeleteVariable` read the variable first and answer one
-//!   `VariableWritten` or `VariableStopped`. None is ever retried or run
+//!   `Clear` one `ClearPreview` or `Cleared`. `AddVariable`, `EditVariable`,
+//!   `DeleteVariable`, `AddConnection`, `EditConnection` and
+//!   `DeleteConnection` read the item first and answer one `ItemWritten` or
+//!   `ItemStopped`. None is ever retried or run
 //!   again. A write sent in the background lane runs in the foreground. A
 //!   write's key holds everything it sends, so the same change asked twice is
 //!   sent once and two different changes never share a request. A worker with
@@ -89,7 +90,8 @@ use chrono_tz::Tz;
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::airflow::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, ConnectionEdit, NewConnection,
+    RunQuery, TiKey, WebLogin,
 };
 use crate::airflow::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance,
@@ -212,6 +214,22 @@ pub enum Request {
     LoadConnections,
     /// One connection by id. The list leaves out `extra`; this has it.
     LoadConnection(String),
+    /// Adds a connection. Reads the id first and stops if it exists. Needs
+    /// the instance's writer.
+    AddConnection {
+        connection: NewConnection,
+    },
+    /// Changes a connection. `opened` is what the dialog opened with; the
+    /// write stops if Airflow's copy differs. Needs the instance's writer.
+    EditConnection {
+        opened: Connection,
+        edit: ConnectionEdit,
+    },
+    /// Deletes a connection, stopping if it differs from `opened`. Needs the
+    /// instance's writer.
+    DeleteConnection {
+        opened: Connection,
+    },
     /// One run by id, to tell whether it exists.
     LoadRun {
         dag_id: String,
@@ -274,15 +292,22 @@ pub enum Request {
     },
 }
 
-/// Which variable write an answer is about.
+/// What a write changes: a variable, or a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Item {
+    Variable,
+    Connection,
+}
+
+/// Which write an answer is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VariableWrite {
+pub enum ItemWrite {
     Added,
     Saved,
     Deleted,
 }
 
-/// Why a variable write was not sent.
+/// Why a variable or connection write was not sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// An add found the key already there.
@@ -357,6 +382,18 @@ pub enum RequestKey {
     },
     Connections,
     Connection(String),
+    AddConnection {
+        connection: NewConnection,
+    },
+    /// An edit and a delete hold the connection as it was opened, so the same
+    /// change checked against another copy is another request.
+    EditConnection {
+        opened: Connection,
+        edit: ConnectionEdit,
+    },
+    DeleteConnection {
+        opened: Connection,
+    },
     WebLogin,
     SetPaused {
         dag_id: String,
@@ -407,6 +444,9 @@ impl Request {
                 | Request::AddVariable { .. }
                 | Request::EditVariable { .. }
                 | Request::DeleteVariable { .. }
+                | Request::AddConnection { .. }
+                | Request::EditConnection { .. }
+                | Request::DeleteConnection { .. }
         )
     }
 
@@ -475,6 +515,16 @@ impl Request {
             },
             Request::LoadConnections => RequestKey::Connections,
             Request::LoadConnection(id) => RequestKey::Connection(id.clone()),
+            Request::AddConnection { connection } => RequestKey::AddConnection {
+                connection: connection.clone(),
+            },
+            Request::EditConnection { opened, edit } => RequestKey::EditConnection {
+                opened: opened.clone(),
+                edit: edit.clone(),
+            },
+            Request::DeleteConnection { opened } => RequestKey::DeleteConnection {
+                opened: opened.clone(),
+            },
             Request::MintWebLogin => RequestKey::WebLogin,
             Request::SetPaused { dag_id, paused } => RequestKey::SetPaused {
                 dag_id: dag_id.clone(),
@@ -620,16 +670,19 @@ pub enum ResponseBody {
     /// cache or the debug log.
     Variables(Vec<Variable>),
     Variable(Variable),
-    /// A variable write Airflow accepted.
-    VariableWritten {
+    /// A variable or connection write Airflow accepted. `key` is the
+    /// variable's key or the connection's id.
+    ItemWritten {
+        item: Item,
         key: String,
-        write: VariableWrite,
+        write: ItemWrite,
     },
-    /// A variable write that was not sent, because the read before it found
-    /// the variable existing, gone or changed, or failed.
-    VariableStopped {
+    /// A write that was not sent, because the read before it found the item
+    /// existing, gone or changed, or failed.
+    ItemStopped {
+        item: Item,
         key: String,
-        write: VariableWrite,
+        write: ItemWrite,
         stop: Stop,
     },
     Connections(Vec<Connection>),
@@ -1345,15 +1398,24 @@ fn spawn_request(
                     .await
                     .map(ResponseBody::Variable),
             ),
-            request @ (Request::AddVariable { .. }
-            | Request::EditVariable { .. }
-            | Request::DeleteVariable { .. }) => match &ctx.writer {
-                None => ResponseBody::Error {
-                    request: key,
-                    error: ClientError::NotAllowed("a write from a read-only instance".into()),
-                },
-                Some(writer) => write_variable(&ctx, writer.as_ref(), key, request).await,
-            },
+            Request::AddVariable { variable } => {
+                write_variable(&ctx, key, VariableOp::Add(variable)).await
+            }
+            Request::EditVariable { opened, edit } => {
+                write_variable(&ctx, key, VariableOp::Edit { opened, edit }).await
+            }
+            Request::DeleteVariable { opened } => {
+                write_variable(&ctx, key, VariableOp::Delete(opened)).await
+            }
+            Request::AddConnection { connection } => {
+                write_connection(&ctx, key, ConnectionOp::Add(connection)).await
+            }
+            Request::EditConnection { opened, edit } => {
+                write_connection(&ctx, key, ConnectionOp::Edit { opened, edit }).await
+            }
+            Request::DeleteConnection { opened } => {
+                write_connection(&ctx, key, ConnectionOp::Delete(opened)).await
+            }
             Request::LoadConnections => or_error(
                 key,
                 ctx.gated(ctx.client.list_connections())
@@ -1507,58 +1569,147 @@ fn or_error(request: RequestKey, result: Result<ResponseBody, ClientError>) -> R
     result.unwrap_or_else(|error| ResponseBody::Error { request, error })
 }
 
+/// What a read before a write allows. `unchanged` is `None` for an add: the
+/// item must not exist. For an edit or delete it says whether Airflow's copy
+/// still matches the one the dialog opened with.
+fn after_read<T>(
+    read: Result<T, ClientError>,
+    unchanged: Option<impl FnOnce(&T) -> bool>,
+) -> Result<(), Stop> {
+    match (read, unchanged) {
+        (Ok(_), None) => Err(Stop::Exists),
+        (Err(ClientError::NotFound), None) => Ok(()),
+        (Err(ClientError::NotFound), Some(_)) => Err(Stop::Gone),
+        (Err(error), _) => Err(Stop::CheckFailed(error)),
+        (Ok(now), Some(unchanged)) => {
+            if unchanged(&now) {
+                Ok(())
+            } else {
+                Err(Stop::Changed)
+            }
+        }
+    }
+}
+
+enum VariableOp {
+    Add(Variable),
+    Edit {
+        opened: Variable,
+        edit: crate::airflow::client::VariableEdit,
+    },
+    Delete(Variable),
+}
+
+enum ConnectionOp {
+    Add(NewConnection),
+    Edit {
+        opened: Connection,
+        edit: ConnectionEdit,
+    },
+    Delete(Connection),
+}
+
+/// The answer for a write sent to an instance with no writer. Nothing is
+/// called, not even the read.
+fn no_writer(request: RequestKey) -> ResponseBody {
+    ResponseBody::Error {
+        request,
+        error: ClientError::NotAllowed("a write from a read-only instance".into()),
+    }
+}
+
+/// The answer once the write was sent.
+fn written_or_failed(
+    item: Item,
+    key: String,
+    write: ItemWrite,
+    request: RequestKey,
+    sent: Result<(), ClientError>,
+) -> ResponseBody {
+    match sent {
+        Ok(()) => ResponseBody::ItemWritten { item, key, write },
+        Err(error) => ResponseBody::Error { request, error },
+    }
+}
+
 /// Reads the variable, then sends the write only when the read allows it.
 /// The read and the write are one request. The worker doesn't stop another
 /// write on this instance from running between them; the handler's
 /// `write_in_flight` does, by sending no second write until this one answers.
-async fn write_variable(
-    ctx: &Ctx,
-    writer: &dyn AirflowWriter,
-    request_key: RequestKey,
-    request: Request,
-) -> ResponseBody {
-    let (key, write) = match &request {
-        Request::AddVariable { variable } => (variable.key.clone(), VariableWrite::Added),
-        Request::EditVariable { opened, .. } => (opened.key.clone(), VariableWrite::Saved),
-        Request::DeleteVariable { opened } => (opened.key.clone(), VariableWrite::Deleted),
-        _ => unreachable!("only variable writes come here"),
+async fn write_variable(ctx: &Ctx, request_key: RequestKey, op: VariableOp) -> ResponseBody {
+    let Some(writer) = ctx.writer.as_deref() else {
+        return no_writer(request_key);
     };
-    let stopped = |stop| ResponseBody::VariableStopped {
-        key: key.clone(),
-        write,
-        stop,
+    let (key, write) = match &op {
+        VariableOp::Add(variable) => (variable.key.clone(), ItemWrite::Added),
+        VariableOp::Edit { opened, .. } => (opened.key.clone(), ItemWrite::Saved),
+        VariableOp::Delete(opened) => (opened.key.clone(), ItemWrite::Deleted),
     };
-    let now = ctx.gated(ctx.client.variable(&key)).await;
-    let opened = match (&request, now) {
-        (Request::AddVariable { .. }, Ok(_)) => return stopped(Stop::Exists),
-        (Request::AddVariable { .. }, Err(ClientError::NotFound)) => None,
-        (_, Err(ClientError::NotFound)) => return stopped(Stop::Gone),
-        (_, Err(e)) => return stopped(Stop::CheckFailed(e)),
-        (Request::EditVariable { opened, .. } | Request::DeleteVariable { opened }, Ok(now)) => {
-            if !crate::logic::variable_edit::same(opened, &now) {
-                return stopped(Stop::Changed);
-            }
-            Some(opened)
-        }
-        (_, Ok(_)) => unreachable!("only variable writes come here"),
+    let read = ctx.gated(ctx.client.variable(&key)).await;
+    let checked = match &op {
+        VariableOp::Add(_) => after_read(read, None::<fn(&Variable) -> bool>),
+        VariableOp::Edit { opened, .. } | VariableOp::Delete(opened) => after_read(
+            read,
+            Some(|now: &Variable| crate::logic::variable_edit::same(opened, now)),
+        ),
     };
-    let sent = match (&request, opened) {
-        (Request::AddVariable { variable }, _) => ctx.gated(writer.add_variable(variable)).await,
-        (Request::EditVariable { edit, .. }, Some(opened)) => {
+    if let Err(stop) = checked {
+        return ResponseBody::ItemStopped {
+            item: Item::Variable,
+            key,
+            write,
+            stop,
+        };
+    }
+    let sent = match &op {
+        VariableOp::Add(variable) => ctx.gated(writer.add_variable(variable)).await,
+        VariableOp::Edit { opened, edit } => {
             ctx.gated(writer.edit_variable(&opened.key, edit)).await
         }
-        (Request::DeleteVariable { .. }, Some(opened)) => {
-            ctx.gated(writer.delete_variable(&opened.key)).await
-        }
-        _ => unreachable!("only variable writes come here"),
+        VariableOp::Delete(opened) => ctx.gated(writer.delete_variable(&opened.key)).await,
     };
-    match sent {
-        Ok(()) => ResponseBody::VariableWritten { key, write },
-        Err(error) => ResponseBody::Error {
-            request: request_key,
-            error,
-        },
+    written_or_failed(Item::Variable, key, write, request_key, sent)
+}
+
+/// Reads the connection, then sends the write only when the read allows it,
+/// as `write_variable` does. `key` in the answer is the connection's id.
+async fn write_connection(ctx: &Ctx, request_key: RequestKey, op: ConnectionOp) -> ResponseBody {
+    let Some(writer) = ctx.writer.as_deref() else {
+        return no_writer(request_key);
+    };
+    let (id, write) = match &op {
+        ConnectionOp::Add(connection) => (connection.connection_id.clone(), ItemWrite::Added),
+        ConnectionOp::Edit { opened, .. } => (opened.connection_id.clone(), ItemWrite::Saved),
+        ConnectionOp::Delete(opened) => (opened.connection_id.clone(), ItemWrite::Deleted),
+    };
+    let read = ctx.gated(ctx.client.connection(&id)).await;
+    let checked = match &op {
+        ConnectionOp::Add(_) => after_read(read, None::<fn(&Connection) -> bool>),
+        ConnectionOp::Edit { opened, .. } | ConnectionOp::Delete(opened) => after_read(
+            read,
+            Some(|now: &Connection| crate::logic::connection_edit::same(opened, now)),
+        ),
+    };
+    if let Err(stop) = checked {
+        return ResponseBody::ItemStopped {
+            item: Item::Connection,
+            key: id,
+            write,
+            stop,
+        };
     }
+    let sent = match &op {
+        ConnectionOp::Add(connection) => ctx.gated(writer.add_connection(connection)).await,
+        ConnectionOp::Edit { opened, edit } => {
+            ctx.gated(writer.edit_connection(&opened.connection_id, edit))
+                .await
+        }
+        ConnectionOp::Delete(opened) => {
+            ctx.gated(writer.delete_connection(&opened.connection_id))
+                .await
+        }
+    };
+    written_or_failed(Item::Connection, id, write, request_key, sent)
 }
 
 async fn load_details(ctx: &Ctx, dag_id: &str) -> Result<ResponseBody, ClientError> {
@@ -2971,11 +3122,12 @@ mod tests {
             variable: var_with("write_a", "v"),
         });
         let body = next(&mut rx).await.body;
-        let ResponseBody::VariableWritten { key, write } = body else {
-            panic!("no VariableWritten: {body:?}")
+        let ResponseBody::ItemWritten { item, key, write } = body else {
+            panic!("no ItemWritten: {body:?}")
         };
+        assert_eq!(item, Item::Variable);
         assert_eq!(key, "write_a");
-        assert_eq!(write, VariableWrite::Added);
+        assert_eq!(write, ItemWrite::Added);
         assert_eq!(variable_reads(&f), vec!["variable key=write_a"]);
         assert_eq!(w.calls(), vec!["add_variable key=write_a"]);
     }
@@ -2991,11 +3143,14 @@ mod tests {
             variable: var_with("write_a", "v"),
         });
         let body = next(&mut rx).await.body;
-        let ResponseBody::VariableStopped { key, write, stop } = body else {
-            panic!("no VariableStopped: {body:?}")
+        let ResponseBody::ItemStopped {
+            key, write, stop, ..
+        } = body
+        else {
+            panic!("no ItemStopped: {body:?}")
         };
         assert_eq!(key, "write_a");
-        assert_eq!(write, VariableWrite::Added);
+        assert_eq!(write, ItemWrite::Added);
         assert_eq!(stop, Stop::Exists);
         assert!(w.calls().is_empty());
     }
@@ -3009,10 +3164,10 @@ mod tests {
         check_ok(&f, &h, &mut rx).await;
         h.send(an_edit(var_with("write_a", "a")));
         let body = next(&mut rx).await.body;
-        let ResponseBody::VariableStopped { write, stop, .. } = body else {
-            panic!("no VariableStopped: {body:?}")
+        let ResponseBody::ItemStopped { write, stop, .. } = body else {
+            panic!("no ItemStopped: {body:?}")
         };
-        assert_eq!(write, VariableWrite::Saved);
+        assert_eq!(write, ItemWrite::Saved);
         assert_eq!(stop, Stop::Changed);
         assert!(w.calls().is_empty());
     }
@@ -3029,8 +3184,9 @@ mod tests {
         assert!(
             matches!(
                 body,
-                ResponseBody::VariableStopped {
-                    write: VariableWrite::Saved,
+                ResponseBody::ItemStopped {
+                    item: Item::Variable,
+                    write: ItemWrite::Saved,
                     stop: Stop::Gone,
                     ..
                 }
@@ -3044,8 +3200,9 @@ mod tests {
         assert!(
             matches!(
                 body,
-                ResponseBody::VariableStopped {
-                    write: VariableWrite::Deleted,
+                ResponseBody::ItemStopped {
+                    item: Item::Variable,
+                    write: ItemWrite::Deleted,
                     stop: Stop::Gone,
                     ..
                 }
@@ -3066,8 +3223,8 @@ mod tests {
             variable: var_with("write_a", "v"),
         });
         let body = next(&mut rx).await.body;
-        let ResponseBody::VariableStopped { stop, .. } = body else {
-            panic!("no VariableStopped: {body:?}")
+        let ResponseBody::ItemStopped { stop, .. } = body else {
+            panic!("no ItemStopped: {body:?}")
         };
         assert_eq!(stop, Stop::CheckFailed(ClientError::Timeout));
         assert!(w.calls().is_empty());
@@ -3087,8 +3244,9 @@ mod tests {
         assert!(
             matches!(
                 body,
-                ResponseBody::VariableWritten {
-                    write: VariableWrite::Saved,
+                ResponseBody::ItemWritten {
+                    item: Item::Variable,
+                    write: ItemWrite::Saved,
                     ..
                 }
             ),
@@ -3101,8 +3259,9 @@ mod tests {
         assert!(
             matches!(
                 body,
-                ResponseBody::VariableWritten {
-                    write: VariableWrite::Deleted,
+                ResponseBody::ItemWritten {
+                    item: Item::Variable,
+                    write: ItemWrite::Deleted,
                     ..
                 }
             ),
@@ -3549,6 +3708,324 @@ mod tests {
         for (first, again, other) in [
             (add("a"), add("a"), add("b")),
             (save("a"), save("a"), save("b")),
+            (delete("a"), delete("a"), delete("b")),
+        ] {
+            let case = format!("{first:?}");
+            assert!(
+                matches!(lanes.admit(first, false), Admit::Start(..)),
+                "{case}"
+            );
+            assert!(
+                matches!(lanes.admit(other, false), Admit::Start(..)),
+                "{case}: a different write is its own request"
+            );
+            assert!(
+                matches!(lanes.admit(again, false), Admit::Join(..)),
+                "{case}: the same write is sent once"
+            );
+        }
+    }
+
+    #[test]
+    fn after_read_decides_every_case() {
+        let same = |a: &&str| *a == "a";
+        let add = |read: Result<&str, ClientError>| after_read(read, None::<fn(&&str) -> bool>);
+        let change = |read: Result<&str, ClientError>| after_read(read, Some(same));
+        assert_eq!(add(Ok("a")), Err(Stop::Exists));
+        assert_eq!(add(Err(ClientError::NotFound)), Ok(()));
+        assert_eq!(
+            add(Err(ClientError::Timeout)),
+            Err(Stop::CheckFailed(ClientError::Timeout))
+        );
+        assert_eq!(change(Ok("a")), Ok(()));
+        assert_eq!(change(Ok("b")), Err(Stop::Changed));
+        assert_eq!(change(Err(ClientError::NotFound)), Err(Stop::Gone));
+        assert_eq!(
+            change(Err(ClientError::Timeout)),
+            Err(Stop::CheckFailed(ClientError::Timeout))
+        );
+    }
+
+    fn conn_with(id: &str, host: &str) -> crate::airflow::types::Connection {
+        crate::airflow::types::Connection {
+            host: Some(host.into()),
+            ..connection(id)
+        }
+    }
+
+    fn new_conn(id: &str, host: &str) -> crate::airflow::client::NewConnection {
+        crate::airflow::client::NewConnection {
+            connection_id: id.into(),
+            conn_type: "http".into(),
+            host: Some(host.into()),
+            schema: None,
+            login: None,
+            port: None,
+            password: None,
+            description: None,
+            extra: None,
+        }
+    }
+
+    fn a_conn_edit(opened: crate::airflow::types::Connection, host: &str) -> Request {
+        Request::EditConnection {
+            opened,
+            edit: crate::airflow::client::ConnectionEdit {
+                changes: vec![crate::airflow::client::ConnChange::Host(Some(host.into()))],
+            },
+        }
+    }
+
+    #[test]
+    fn debug_of_a_connection_request_leaves_out_the_opened_extra() {
+        let opened = crate::airflow::types::Connection {
+            extra: Some("hush".into()),
+            ..conn_with("write_c", "h")
+        };
+        let edit = a_conn_edit(opened.clone(), "h2");
+        let delete = Request::DeleteConnection { opened };
+        for r in [edit, delete] {
+            for shown in [format!("{r:?}"), format!("{:?}", r.key())] {
+                assert!(!shown.contains("hush"), "{shown}");
+                assert!(shown.contains("write_c"), "{shown}");
+            }
+        }
+    }
+
+    fn connection_reads(f: &FakeClient) -> Vec<String> {
+        f.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("connection id="))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_add_reads_then_writes() {
+        let f = fake(1);
+        f.set_connection(Err(ClientError::NotFound));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_add_connection(Ok(()));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::AddConnection {
+            connection: new_conn("write_c", "h"),
+        });
+        let body = next(&mut rx).await.body;
+        let ResponseBody::ItemWritten { item, key, write } = body else {
+            panic!("no ItemWritten: {body:?}")
+        };
+        assert_eq!(item, Item::Connection);
+        assert_eq!(key, "write_c");
+        assert_eq!(write, ItemWrite::Added);
+        assert_eq!(connection_reads(&f), vec!["connection id=write_c"]);
+        assert_eq!(w.calls(), vec!["add_connection id=write_c"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_add_of_an_existing_id_stops_unsent() {
+        let f = fake(1);
+        f.set_connection(Ok(conn_with("write_c", "h")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::AddConnection {
+            connection: new_conn("write_c", "h"),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::ItemStopped {
+                    item: Item::Connection,
+                    write: ItemWrite::Added,
+                    stop: Stop::Exists,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_edit_stops_when_someone_changed_it() {
+        let f = fake(1);
+        f.set_connection(Ok(conn_with("write_c", "b")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(a_conn_edit(conn_with("write_c", "a"), "new"));
+        let body = next(&mut rx).await.body;
+        let ResponseBody::ItemStopped {
+            item, write, stop, ..
+        } = body
+        else {
+            panic!("no ItemStopped: {body:?}")
+        };
+        assert_eq!(item, Item::Connection);
+        assert_eq!(write, ItemWrite::Saved);
+        assert_eq!(stop, Stop::Changed);
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_edit_or_delete_of_a_gone_id_stops() {
+        let f = fake(1);
+        f.set_connection(Err(ClientError::NotFound));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(a_conn_edit(conn_with("write_c", "a"), "new"));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::ItemStopped {
+                    item: Item::Connection,
+                    write: ItemWrite::Saved,
+                    stop: Stop::Gone,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        h.send(Request::DeleteConnection {
+            opened: conn_with("write_c", "a"),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::ItemStopped {
+                    item: Item::Connection,
+                    write: ItemWrite::Deleted,
+                    stop: Stop::Gone,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_edit_and_delete_write_when_unchanged() {
+        let f = fake(1);
+        f.set_connection(Ok(conn_with("write_c", "a")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_edit_connection(Ok(()));
+        w.answer_delete_connection(Ok(()));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(a_conn_edit(conn_with("write_c", "a"), "new"));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::ItemWritten {
+                    item: Item::Connection,
+                    write: ItemWrite::Saved,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        h.send(Request::DeleteConnection {
+            opened: conn_with("write_c", "a"),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::ItemWritten {
+                    item: Item::Connection,
+                    write: ItemWrite::Deleted,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        assert_eq!(
+            w.calls(),
+            vec![
+                "edit_connection id=write_c fields=host",
+                "delete_connection id=write_c"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_connection_writes_without_reading() {
+        let f = fake(1);
+        f.set_connection(Ok(conn_with("write_c", "a")));
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        let requests = vec![
+            Request::AddConnection {
+                connection: new_conn("write_c", "a"),
+            },
+            a_conn_edit(conn_with("write_c", "a"), "new"),
+            Request::DeleteConnection {
+                opened: conn_with("write_c", "a"),
+            },
+        ];
+        for request in requests {
+            assert!(request.is_write());
+            h.send(request);
+            let body = next(&mut rx).await.body;
+            assert!(
+                matches!(
+                    body,
+                    ResponseBody::Error {
+                        error: ClientError::NotAllowed(_),
+                        ..
+                    }
+                ),
+                "{body:?}"
+            );
+        }
+        assert!(connection_reads(&f).is_empty());
+    }
+
+    #[test]
+    fn different_connection_writes_never_share_a_request_and_the_same_write_does() {
+        let add = |host: &str| Request::AddConnection {
+            connection: new_conn("c", host),
+        };
+        let save_of = |opened: &str, host: &str| a_conn_edit(conn_with("c", opened), host);
+        let delete = |opened: &str| Request::DeleteConnection {
+            opened: conn_with("c", opened),
+        };
+
+        assert_ne!(add("a").key(), add("b").key());
+        assert_ne!(
+            add("a").key(),
+            Request::AddConnection {
+                connection: crate::airflow::client::NewConnection {
+                    password: Some("p".into()),
+                    ..new_conn("c", "a")
+                },
+            }
+            .key(),
+            "an add with a password"
+        );
+        assert_ne!(save_of("old", "a").key(), save_of("old", "b").key());
+        assert_ne!(
+            save_of("a", "new").key(),
+            save_of("b", "new").key(),
+            "the same change checked against another opened copy"
+        );
+        assert_ne!(delete("a").key(), delete("b").key());
+        assert_eq!(save_of("old", "a").key(), save_of("old", "a").key());
+
+        let mut lanes = Lanes::default();
+        for (first, again, other) in [
+            (add("a"), add("a"), add("b")),
+            (
+                save_of("old", "a"),
+                save_of("old", "a"),
+                save_of("old", "b"),
+            ),
             (delete("a"), delete("a"), delete("b")),
         ] {
             let case = format!("{first:?}");

@@ -4,8 +4,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, RunQuery, TiKey, Trigger,
-    VariableEdit, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, ConnectionEdit, NewConnection,
+    RunQuery, TiKey, Trigger, VariableEdit, WebLogin,
 };
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -373,6 +373,9 @@ pub struct FakeWriter {
     add_variable: Mutex<Option<Result<(), ClientError>>>,
     edit_variable: Mutex<Option<Result<(), ClientError>>>,
     delete_variable: Mutex<Option<Result<(), ClientError>>>,
+    add_connection: Mutex<Option<Result<(), ClientError>>>,
+    edit_connection: Mutex<Option<Result<(), ClientError>>>,
+    delete_connection: Mutex<Option<Result<(), ClientError>>>,
 }
 
 impl FakeWriter {
@@ -398,6 +401,18 @@ impl FakeWriter {
 
     pub fn answer_delete_variable(&self, result: Result<(), ClientError>) {
         *self.delete_variable.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_add_connection(&self, result: Result<(), ClientError>) {
+        *self.add_connection.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_edit_connection(&self, result: Result<(), ClientError>) {
+        *self.edit_connection.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_delete_connection(&self, result: Result<(), ClientError>) {
+        *self.delete_connection.lock().unwrap() = Some(result);
     }
 
     /// Every call so far, oldest first, as `"method arg=value …"`.
@@ -499,6 +514,46 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for delete_variable".into(),
+            )),
+        }
+    }
+
+    async fn add_connection(&self, connection: &NewConnection) -> Result<(), ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("add_connection id={}", connection.connection_id));
+        match &*self.add_connection.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for add_connection".into(),
+            )),
+        }
+    }
+
+    async fn edit_connection(&self, id: &str, edit: &ConnectionEdit) -> Result<(), ClientError> {
+        let fields: Vec<&str> = edit.changes.iter().map(|c| c.name()).collect();
+        self.calls.lock().unwrap().push(format!(
+            "edit_connection id={id} fields={}",
+            fields.join(",")
+        ));
+        match &*self.edit_connection.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for edit_connection".into(),
+            )),
+        }
+    }
+
+    async fn delete_connection(&self, id: &str) -> Result<(), ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("delete_connection id={id}"));
+        match &*self.delete_connection.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for delete_connection".into(),
             )),
         }
     }

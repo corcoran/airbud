@@ -57,7 +57,18 @@ pub fn check(
             let variable_delete =
                 *method == Method::DELETE && query.is_none() && one_variable(variable_path);
             let variable_add = *method == Method::POST && query.is_none() && path == "/variables";
+            let connection_path = path.strip_prefix("/connections/");
+            let connection_add =
+                *method == Method::POST && query.is_none() && path == "/connections";
+            let connection_edit = *method == Method::PATCH
+                && query.is_some_and(connection_mask)
+                && one_variable(connection_path);
+            let connection_delete =
+                *method == Method::DELETE && query.is_none() && one_variable(connection_path);
             pause
+                || connection_add
+                || connection_edit
+                || connection_delete
                 || post_under_dag("/dagRuns")
                 || post_under_dag("/clearTaskInstances")
                 || variable_add
@@ -80,11 +91,36 @@ fn one_dag(encoded: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
 }
 
-/// One variable key, as the server will decode it: not empty, no `/`.
+/// One variable key or connection id, as the server will decode it: not
+/// empty, no `/`, and not `.` or `..`.
 fn plain_key(encoded: &str) -> bool {
     urlencoding::decode(encoded)
         .ok()
-        .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+        .is_some_and(|key| !key.is_empty() && !key.contains('/') && key != "." && key != "..")
+}
+
+/// `update_mask=` and then one or more connection fields joined by `%2C`,
+/// each at most once.
+fn connection_mask(query: &str) -> bool {
+    const FIELDS: [&str; 8] = [
+        "conn_type",
+        "description",
+        "host",
+        "login",
+        "schema",
+        "port",
+        "password",
+        "extra",
+    ];
+    let Some(list) = query.strip_prefix("update_mask=") else {
+        return false;
+    };
+    let names: Vec<&str> = list.split("%2C").collect();
+    names.iter().all(|n| FIELDS.contains(n))
+        && names
+            .iter()
+            .enumerate()
+            .all(|(i, n)| !names[..i].contains(n))
 }
 
 #[cfg(test)]
@@ -215,6 +251,60 @@ mod tests {
             (Method::DELETE, "/variables/a%2Fb", None),
             (Method::PUT, "/variables/a", None),
             (Method::POST, "/variables/a", None),
+        ] {
+            assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
+        }
+    }
+
+    #[test]
+    fn the_write_lane_allows_the_connection_calls() {
+        let all =
+            "update_mask=conn_type%2Cdescription%2Chost%2Clogin%2Cschema%2Cport%2Cpassword%2Cextra";
+        for (m, p, q) in [
+            (Method::POST, "/connections", None),
+            (
+                Method::PATCH,
+                "/connections/a%20b",
+                Some("update_mask=host"),
+            ),
+            (Method::PATCH, "/connections/a%20b", Some(all)),
+            (
+                Method::PATCH,
+                "/connections/a%20b",
+                Some("update_mask=extra%2Chost"),
+            ),
+            (Method::DELETE, "/connections/a%20b", None),
+        ] {
+            assert!(check(Lane::Write, &m, p, q).is_ok(), "{m} {p} {q:?}");
+            assert!(refused(check(Lane::Read, &m, p, q)), "{m} {p} {q:?}");
+        }
+        assert!(check(Lane::Read, &Method::GET, "/connections/a", None).is_ok());
+        for (m, p, q) in [
+            (Method::POST, "/connections", Some("x=1")),
+            (Method::PATCH, "/connections/a", None),
+            (Method::PATCH, "/connections/a", Some("update_mask=")),
+            (Method::PATCH, "/connections/a", Some("update_mask=conn_id")),
+            (
+                Method::PATCH,
+                "/connections/a",
+                Some("update_mask=connection_id"),
+            ),
+            (
+                Method::PATCH,
+                "/connections/a",
+                Some("update_mask=host%2Chost"),
+            ),
+            (
+                Method::PATCH,
+                "/connections/a",
+                Some("update_mask=host&x=1"),
+            ),
+            (Method::DELETE, "/connections/", None),
+            (Method::DELETE, "/connections/a%2Fb", None),
+            (Method::DELETE, "/connections/.", None),
+            (Method::DELETE, "/connections/..", None),
+            (Method::PUT, "/connections/a", None),
+            (Method::DELETE, "/variables/.", None),
         ] {
             assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
         }

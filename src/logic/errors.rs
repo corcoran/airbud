@@ -2,7 +2,7 @@
 
 use crate::airflow::client::{ClientError, TiKey};
 use crate::logic::banner;
-use crate::services::instance::{RequestKey, VariableWrite};
+use crate::services::instance::{Item, ItemWrite, RequestKey};
 
 /// `dag_id` is the exact DAG id inside `text`, so a view can draw it in bold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,14 +33,18 @@ fn of_task(k: &TiKey, noun: &str) -> What {
     of_dag(&k.dag_id, format!("{noun} of {}", task_in_dag(k)))
 }
 
-/// Names a variable write, also one stopped before it was sent.
-pub fn variable_write(write: VariableWrite, key: &str) -> What {
+/// Names a variable or connection write, also one stopped before it was sent.
+pub fn item_write(item: Item, write: ItemWrite, key: &str) -> What {
     let verb = match write {
-        VariableWrite::Added => "adding",
-        VariableWrite::Saved => "saving",
-        VariableWrite::Deleted => "deleting",
+        ItemWrite::Added => "adding",
+        ItemWrite::Saved => "saving",
+        ItemWrite::Deleted => "deleting",
     };
-    plain(&format!("{verb} variable {key}"))
+    let noun = match item {
+        Item::Variable => "variable",
+        Item::Connection => "connection",
+    };
+    plain(&format!("{verb} {noun} {key}"))
 }
 
 pub fn describe(key: &RequestKey) -> What {
@@ -72,12 +76,25 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::DayCounts { dag_id: d, .. } => of_dag(d, format!("the day counts of {d}")),
         RequestKey::Variables => plain("the variables"),
         RequestKey::Variable(k) => plain(&format!("loading variable {k}")),
-        RequestKey::AddVariable { variable } => variable_write(VariableWrite::Added, &variable.key),
+        RequestKey::AddVariable { variable } => {
+            item_write(Item::Variable, ItemWrite::Added, &variable.key)
+        }
         RequestKey::EditVariable { opened, .. } => {
-            variable_write(VariableWrite::Saved, &opened.key)
+            item_write(Item::Variable, ItemWrite::Saved, &opened.key)
         }
         RequestKey::DeleteVariable { opened } => {
-            variable_write(VariableWrite::Deleted, &opened.key)
+            item_write(Item::Variable, ItemWrite::Deleted, &opened.key)
+        }
+        RequestKey::AddConnection { connection } => item_write(
+            Item::Connection,
+            ItemWrite::Added,
+            &connection.connection_id,
+        ),
+        RequestKey::EditConnection { opened, .. } => {
+            item_write(Item::Connection, ItemWrite::Saved, &opened.connection_id)
+        }
+        RequestKey::DeleteConnection { opened } => {
+            item_write(Item::Connection, ItemWrite::Deleted, &opened.connection_id)
         }
         RequestKey::Connections => plain("the connections"),
         RequestKey::Connection(id) => plain(&format!("the connection {id}")),
@@ -144,6 +161,19 @@ mod tests {
             key: key.into(),
             value: Some("v".into()),
             description: None,
+        }
+    }
+
+    fn connection(id: &str) -> crate::airflow::types::Connection {
+        crate::airflow::types::Connection {
+            connection_id: id.into(),
+            conn_type: "http".into(),
+            host: None,
+            schema: None,
+            login: None,
+            port: None,
+            description: None,
+            extra: None,
         }
     }
 
@@ -337,6 +367,40 @@ mod tests {
                     opened: variable("k"),
                 },
                 "deleting variable k",
+                None,
+            ),
+            (
+                RequestKey::AddConnection {
+                    connection: crate::airflow::client::NewConnection {
+                        connection_id: "c".into(),
+                        conn_type: "http".into(),
+                        host: None,
+                        schema: None,
+                        login: None,
+                        port: None,
+                        password: None,
+                        description: None,
+                        extra: None,
+                    },
+                },
+                "adding connection c",
+                None,
+            ),
+            (
+                RequestKey::EditConnection {
+                    opened: connection("c"),
+                    edit: crate::airflow::client::ConnectionEdit {
+                        changes: vec![crate::airflow::client::ConnChange::Host(None)],
+                    },
+                },
+                "saving connection c",
+                None,
+            ),
+            (
+                RequestKey::DeleteConnection {
+                    opened: connection("c"),
+                },
+                "deleting connection c",
                 None,
             ),
             (RequestKey::ImportErrors, "the import errors", None),

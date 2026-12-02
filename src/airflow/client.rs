@@ -184,6 +184,12 @@ pub trait AirflowWriter: Send + Sync {
     /// changes nothing.
     async fn edit_variable(&self, key: &str, edit: &VariableEdit) -> Result<(), ClientError>;
     async fn delete_variable(&self, key: &str) -> Result<(), ClientError>;
+    /// Refused unsent when the id is empty, holds `/`, or is `.` or `..`.
+    async fn add_connection(&self, connection: &NewConnection) -> Result<(), ClientError>;
+    /// Refused unsent when the id is not plain (as for an add) or the edit
+    /// changes nothing.
+    async fn edit_connection(&self, id: &str, edit: &ConnectionEdit) -> Result<(), ClientError>;
+    async fn delete_connection(&self, id: &str) -> Result<(), ClientError>;
 }
 
 /// What a clear covers, always inside one run. No task means every task of

@@ -2,7 +2,7 @@
 
 use crate::airflow::client::ClientError;
 use crate::logic::banner::short_phrase;
-use crate::services::instance::{RequestKey, Stop, VariableWrite};
+use crate::services::instance::{Item, ItemWrite, RequestKey, Stop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -13,13 +13,16 @@ pub enum Action {
     AddVariable,
     EditVariable,
     DeleteVariable,
+    AddConnection,
+    EditConnection,
+    DeleteConnection,
 }
 
 /// What a 403 on a write means.
 pub const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
 
-/// What a 403 on a variable write means.
-pub const VARIABLE_ROLE: &str = "Airflow says your role can't do this. Changing variables and connections needs the Op role or higher.";
+/// What a 403 on a variable or connection write means.
+pub const EDIT_ROLE: &str = "Airflow says your role can't do this. Changing variables and connections needs the Op role or higher.";
 
 impl Action {
     pub fn noun(self) -> &'static str {
@@ -28,22 +31,29 @@ impl Action {
             Action::Unpause => "unpause",
             Action::Trigger => "trigger",
             Action::Clear => "clear",
-            Action::AddVariable => "add",
-            Action::EditVariable => "save",
-            Action::DeleteVariable => "delete",
+            Action::AddVariable | Action::AddConnection => "add",
+            Action::EditVariable | Action::EditConnection => "save",
+            Action::DeleteVariable | Action::DeleteConnection => "delete",
         }
     }
 
-    pub fn is_variable(self) -> bool {
-        matches!(
-            self,
-            Action::AddVariable | Action::EditVariable | Action::DeleteVariable
-        )
+    /// What a variable or connection action changes, or `None` for a DAG action.
+    pub fn item(self) -> Option<Item> {
+        match self {
+            Action::AddVariable | Action::EditVariable | Action::DeleteVariable => {
+                Some(Item::Variable)
+            }
+            Action::AddConnection | Action::EditConnection | Action::DeleteConnection => {
+                Some(Item::Connection)
+            }
+            Action::Pause | Action::Unpause | Action::Trigger | Action::Clear => None,
+        }
     }
 }
 
 /// The action and target of a write request, or `None` for a read. The
-/// target is a DAG id, or the key for a variable write.
+/// target is a DAG id, the key of a variable write, or the id of a
+/// connection write.
 pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
     match key {
         RequestKey::SetPaused { dag_id, paused } => {
@@ -59,15 +69,24 @@ pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
         RequestKey::AddVariable { variable } => Some((Action::AddVariable, &variable.key)),
         RequestKey::EditVariable { opened, .. } => Some((Action::EditVariable, &opened.key)),
         RequestKey::DeleteVariable { opened } => Some((Action::DeleteVariable, &opened.key)),
+        RequestKey::AddConnection { connection } => {
+            Some((Action::AddConnection, &connection.connection_id))
+        }
+        RequestKey::EditConnection { opened, .. } => {
+            Some((Action::EditConnection, &opened.connection_id))
+        }
+        RequestKey::DeleteConnection { opened } => {
+            Some((Action::DeleteConnection, &opened.connection_id))
+        }
         _ => None,
     }
 }
 
 pub fn success_text(action: Action, dag_id: &str) -> String {
     match action {
-        Action::AddVariable => format!("Added {dag_id}."),
-        Action::EditVariable => format!("Saved {dag_id}."),
-        Action::DeleteVariable => format!("Deleted {dag_id}."),
+        Action::AddVariable | Action::AddConnection => format!("Added {dag_id}."),
+        Action::EditVariable | Action::EditConnection => format!("Saved {dag_id}."),
+        Action::DeleteVariable | Action::DeleteConnection => format!("Deleted {dag_id}."),
         Action::Pause => format!("Paused {dag_id}."),
         Action::Unpause => format!("Unpaused {dag_id}."),
         Action::Trigger => format!("Triggered {dag_id}."),
@@ -124,7 +143,11 @@ pub fn airflow_detail(error: &ClientError) -> Option<String> {
 pub fn shown_in_form(action: Action, error: &ClientError) -> bool {
     matches!(
         action,
-        Action::Trigger | Action::AddVariable | Action::EditVariable
+        Action::Trigger
+            | Action::AddVariable
+            | Action::EditVariable
+            | Action::AddConnection
+            | Action::EditConnection
     ) && matches!(
         error,
         ClientError::Http {
@@ -135,8 +158,8 @@ pub fn shown_in_form(action: Action, error: &ClientError) -> bool {
 }
 
 pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String {
-    if action.is_variable() {
-        return variable_failure_text(action, dag_id, error);
+    if action.item().is_some() {
+        return item_failure_text(action, dag_id, error);
     }
     match error {
         ClientError::Forbidden => ROLE.to_string(),
@@ -154,9 +177,9 @@ pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String
     }
 }
 
-fn variable_failure_text(action: Action, key: &str, error: &ClientError) -> String {
+fn item_failure_text(action: Action, key: &str, error: &ClientError) -> String {
     match error {
-        ClientError::Forbidden => VARIABLE_ROLE.to_string(),
+        ClientError::Forbidden => EDIT_ROLE.to_string(),
         ClientError::NotFound => format!("{key} no longer exists."),
         e if unknown_outcome(e) => format!(
             "Airflow did not answer. The change to {key} may or may not have happened. Reloading to check."
@@ -166,14 +189,18 @@ fn variable_failure_text(action: Action, key: &str, error: &ClientError) -> Stri
     }
 }
 
-/// Why a variable write was not sent. `Stop::Exists` is the add form's own error.
-pub fn stop_text(key: &str, write: VariableWrite, stop: &Stop) -> String {
+/// Why a variable or connection write was not sent. `Stop::Exists` is the
+/// add form's own error.
+pub fn stop_text(item: Item, key: &str, write: ItemWrite, stop: &Stop) -> String {
     let (verb, done) = match write {
-        VariableWrite::Deleted => ("deleting", "deleted"),
+        ItemWrite::Deleted => ("deleting", "deleted"),
         _ => ("saving", "saved"),
     };
     match stop {
-        Stop::Exists => format!("A variable named {key} already exists."),
+        Stop::Exists => match item {
+            Item::Variable => format!("A variable named {key} already exists."),
+            Item::Connection => format!("A connection named {key} already exists."),
+        },
         Stop::Changed => {
             format!("Someone changed {key} since you opened it. Nothing was {done}.")
         }
@@ -394,7 +421,7 @@ mod tests {
 
     #[test]
     fn variable_writes_have_their_own_words() {
-        use crate::services::instance::{Stop, VariableWrite};
+        use crate::services::instance::{Item, ItemWrite, Stop};
         let k = crate::airflow::types::Variable {
             key: "k".into(),
             value: Some("v".into()),
@@ -431,10 +458,10 @@ mod tests {
         ];
         for (key, action, toast, verb) in keys {
             assert_eq!(write_action(&key), Some((action, "k")));
-            assert!(action.is_variable());
+            assert_eq!(action.item(), Some(Item::Variable));
             assert_eq!(success_text(action, "k"), toast);
             let f = |e: ClientError| failure_text(action, "k", &e);
-            assert_eq!(f(ClientError::Forbidden), VARIABLE_ROLE);
+            assert_eq!(f(ClientError::Forbidden), EDIT_ROLE);
             assert_eq!(f(ClientError::NotFound), "k no longer exists.");
             assert_eq!(
                 f(ClientError::Timeout),
@@ -450,52 +477,125 @@ mod tests {
             );
         }
         assert_eq!(
-            VARIABLE_ROLE,
+            EDIT_ROLE,
             "Airflow says your role can't do this. Changing variables and connections needs the Op role or higher."
         );
-        assert!(!Action::Pause.is_variable());
+        assert_eq!(Action::Pause.item(), None);
         assert!(shown_in_form(Action::AddVariable, &http(400, "")));
         assert!(shown_in_form(Action::EditVariable, &http(409, "")));
         assert!(!shown_in_form(Action::DeleteVariable, &http(400, "")));
         assert!(!shown_in_form(Action::EditVariable, &http(500, "")));
 
-        let saved = VariableWrite::Saved;
-        let deleted = VariableWrite::Deleted;
+        let saved = ItemWrite::Saved;
+        let deleted = ItemWrite::Deleted;
+        let v = Item::Variable;
         assert_eq!(
-            stop_text("k", saved, &Stop::Changed),
+            stop_text(v, "k", saved, &Stop::Changed),
             "Someone changed k since you opened it. Nothing was saved."
         );
         assert_eq!(
-            stop_text("k", deleted, &Stop::Changed),
+            stop_text(v, "k", deleted, &Stop::Changed),
             "Someone changed k since you opened it. Nothing was deleted."
         );
         assert_eq!(
-            stop_text("k", saved, &Stop::Gone),
+            stop_text(v, "k", saved, &Stop::Gone),
             "k no longer exists. Nothing was saved."
         );
         assert_eq!(
-            stop_text("k", deleted, &Stop::Gone),
+            stop_text(v, "k", deleted, &Stop::Gone),
             "k no longer exists. Nothing was deleted."
         );
         let timeout = Stop::CheckFailed(ClientError::Timeout);
         assert_eq!(
-            stop_text("k", saved, &timeout),
+            stop_text(v, "k", saved, &timeout),
             format!(
                 "Couldn't check k before saving: {}. Nothing was saved.",
                 short_phrase(&ClientError::Timeout)
             )
         );
         assert_eq!(
-            stop_text("k", deleted, &timeout),
+            stop_text(v, "k", deleted, &timeout),
             format!(
                 "Couldn't check k before deleting: {}. Nothing was deleted.",
                 short_phrase(&ClientError::Timeout)
             )
         );
         assert_eq!(
-            stop_text("k", VariableWrite::Added, &Stop::Exists),
+            stop_text(v, "k", ItemWrite::Added, &Stop::Exists),
             "A variable named k already exists."
         );
+        assert_eq!(
+            stop_text(Item::Connection, "c", ItemWrite::Added, &Stop::Exists),
+            "A connection named c already exists."
+        );
+    }
+
+    #[test]
+    fn connection_writes_have_their_own_words() {
+        use crate::airflow::types::Connection;
+        use crate::services::instance::Item;
+        let c = Connection {
+            connection_id: "c".into(),
+            conn_type: "http".into(),
+            host: None,
+            schema: None,
+            login: None,
+            port: None,
+            description: None,
+            extra: None,
+        };
+        let keys = [
+            (
+                RequestKey::AddConnection {
+                    connection: crate::airflow::client::NewConnection {
+                        connection_id: "c".into(),
+                        conn_type: "http".into(),
+                        host: None,
+                        schema: None,
+                        login: None,
+                        port: None,
+                        password: None,
+                        description: None,
+                        extra: None,
+                    },
+                },
+                Action::AddConnection,
+                "Added c.",
+                "add",
+            ),
+            (
+                RequestKey::EditConnection {
+                    opened: c.clone(),
+                    edit: crate::airflow::client::ConnectionEdit { changes: vec![] },
+                },
+                Action::EditConnection,
+                "Saved c.",
+                "save",
+            ),
+            (
+                RequestKey::DeleteConnection { opened: c },
+                Action::DeleteConnection,
+                "Deleted c.",
+                "delete",
+            ),
+        ];
+        for (key, action, toast, verb) in keys {
+            assert_eq!(write_action(&key), Some((action, "c")));
+            assert_eq!(action.item(), Some(Item::Connection));
+            assert_eq!(action.noun(), verb);
+            assert_eq!(success_text(action, "c"), toast);
+            assert_eq!(
+                failure_text(action, "c", &ClientError::Forbidden),
+                EDIT_ROLE
+            );
+            assert_eq!(
+                failure_text(action, "c", &ClientError::NotFound),
+                "c no longer exists."
+            );
+        }
+        assert!(shown_in_form(Action::AddConnection, &http(409, "")));
+        assert!(shown_in_form(Action::EditConnection, &http(400, "")));
+        assert!(!shown_in_form(Action::DeleteConnection, &http(400, "")));
     }
 
     #[test]

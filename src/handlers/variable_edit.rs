@@ -16,14 +16,14 @@ use crate::logic::actions::{
     write_action,
 };
 use crate::logic::banner::short_phrase;
-use crate::logic::errors::variable_write;
+use crate::logic::errors::item_write;
 use crate::logic::secrets::should_hide;
 use crate::logic::text_box::TextBox;
 use crate::logic::varconn::one_line;
 use crate::logic::variable_edit::{check_key, edit, from_editor};
 use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
 use crate::model::{Dialog, Model, Toast};
-use crate::services::instance::{Request, RequestKey, Stop, VariableWrite};
+use crate::services::instance::{Item, ItemWrite, Request, RequestKey, Stop};
 
 const SLASH: &str = "airbud can't change a key with / in it. Use W.";
 
@@ -189,19 +189,19 @@ pub fn delete_key(model: &mut Model, key: KeyEvent) {
 
 /// Airflow made the change. The list reloads, and after an add or a save its
 /// cursor goes to the key.
-pub fn written(model: &mut Model, instance: usize, key: &str, write: VariableWrite) {
+pub fn written(model: &mut Model, instance: usize, key: &str, write: ItemWrite) {
     end_write(model, instance);
     if sent_this(model, instance, key) {
         model.ui.dialog = None;
     }
     let action = match write {
-        VariableWrite::Added => Action::AddVariable,
-        VariableWrite::Saved => Action::EditVariable,
-        VariableWrite::Deleted => Action::DeleteVariable,
+        ItemWrite::Added => Action::AddVariable,
+        ItemWrite::Saved => Action::EditVariable,
+        ItemWrite::Deleted => Action::DeleteVariable,
     };
     let text = placed(model, instance, success_text(action, &one_line(key)));
     model.ui.toasts.push(Toast::info(text));
-    if write != VariableWrite::Deleted && instance == model.selected {
+    if write != ItemWrite::Deleted && instance == model.selected {
         model.varconn.select_key = Some(key.to_string());
     }
     reload(model, instance);
@@ -210,10 +210,10 @@ pub fn written(model: &mut Model, instance: usize, key: &str, write: VariableWri
 /// The read before the write stopped it, so nothing was sent. An add whose
 /// key exists goes back to its form; anything else closes the dialog, toasts
 /// and reloads.
-pub fn stopped(model: &mut Model, instance: usize, key: &str, write: VariableWrite, stop: Stop) {
+pub fn stopped(model: &mut Model, instance: usize, key: &str, write: ItemWrite, stop: Stop) {
     end_write(model, instance);
     let open = sent_this(model, instance, key);
-    let text = stop_text(&one_line(key), write, &stop);
+    let text = stop_text(Item::Variable, &one_line(key), write, &stop);
     if stop == Stop::Exists {
         if open && let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog {
             d.stage = EditStage::Editing;
@@ -230,7 +230,13 @@ pub fn stopped(model: &mut Model, instance: usize, key: &str, write: VariableWri
     let text = placed(model, instance, text);
     match &stop {
         Stop::CheckFailed(error) => {
-            note_named_write_failure(model, instance, variable_write(write, key), error, text);
+            note_named_write_failure(
+                model,
+                instance,
+                item_write(Item::Variable, write, key),
+                error,
+                text,
+            );
         }
         _ => model.ui.toasts.push(Toast::error(text)),
     }
@@ -241,7 +247,9 @@ pub fn stopped(model: &mut Model, instance: usize, key: &str, write: VariableWri
 /// in the form when it is still open; anything else closes the dialog and
 /// toasts. It never sets the banner or `stale`.
 pub fn write_failed(model: &mut Model, instance: usize, request: &RequestKey, error: &ClientError) {
-    let Some((action, key)) = write_action(request).filter(|(a, _)| a.is_variable()) else {
+    let Some((action, key)) =
+        write_action(request).filter(|(a, _)| a.item() == Some(Item::Variable))
+    else {
         return;
     };
     end_write(model, instance);
@@ -534,7 +542,7 @@ mod tests {
     use crate::logic::banner::short_phrase;
     use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
     use crate::model::{Detail, Dialog, Model, Screen, Tab, ToastKind, WorkerCommand};
-    use crate::services::instance::{Request, RequestKey, ResponseBody, Stop, VariableWrite};
+    use crate::services::instance::{Item, ItemWrite, Request, RequestKey, ResponseBody, Stop};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn var(key: &str, value: &str, description: Option<&str>) -> Variable {
@@ -711,14 +719,25 @@ mod tests {
         writes(m)[0].1.key()
     }
 
-    fn answer_written(m: &mut Model, key: &str, write: VariableWrite) {
+    fn answer_written(m: &mut Model, key: &str, write: ItemWrite) {
         let key = key.into();
-        feed(m, 0, ResponseBody::VariableWritten { key, write });
+        let item = Item::Variable;
+        feed(m, 0, ResponseBody::ItemWritten { item, key, write });
     }
 
-    fn answer_stopped(m: &mut Model, key: &str, write: VariableWrite, stop: Stop) {
+    fn answer_stopped(m: &mut Model, key: &str, write: ItemWrite, stop: Stop) {
         let key = key.into();
-        feed(m, 0, ResponseBody::VariableStopped { key, write, stop });
+        let item = Item::Variable;
+        feed(
+            m,
+            0,
+            ResponseBody::ItemStopped {
+                item,
+                key,
+                write,
+                stop,
+            },
+        );
     }
 
     fn answer_failed(m: &mut Model, request: RequestKey, error: ClientError) {
@@ -1151,7 +1170,7 @@ mod tests {
     #[test]
     fn a_save_toasts_reloads_and_selects_the_key() {
         let mut m = sent_save();
-        answer_written(&mut m, "write_a", VariableWrite::Saved);
+        answer_written(&mut m, "write_a", ItemWrite::Saved);
         assert_eq!(m.ui.dialog, None);
         assert_eq!(toasts(&m), info("Saved write_a."));
         assert_eq!(list_reloads(&m), [0]);
@@ -1164,7 +1183,7 @@ mod tests {
         assert_eq!(row(&m), 1, "a later list keeps the row number");
 
         let mut m = sent_add();
-        answer_written(&mut m, "write_new", VariableWrite::Added);
+        answer_written(&mut m, "write_new", ItemWrite::Added);
         assert_eq!(m.ui.dialog, None);
         assert_eq!(toasts(&m), info("Added write_new."));
         assert_eq!(list_reloads(&m), [0]);
@@ -1181,7 +1200,7 @@ mod tests {
         press(&mut m, KeyCode::Esc);
         assert_eq!(m.ui.dialog, None);
         assert!(m.instances[0].write_in_flight);
-        answer_written(&mut m, "write_a", VariableWrite::Saved);
+        answer_written(&mut m, "write_a", ItemWrite::Saved);
         assert_eq!(toasts(&m), info("Saved write_a."));
         assert_eq!(m.ui.dialog, None, "no dialog comes back");
         assert_eq!(list_reloads(&m), [0]);
@@ -1190,7 +1209,7 @@ mod tests {
         let mut m = sent_delete(0);
         press(&mut m, KeyCode::Esc);
         assert_eq!(m.ui.dialog, None);
-        answer_written(&mut m, "write_a", VariableWrite::Deleted);
+        answer_written(&mut m, "write_a", ItemWrite::Deleted);
         assert_eq!(toasts(&m), info("Deleted write_a."));
         assert_eq!(list_reloads(&m), [0]);
         assert!(!m.instances[0].write_in_flight);
@@ -1216,7 +1235,7 @@ mod tests {
     #[test]
     fn exists_goes_back_to_the_form_with_the_error() {
         let mut m = sent_add();
-        answer_stopped(&mut m, "write_new", VariableWrite::Added, Stop::Exists);
+        answer_stopped(&mut m, "write_new", ItemWrite::Added, Stop::Exists);
         let d = dialog(&m);
         assert_eq!(d.stage, EditStage::Editing);
         assert_eq!(
@@ -1234,7 +1253,7 @@ mod tests {
 
         let mut m = sent_add();
         press(&mut m, KeyCode::Esc);
-        answer_stopped(&mut m, "write_new", VariableWrite::Added, Stop::Exists);
+        answer_stopped(&mut m, "write_new", ItemWrite::Added, Stop::Exists);
         assert_eq!(m.ui.dialog, None);
         assert_eq!(
             toasts(&m),
@@ -1270,13 +1289,13 @@ mod tests {
             for (mut m, write, text, name) in [
                 (
                     sent_save(),
-                    VariableWrite::Saved,
+                    ItemWrite::Saved,
                     saved,
                     "saving variable write_a",
                 ),
                 (
                     sent_delete(0),
-                    VariableWrite::Deleted,
+                    ItemWrite::Deleted,
                     deleted,
                     "deleting variable write_a",
                 ),
@@ -1441,7 +1460,7 @@ mod tests {
         assert!(m.varconn.revealed);
         press(&mut m, KeyCode::Char('d'));
         press(&mut m, KeyCode::Char('y'));
-        answer_written(&mut m, "write_token", VariableWrite::Deleted);
+        answer_written(&mut m, "write_token", ItemWrite::Deleted);
         assert_eq!(toasts(&m), info("Deleted write_token."));
         assert_eq!(m.varconn.select_key, None);
         assert_eq!(list_reloads(&m), [0]);
@@ -1459,7 +1478,7 @@ mod tests {
         select(&mut m, 1);
         press(&mut m, KeyCode::Char('d'));
         press(&mut m, KeyCode::Char('y'));
-        answer_written(&mut m, "write_token", VariableWrite::Deleted);
+        answer_written(&mut m, "write_token", ItemWrite::Deleted);
         feed(&mut m, 0, ResponseBody::Variables(listed()[..1].to_vec()));
         assert_eq!(row(&m), 0, "the last row was deleted");
     }
@@ -1473,7 +1492,7 @@ mod tests {
         typed(&mut m, "2");
         ctrl(&mut m, 's');
         press(&mut m, KeyCode::Char('y'));
-        answer_written(&mut m, "write_a", VariableWrite::Saved);
+        answer_written(&mut m, "write_a", ItemWrite::Saved);
         let mut saved = listed();
         saved[0].value = Some("12".into());
         feed(&mut m, 0, ResponseBody::Variables(saved.clone()));
@@ -1485,7 +1504,7 @@ mod tests {
         press(&mut m, KeyCode::Char('d'));
         assert_eq!(delete_dialog(&m).opened, saved[0], "the fresh copy");
         press(&mut m, KeyCode::Char('y'));
-        answer_written(&mut m, "write_a", VariableWrite::Deleted);
+        answer_written(&mut m, "write_a", ItemWrite::Deleted);
         feed(&mut m, 0, ResponseBody::Variables(saved[1..].to_vec()));
         assert_eq!(m.varconn.detail, None);
         assert_eq!(row(&m), 0);
@@ -1498,7 +1517,7 @@ mod tests {
         crate::handlers::switch::switch_instance(&mut m, 1);
         m.outbox.clear();
         m.ui.toasts.clear();
-        answer_written(&mut m, "write_a", VariableWrite::Saved);
+        answer_written(&mut m, "write_a", ItemWrite::Saved);
         assert_eq!(toasts(&m), info("Saved write_a on demo."));
         assert!(list_reloads(&m).is_empty(), "other's list isn't demo's");
         assert_eq!(m.varconn.select_key, None);
@@ -1508,7 +1527,7 @@ mod tests {
     #[test]
     fn a_key_with_a_line_break_toasts_on_one_line() {
         let mut m = on_variables(false, false);
-        answer_written(&mut m, "write_a\nb", VariableWrite::Deleted);
+        answer_written(&mut m, "write_a\nb", ItemWrite::Deleted);
         assert_eq!(toasts(&m), info("Deleted write_a b."));
     }
 
