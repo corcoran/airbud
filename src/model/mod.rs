@@ -38,7 +38,9 @@ pub use errors::{ErrorEntry, ErrorLog};
 pub use log::LogState;
 pub use nav::{GridCursor, GridMove, Nav, Resume, RunCheck, Screen, Tab};
 pub use today::{TodayLoad, TodayState};
-pub use ui::{Dialog, LabelCache, Overlay, TerminalRequest, Toast, ToastKind, UiState};
+pub use ui::{
+    Dialog, LabelCache, Overlay, PauseDialog, TerminalRequest, Toast, ToastKind, UiState,
+};
 pub use varconn::{Detail, Loaded, VarConnState};
 pub use web::WebState;
 pub use week::{DayEntry, WeekState};
@@ -193,6 +195,9 @@ pub struct InstanceState {
     pub week: WeekState,
     /// What the DAG list shows under each failing DAG, by `(dag id, run id)`.
     pub failure_lines: HashMap<(String, String), FailureLine>,
+    /// A write to this instance has gone out and not answered yet. Another
+    /// write is refused until it does.
+    pub write_in_flight: bool,
 }
 
 /// One task instance of one run. An unmapped task has map index -1, as in Airflow.
@@ -1190,10 +1195,16 @@ impl Model {
     }
 
     fn send_selected(&mut self, request: Request) {
-        self.outbox.push(WorkerCommand::Send {
-            instance: self.selected,
-            request,
-        });
+        self.send_to(self.selected, request);
+    }
+
+    pub fn send_to(&mut self, instance: usize, request: Request) {
+        self.outbox.push(WorkerCommand::Send { instance, request });
+    }
+
+    /// Asks the selected instance for one DAG's details.
+    pub fn request_details(&mut self, dag_id: String) {
+        self.send_selected(Request::LoadDagDetails { dag_id });
     }
 
     /// Sends to the selected instance, behind anything asked for on screen.
@@ -1272,6 +1283,7 @@ impl InstanceState {
             today: TodayState::default(),
             week: WeekState::default(),
             failure_lines: HashMap::new(),
+            write_in_flight: false,
         }
     }
 

@@ -60,7 +60,9 @@ pub enum Dialog {
         selected: usize,
     },
     /// Every instance with its status. Enter switches to `selected`.
-    Instances { selected: usize },
+    Instances {
+        selected: usize,
+    },
     /// The local tags of one DAG. `input` is the name being typed after `a`.
     TagEdit {
         dag_id: String,
@@ -70,6 +72,23 @@ pub enum Dialog {
         selected: usize,
         input: Option<String>,
     },
+    Pause(PauseDialog),
+}
+
+/// Asks before pausing or unpausing one DAG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseDialog {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    pub dag_id: String,
+    /// True for pause, false for unpause. Set when the dialog opens: a refresh
+    /// that lands while it is open doesn't change what `y` sends.
+    pub pause: bool,
+    /// From the DAG's details. `None` until they have loaded.
+    pub catchup: Option<bool>,
+    /// The write has gone out. Only Esc works, and it only hides the dialog.
+    pub sending: bool,
 }
 
 /// A full-screen view over the details page, closed with Esc. What it shows

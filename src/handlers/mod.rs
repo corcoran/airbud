@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod cache;
 pub mod code;
 pub mod dag_filter;

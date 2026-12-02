@@ -52,6 +52,10 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::llm::on_written(model, text, &name);
             return;
         }
+        ResponseBody::PausedSet { dag } => {
+            crate::handlers::actions::paused_set(model, r.instance, *dag);
+            return;
+        }
         body => Response {
             instance: r.instance,
             body,
@@ -59,6 +63,13 @@ pub fn apply(model: &mut Model, r: Response) {
     };
     if let ResponseBody::Slow { request } = &r.body {
         crate::handlers::errors::note_slow(model, r.instance, request);
+        return;
+    }
+    // A write's failure is its own toast. It never reaches the banner or `stale`.
+    if let ResponseBody::Error { request, error } = &r.body
+        && crate::logic::actions::write_action(request).is_some()
+    {
+        crate::handlers::actions::write_failed(model, r.instance, request, error);
         return;
     }
     let selected = r.instance == model.selected;
@@ -238,7 +249,14 @@ pub fn apply(model: &mut Model, r: Response) {
                 | ResponseBody::WeekChanges { .. }
                 | ResponseBody::DayCounts { .. }
         );
+    let details_seen = match &r.body {
+        ResponseBody::DagDetails { details, .. } => Some((r.instance, details.clone())),
+        _ => None,
+    };
     let older_page = update_instance(model, r, background);
+    if let Some((instance, details)) = details_seen {
+        crate::handlers::actions::details_arrived(model, instance, &details);
+    }
     if let Some(ti) = ti_seen {
         crate::handlers::log::note_ti(model, &ti);
     }

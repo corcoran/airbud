@@ -12,6 +12,8 @@ pub struct KeyHint {
     pub label: &'static str,
     /// The sentence for `?`.
     pub help: &'static str,
+    /// The key changes something in Airflow. Read-only instances don't show it.
+    pub writes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +82,30 @@ impl ScreenKind {
 }
 
 const fn hint(keys: &'static str, label: &'static str, help: &'static str) -> KeyHint {
-    KeyHint { keys, label, help }
+    KeyHint {
+        keys,
+        label,
+        help,
+        writes: false,
+    }
+}
+
+const fn write_hint(keys: &'static str, label: &'static str, help: &'static str) -> KeyHint {
+    KeyHint {
+        keys,
+        label,
+        help,
+        writes: true,
+    }
+}
+
+/// `keys` without the write keys when the instance is read-only.
+pub fn shown(keys: Vec<KeyHint>, writable: bool) -> Vec<KeyHint> {
+    if writable {
+        keys
+    } else {
+        keys.into_iter().filter(|k| !k.writes).collect()
+    }
 }
 
 const HELP: KeyHint = hint("?", "help", "show or hide this help");
@@ -99,7 +124,7 @@ const TAIL: KeyHint = hint(
     "run tail_command to follow a running log in this terminal",
 );
 
-/// The keys of the screen on show. The log lists `t` only when the instance has a `tail_command`.
+/// The keys of the screen on show. The log lists `t` only when the instance has a `tail_command`, and a read-only instance lists no write key.
 pub fn shown_keys(model: &Model) -> Vec<KeyHint> {
     let kind = ScreenKind::of(model);
     let mut keys = screen_keys(kind, model.ui.vim_mode);
@@ -113,7 +138,8 @@ pub fn shown_keys(model: &Model) -> Vec<KeyHint> {
             .map_or(keys.len(), |i| i + 1);
         keys.insert(at, TAIL);
     }
-    keys
+    let writable = model.selected_instance().is_none_or(|i| !i.read_only);
+    shown(keys, writable)
 }
 
 /// The keys that work everywhere, the way back first among the ones that stay.
@@ -157,6 +183,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
     match kind {
         ScreenKind::DagList => vec![
             hint("⏎", "open", "open the DAG, or show an import error"),
+            write_hint("p", "pause", "pause or unpause the DAG"),
             WEB,
             COPY_FOR_LLM,
             hint(
@@ -187,6 +214,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ScreenKind::DagView => vec![
             hint("L", "log", "open the log of the task"),
             hint("⏎", "open", "show the task, or pick a mapped instance"),
+            write_hint("p", "pause", "pause or unpause the DAG"),
             hint(left_right, "run", "move between runs"),
             hint(up_down, "task", "move between tasks"),
             hint("c", "code", "show the DAG's source"),
@@ -538,6 +566,32 @@ mod tests {
                 hint.label
             );
         }
+    }
+
+    #[test]
+    fn p_is_a_write_key_on_the_list_and_the_dag_view() {
+        let list = screen_keys(ScreenKind::DagList, false);
+        assert_eq!(list[1].keys, "p");
+        assert!(list[1].writes);
+        let view = screen_keys(ScreenKind::DagView, false);
+        assert_eq!(view[2].keys, "p");
+        assert!(view[2].writes);
+        for kind in ALL {
+            for k in screen_keys(kind, false) {
+                let expected =
+                    k.keys == "p" && matches!(kind, ScreenKind::DagList | ScreenKind::DagView);
+                assert_eq!(k.writes, expected, "{kind:?} {}", k.keys);
+            }
+        }
+    }
+
+    #[test]
+    fn shown_drops_write_keys_only_when_not_writable() {
+        let keys = screen_keys(ScreenKind::DagList, false);
+        assert_eq!(shown(keys.clone(), true), keys);
+        let read_only = shown(keys.clone(), false);
+        assert_eq!(read_only.len(), keys.len() - 1);
+        assert!(read_only.iter().all(|k| !k.writes));
     }
 
     #[test]

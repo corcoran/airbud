@@ -9,7 +9,7 @@ use ratatui::{
 use crate::logic::banner::instance_status;
 use crate::logic::format::short_duration;
 use crate::logic::keys::{HelpLine, ScreenKind, help_lines, help_rows, shown_keys};
-use crate::model::{Dialog, Model};
+use crate::model::{Dialog, Model, PauseDialog};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
 
@@ -51,6 +51,7 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
             selected,
             input,
         } => render_tag_edit(f, area, dag_id, from_dag, tags, *selected, input.as_deref()),
+        Dialog::Pause(d) => render_pause(f, area, d),
     }
 }
 
@@ -247,6 +248,69 @@ fn render_tag_edit(
     );
 }
 
+/// The pause dialog's bottom hint. The keys box shows it too, trimmed.
+pub fn pause_hint(d: &PauseDialog) -> String {
+    let verb = if d.pause { "pause" } else { "unpause" };
+    if d.sending {
+        " Esc hides this ".to_string()
+    } else if d.production {
+        format!(" y {verb}   any other key cancels ")
+    } else {
+        format!(" y or ⏎ {verb}   Esc cancel ")
+    }
+}
+
+fn render_pause(f: &mut Frame, area: Rect, d: &PauseDialog) {
+    let (verb, name) = if d.production {
+        (
+            if d.pause { "Pause" } else { "Unpause" },
+            d.instance_name.to_uppercase(),
+        )
+    } else {
+        (
+            if d.pause { "Pause" } else { "Unpause" },
+            d.instance_name.clone(),
+        )
+    };
+    let mut lines = vec![
+        Line::from(format!(" {verb} {}?", d.dag_id)),
+        Line::default(),
+    ];
+    if d.pause {
+        lines.push(Line::from(" No new runs start while it is paused."));
+        lines.push(Line::from(" Runs already going will finish."));
+    } else {
+        lines.push(Line::from(" Airflow starts scheduling it again."));
+        if d.catchup == Some(true) {
+            lines.push(Line::from(
+                " Catchup is on. Airflow may start a run for every interval it missed while paused.",
+            ));
+        }
+    }
+    if d.sending {
+        lines.push(Line::default());
+        lines.push(Line::from(" Sending…"));
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 72).min(area.width);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let rows: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner)).sum();
+    let rect = centered(area, width, rows + 2);
+    let hint = pause_hint(d);
+    let mut block = frame(&format!("{verb} on {name}"), &hint);
+    if d.production {
+        block = block
+            .border_style(theme::PRODUCTION)
+            .title_style(theme::PRODUCTION);
+    }
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        rect,
+    );
+}
+
 /// The help for the screen under it, inside the main box. It scrolls when it is taller than the room.
 pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
     let area = Block::bordered().inner(area);
@@ -310,6 +374,77 @@ mod tests {
                     .map(|at| (row[..at].chars().count() as u16, y))
             })
             .unwrap_or_else(|| panic!("{needle:?} not drawn"))
+    }
+
+    fn pause_dialog(production: bool, pause: bool, catchup: Option<bool>, sending: bool) -> Dialog {
+        Dialog::Pause(crate::model::PauseDialog {
+            instance: 0,
+            instance_name: "demo-prod".into(),
+            production,
+            dag_id: "weather_daily".into(),
+            pause,
+            catchup,
+            sending,
+        })
+    }
+
+    #[test]
+    fn a_production_pause_dialog_is_red_and_names_the_instance_in_capitals() {
+        let d = pause_dialog(true, true, None, false);
+        let b = render_to_buffer(90, 14, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(90, 14, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Pause on DEMO-PROD"), "{out}");
+        assert!(out.contains("Pause weather_daily?"), "{out}");
+        assert!(
+            out.contains("No new runs start while it is paused."),
+            "{out}"
+        );
+        assert!(out.contains("Runs already going will finish."), "{out}");
+        assert!(out.contains("y pause   any other key cancels"), "{out}");
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let (x, y) = find(&b, "Pause on");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn a_plain_pause_dialog_uses_the_normal_frame() {
+        let d = pause_dialog(false, true, None, false);
+        let b = render_to_buffer(90, 14, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(90, 14, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Pause on demo-prod"), "{out}");
+        assert!(out.contains("y or ⏎ pause   Esc cancel"), "{out}");
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Cyan);
+    }
+
+    #[test]
+    fn unpause_warns_when_catchup_is_on() {
+        const WARN: &str = "Catchup is on.";
+        let draw = |catchup| {
+            let d = pause_dialog(false, false, catchup, false);
+            render_to_string(100, 14, |f| render_dialog(f, f.area(), &d))
+        };
+        let on = draw(Some(true));
+        assert!(on.contains("Unpause on demo-prod"), "{on}");
+        assert!(on.contains("Unpause weather_daily?"), "{on}");
+        assert!(on.contains("Airflow starts scheduling it again."), "{on}");
+        assert!(on.contains(WARN), "{on}");
+        assert!(on.contains("y or ⏎ unpause"), "{on}");
+        for off in [Some(false), None] {
+            let out = draw(off);
+            assert!(out.contains("Airflow starts scheduling it again."), "{out}");
+            assert!(!out.contains(WARN), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_sending_dialog_says_sending_and_only_esc() {
+        let d = pause_dialog(true, true, None, true);
+        let out = render_to_string(90, 14, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Sending…"), "{out}");
+        assert!(out.contains("Esc hides this"), "{out}");
+        assert!(!out.contains("any other key"), "{out}");
     }
 
     #[test]

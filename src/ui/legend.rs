@@ -16,33 +16,34 @@ pub fn key_rows(terminal_height: u16) -> u16 {
 }
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let text = if model.typing_in() == Some(TypingIn::Dags) {
-        "⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear"
+    let text: std::borrow::Cow<str> = if model.typing_in() == Some(TypingIn::Dags) {
+        "⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear".into()
     } else if model.typing_in() == Some(TypingIn::Log) {
-        "⏎ keep  Esc cancel  Ctrl-u clear"
+        "⏎ keep  Esc cancel  Ctrl-u clear".into()
     } else if let Some(overlay) = &model.ui.overlay {
         match overlay {
-            Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close",
-            Overlay::Xcom { .. } => "⏎ show value  ↑↓ move  Esc close",
-            Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back",
-            Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close",
+            Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close".into(),
+            Overlay::Xcom { .. } => "⏎ show value  ↑↓ move  Esc close".into(),
+            Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back".into(),
+            Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close".into(),
         }
     } else if model.list_focused()
         && model.ui.dialog.is_none()
         && matches!(model.nav.current(), Screen::DagDetails { .. })
     {
         if model.ui.vim_mode {
-            "⏎ pick  ↑↓/jk move  PgUp/PgDn page  Tab/Esc back"
+            "⏎ pick  ↑↓/jk move  PgUp/PgDn page  Tab/Esc back".into()
         } else {
-            "⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back"
+            "⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back".into()
         }
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
-            Dialog::Text { .. } => "Esc close  ↑↓ scroll",
-            Dialog::TagList { .. } => "⏎ filter  ↑↓ move  Esc close",
-            Dialog::Instances { .. } => "⏎ switch  ↑↓ move  Esc close",
-            Dialog::TagEdit { input: Some(_), .. } => "⏎ add  Esc cancel",
-            Dialog::TagEdit { .. } => "a add  d remove  ↑↓ move  Esc save",
+            Dialog::Text { .. } => "Esc close  ↑↓ scroll".into(),
+            Dialog::TagList { .. } => "⏎ filter  ↑↓ move  Esc close".into(),
+            Dialog::Instances { .. } => "⏎ switch  ↑↓ move  Esc close".into(),
+            Dialog::TagEdit { input: Some(_), .. } => "⏎ add  Esc cancel".into(),
+            Dialog::TagEdit { .. } => "a add  d remove  ↑↓ move  Esc save".into(),
+            Dialog::Pause(d) => crate::ui::dialogs::pause_hint(d).trim().to_string().into(),
         }
     } else {
         let kind = ScreenKind::of(model);
@@ -73,7 +74,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         f.render_widget(Paragraph::new(lines), area);
         return;
     };
-    f.render_widget(Paragraph::new(Line::styled(text, theme::SECONDARY)), area);
+    f.render_widget(
+        Paragraph::new(Line::styled(text.into_owned(), theme::SECONDARY)),
+        area,
+    );
 }
 
 #[cfg(test)]
@@ -190,7 +194,16 @@ mod tests {
         for tab in [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections] {
             m.nav.set_tab(tab);
             let rows = keys_box(&m, 80, 24);
-            assert!(rows[0].contains("W web UI"), "{tab:?} {rows:?}");
+            // On the DAG list `p pause` sits before it and takes its room at 80 columns.
+            let key = if tab == Tab::Dags {
+                "p pause"
+            } else {
+                "W web UI"
+            };
+            assert!(rows[0].contains(key), "{tab:?} {rows:?}");
+            if tab == Tab::Dags {
+                assert!(keys_box(&m, 100, 24)[0].contains("W web UI"));
+            }
         }
     }
 
@@ -294,7 +307,7 @@ mod tests {
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);
         assert!(
-            rows[0].starts_with("⏎ open  W web UI  Y copy for LLM  / search"),
+            rows[0].starts_with("⏎ open  p pause  W web UI  Y copy for LLM"),
             "{rows:?}"
         );
     }
@@ -310,5 +323,23 @@ mod tests {
         m.ui.startup_forced = true;
         assert_eq!(handle_key(&mut m, esc), KeyOutcome::Continue);
         assert!(!m.ui.startup_forced);
+    }
+
+    fn read_only_model(read_only: bool) -> Model {
+        let mut m = model();
+        m.instances[0].read_only = read_only;
+        m
+    }
+
+    #[test]
+    fn read_only_hides_p_from_the_keys_box_and_help() {
+        for (read_only, shown) in [(true, false), (false, true)] {
+            let mut m = read_only_model(read_only);
+            let keys = keys_box(&m, 120, 24).join(" ");
+            assert_eq!(keys.contains("p pause"), shown, "{keys}");
+            m.nav.push(crate::model::Screen::Help);
+            let out = render_to_string(100, 30, |f| crate::ui::render(f, &m));
+            assert_eq!(out.contains("pause or unpause"), shown, "{out}");
+        }
     }
 }

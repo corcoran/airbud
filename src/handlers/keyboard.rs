@@ -4,7 +4,7 @@ use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
 use crate::handlers::{
-    code, dag_filter, details, llm, log, login, search, today, varconn, web, week,
+    actions, code, dag_filter, details, llm, log, login, search, today, varconn, web, week,
 };
 use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
@@ -24,6 +24,12 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     if ctrl && key.code == KeyCode::Char('c') {
         return KeyOutcome::Quit;
+    }
+    // A pause dialog judges every key with its modifiers, before the Ctrl
+    // mapping and `second_g` below change or drop it
+    if matches!(model.ui.dialog, Some(Dialog::Pause(_))) {
+        actions::pause_key(model, key);
+        return KeyOutcome::Continue;
     }
     // An open search box goes first: the Ctrl mapping and `second_g`
     // below would eat its Ctrl-U, Ctrl-W and `g`
@@ -107,11 +113,11 @@ fn handle_plain_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
 /// key drops it. The tag editor's name field takes `g` as text.
 fn second_g(model: &mut Model, key: KeyEvent) -> Option<KeyEvent> {
     let waiting = std::mem::take(&mut model.ui.pending_g);
-    let typing = matches!(
+    let takes_g = matches!(
         model.ui.dialog,
         Some(Dialog::TagEdit { input: Some(_), .. })
     );
-    if key.code != KeyCode::Char('g') || key.modifiers.contains(KeyModifiers::ALT) || typing {
+    if key.code != KeyCode::Char('g') || key.modifiers.contains(KeyModifiers::ALT) || takes_g {
         return Some(key);
     }
     if waiting {
@@ -200,6 +206,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('c') if in_details => code::open(model),
         KeyCode::Char('L') if in_details => log::open(model),
         KeyCode::Char('Y') if list_active || in_details => llm::start(model),
+        KeyCode::Char('p') if list_active || in_details => actions::open_pause(model),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -408,7 +415,8 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
         Some(Dialog::Instances { .. }) => instances_key(model, code),
         Some(Dialog::TagList { .. }) => tag_list_key(model, code),
         Some(Dialog::TagEdit { .. }) => tag_edit_key(model, code),
-        None => {}
+        // `handle_key` gives a pause dialog its keys first
+        Some(Dialog::Pause(_)) | None => {}
     }
 }
 
@@ -2506,5 +2514,94 @@ mod tests {
             "the parked Week moved too: {:?}",
             m.nav.base()
         );
+    }
+
+    /// `loaded` with instance `a` connected.
+    fn connected(vim: bool) -> Model {
+        let mut m = loaded(vim);
+        m.instances[0].status = InstanceStatus::Ok {
+            dag_count: 4,
+            version: "2.10.5".into(),
+        };
+        m
+    }
+
+    fn pause_dialog_dag(m: &Model) -> Option<&str> {
+        match &m.ui.dialog {
+            Some(Dialog::Pause(d)) => Some(d.dag_id.as_str()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn p_reaches_the_pause_handler_on_the_list_and_the_dag_view() {
+        let mut m = connected(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Char('p'));
+        assert_eq!(pause_dialog_dag(&m), Some("a2"));
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Continue);
+        assert_eq!(pause_dialog_dag(&m), Some("a2"), "the dialog has the keys");
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.ui.dialog, None);
+
+        press(&mut m, KeyCode::Enter);
+        assert!(matches!(m.nav.base(), Screen::DagDetails { dag_id, .. } if dag_id == "a2"));
+        m.outbox.clear();
+        press(&mut m, KeyCode::Char('p'));
+        assert_eq!(pause_dialog_dag(&m), Some("a2"));
+        press(&mut m, KeyCode::Char('y'));
+        assert!(
+            matches!(
+                sent(&m).as_slice(),
+                [Request::SetPaused { dag_id, paused: true }] if dag_id == "a2"
+            ),
+            "{:?}",
+            sent(&m)
+        );
+    }
+
+    #[test]
+    fn y_with_a_modifier_never_confirms_a_pause() {
+        let with = |code, modifiers| KeyEvent::new(code, modifiers);
+        for modifiers in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            let mut m = connected(false);
+            m.instances[0].production = true;
+            press(&mut m, KeyCode::Char('p'));
+            handle_key(&mut m, with(KeyCode::Char('y'), modifiers));
+            assert_eq!(m.ui.dialog, None, "{modifiers:?} cancels on production");
+            assert!(sent(&m).is_empty(), "{modifiers:?}");
+
+            let mut m = connected(false);
+            press(&mut m, KeyCode::Char('p'));
+            for code in [KeyCode::Char('y'), KeyCode::Enter] {
+                handle_key(&mut m, with(code, modifiers));
+            }
+            assert!(sent(&m).is_empty(), "{modifiers:?} does nothing elsewhere");
+            assert!(pause_dialog_dag(&m).is_some(), "{modifiers:?}");
+        }
+        let mut m = connected(false);
+        m.instances[0].production = true;
+        press(&mut m, KeyCode::Char('p'));
+        press(&mut m, KeyCode::Char('y'));
+        assert!(
+            matches!(
+                sent(&m).as_slice(),
+                [Request::SetPaused { paused: true, .. }]
+            ),
+            "{:?}",
+            sent(&m)
+        );
+    }
+
+    #[test]
+    fn g_cancels_a_production_pause_dialog() {
+        let mut m = connected(false);
+        m.instances[0].production = true;
+        press(&mut m, KeyCode::Char('p'));
+        assert!(pause_dialog_dag(&m).is_some());
+        press(&mut m, KeyCode::Char('g'));
+        assert_eq!(m.ui.dialog, None);
+        press(&mut m, KeyCode::Char('y'));
+        assert!(sent(&m).is_empty());
     }
 }
