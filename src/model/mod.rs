@@ -1138,8 +1138,9 @@ impl Model {
             .and_then(|i| i.details.get_mut(dag_id))
     }
 
-    /// Asks for the runs before the oldest loaded one. Does nothing while an
-    /// earlier ask is unanswered or once the history has ended.
+    /// Asks for the runs before the earliest loaded logical date. Pages go by
+    /// logical date, and the run shown last need not have the earliest one.
+    /// Does nothing while an earlier ask is unanswered or once the history has ended.
     pub fn request_older_runs(&mut self, dag_id: &str) {
         let limit = self.run_limit(dag_id);
         let Some(state) = self
@@ -1152,7 +1153,7 @@ impl Model {
         if state.older_pending.is_some() || state.history_end {
             return;
         }
-        let Some(before) = state.runs.last().and_then(|r| r.logical_date) else {
+        let Some(before) = state.runs.iter().filter_map(|r| r.logical_date).min() else {
             return;
         };
         state.older_pending = Some(before);

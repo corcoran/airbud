@@ -41,8 +41,10 @@ pub fn run_time(run: &DagRun) -> Option<DateTime<Utc>> {
     scheduled.or(run.logical_date).or(run.start_date)
 }
 
-fn sort_newest_first(runs: &mut [DagRun]) {
-    runs.sort_by_key(|r| std::cmp::Reverse((r.logical_date, r.start_date)));
+/// Newest first by [`run_time`]. Airflow's own order, the logical date, puts a
+/// scheduled run one interval before it ran, below the manual runs of that interval.
+pub fn sort_newest_first(runs: &mut [DagRun]) {
+    runs.sort_by_key(|r| std::cmp::Reverse((run_time(r), r.start_date)));
 }
 
 #[cfg(test)]
@@ -109,6 +111,68 @@ mod tests {
         );
         assert_eq!(ids(&recent, "a"), ["r1"]);
         assert_eq!(ids(&recent, "b"), ["r1"]);
+    }
+
+    /// A run of a monthly DAG. Airflow gives a manual run the last finished
+    /// interval, so its interval ends before its logical date.
+    fn monthly(id: &str, run_type: &str, logical: &str, interval_end: &str) -> DagRun {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "m", "dag_run_id": id, "run_type": run_type, "state": "success",
+            "logical_date": logical, "data_interval_end": interval_end,
+        }))
+        .unwrap()
+    }
+
+    fn monthly_runs() -> Vec<DagRun> {
+        vec![
+            monthly(
+                "manual_1120",
+                "manual",
+                "2026-11-20T14:00:00Z",
+                "2026-11-02T10:00:00Z",
+            ),
+            monthly(
+                "manual_1125",
+                "manual",
+                "2026-11-25T14:00:00Z",
+                "2026-11-02T10:00:00Z",
+            ),
+            monthly(
+                "scheduled_1102",
+                "scheduled",
+                "2026-11-02T10:00:00Z",
+                "2026-12-02T10:00:00Z",
+            ),
+            monthly(
+                "scheduled_1002",
+                "scheduled",
+                "2026-10-02T10:00:00Z",
+                "2026-11-02T10:00:00Z",
+            ),
+        ]
+    }
+
+    #[test]
+    fn runs_are_ordered_by_the_time_they_are_shown_at() {
+        let mut runs = Vec::new();
+        merge_runs(&mut runs, monthly_runs());
+        let ids: Vec<&str> = runs.iter().map(|r| r.dag_run_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "scheduled_1102",
+                "manual_1125",
+                "manual_1120",
+                "scheduled_1002"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cap_keeps_a_scheduled_run_that_ran_after_manual_ones() {
+        let mut recent = HashMap::new();
+        merge_recent(&mut recent, monthly_runs(), 2);
+        assert_eq!(ids(&recent, "m"), ["scheduled_1102", "manual_1125"]);
     }
 
     #[test]

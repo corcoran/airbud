@@ -1628,6 +1628,56 @@ mod tests {
     }
 
     #[test]
+    fn older_runs_are_asked_for_before_the_earliest_logical_date() {
+        let mut m = loaded(false);
+        m.ui.width = 22 + 6 * 3;
+        press(&mut m, KeyCode::Enter);
+        feed(&mut m, a1_details());
+        let run = |id: &str, run_type: &str, logical: &str, end: &str| {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "a1", "dag_run_id": id, "run_type": run_type, "state": "success",
+                "logical_date": logical, "data_interval_end": end,
+            }))
+            .unwrap()
+        };
+        // The manual run is shown last, but the scheduled run has the earlier logical date
+        let runs = vec![
+            run(
+                "r22",
+                "scheduled",
+                "2026-11-21T06:00:00Z",
+                "2026-11-22T06:00:00Z",
+            ),
+            run(
+                "manual",
+                "manual",
+                "2026-11-20T12:00:00Z",
+                "2026-11-20T06:00:00Z",
+            ),
+            run(
+                "r21",
+                "scheduled",
+                "2026-11-20T06:00:00Z",
+                "2026-11-21T06:00:00Z",
+            ),
+        ];
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "a1".into(),
+                runs,
+            },
+        );
+        m.outbox.clear();
+        press(&mut m, KeyCode::Down);
+        for _ in 0..5 {
+            press(&mut m, KeyCode::Left);
+        }
+        let earliest = "2026-11-20T06:00:00Z".parse().unwrap();
+        assert_eq!(older_requests(&m), vec![(Some(earliest), 8)]);
+    }
+
+    #[test]
     fn an_empty_or_short_reply_ends_the_history_for_good() {
         for reply in [0, 3] {
             let mut m = grid(false);
