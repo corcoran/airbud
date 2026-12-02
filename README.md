@@ -226,6 +226,8 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | Key | Does |
 |---|---|
 | `Enter` | Open the DAG, or show an import error |
+| `p` | Pause or unpause the DAG |
+| `t` | Trigger a run of the DAG |
 | `/` | Filter DAGs by name (fuzzy) or by words in the description, best match first. `Enter` keeps it, `Esc` clears |
 | `W` | Open this page in the Airflow web UI |
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
@@ -243,6 +245,8 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 |---|---|
 | `L` | Log of the selected task |
 | `Enter` | Show the task, or pick a mapped task's instance |
+| `p` | Pause or unpause the DAG |
+| `t` | Trigger a run of the DAG |
 | `←` `→` | Move between runs |
 | `↑` `↓` | Move between tasks (the top row is the run itself) |
 | `c` | Deployed source code |
@@ -324,7 +328,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG. Clear and trigger are coming. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG and `t` triggers a run. Clear is coming. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.
