@@ -24,11 +24,24 @@ until health=$(curl -fsu admin:admin "$URL/api/v1/health" 2>/dev/null) &&
 done
 echo "Scheduler is healthy."
 
+# Prints the files in dags/ that Airflow has not reported yet. A file shows up
+# as the fileloc of its DAGs, or as an import error when it fails to load.
+unparsed() {
+  local seen
+  seen=$({
+    curl -fsu admin:admin "$URL/api/v1/dags?limit=100" |
+      jq -r '.dags[].fileloc | split("/") | last'
+    curl -fsu admin:admin "$URL/api/v1/importErrors?limit=100" |
+      jq -r '.import_errors[].filename | split("/") | last'
+  } | sort -u)
+  comm -23 <(cd dags && printf '%s\n' *.py | sort) <(printf '%s\n' "$seen")
+}
+
 echo "Waiting for the DAG files to be parsed..."
 deadline=$((SECONDS + 120))
-until [[ "$(curl -fsu admin:admin "$URL/api/v1/dags?limit=100" | jq '.total_entries')" -ge 21 ]]; do
+until missing=$(unparsed) && [[ -z "$missing" ]]; do
   if ((SECONDS >= deadline)); then
-    echo "ERROR: fewer than 21 DAGs after 120 s." >&2
+    echo "ERROR: Airflow has not parsed these DAG files after 120 s: ${missing//$'\n'/ }" >&2
     exit 1
   fi
   sleep 3

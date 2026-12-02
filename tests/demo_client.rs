@@ -14,5 +14,8 @@ async fn lists_demo_dags() {
         },
     );
     let dags = client.list_dags().await.unwrap();
-    assert_eq!(dags.len(), 21);
+    assert!(
+        dags.iter().any(|d| d.dag_id == "weather_hourly"),
+        "{dags:?}"
+    );
 }

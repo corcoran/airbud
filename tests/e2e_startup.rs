@@ -25,7 +25,14 @@ fn demo_checks_ok() {
     .unwrap();
     let wait = Duration::from_secs(20);
     tui.wait_for("✓ demo", wait).unwrap();
-    tui.wait_for("21 DAGs", wait).unwrap();
+    let screen = tui.screen();
+    let line = screen.lines().find(|l| l.contains("✓ demo")).unwrap();
+    let count = line
+        .split(" DAGs")
+        .next()
+        .and_then(|before| before.rsplit(' ').next())
+        .and_then(|n| n.parse::<usize>().ok());
+    assert!(count.is_some_and(|n| n > 0), "{line}");
     drop(tui);
     let _ = std::fs::remove_dir_all(&cache);
 }

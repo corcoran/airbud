@@ -89,7 +89,7 @@ Compare `demo/.run/shots/before.png` and `after.png` for the intended change and
 
 ## Seeded data
 
-The demo has 21 DAGs (and one broken file) on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
+The demo runs on Airflow 2.10.1 with 14 days of history written straight into Postgres, plus the log files for each task. The scheduler also runs the live DAGs, so the "now" part of the Today tab has real activity.
 
 | DAG | What it shows |
 |---|---|
