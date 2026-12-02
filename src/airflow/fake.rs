@@ -5,7 +5,7 @@ use async_trait::async_trait;
 
 use super::client::{
     AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, RunQuery, TiKey, Trigger,
-    WebLogin,
+    VariableEdit, WebLogin,
 };
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -45,6 +45,7 @@ struct State {
     dag_warnings: Canned<Vec<DagWarning>>,
     event_logs: Canned<Vec<EventLog>>,
     list_variables: Canned<Vec<Variable>>,
+    variable: Canned<Variable>,
     list_connections: Canned<Vec<Connection>>,
     connection: Canned<Connection>,
     web_login: Canned<WebLogin>,
@@ -92,6 +93,7 @@ setters! {
     set_dag_warnings => dag_warnings: Vec<DagWarning>,
     set_event_logs => event_logs: Vec<EventLog>,
     set_list_variables => list_variables: Vec<Variable>,
+    set_variable => variable: Variable,
     set_list_connections => list_connections: Vec<Connection>,
     set_connection => connection: Connection,
     set_web_login => web_login: WebLogin,
@@ -344,6 +346,10 @@ impl AirflowClient for FakeClient {
         self.record("list_variables".into(), |s| &s.list_variables)
     }
 
+    async fn variable(&self, key: &str) -> Result<Variable, ClientError> {
+        self.record(format!("variable key={key}"), |s| &s.variable)
+    }
+
     async fn list_connections(&self) -> Result<Vec<Connection>, ClientError> {
         self.record("list_connections".into(), |s| &s.list_connections)
     }
@@ -364,6 +370,9 @@ pub struct FakeWriter {
     set_paused: Mutex<Option<Result<Dag, ClientError>>>,
     trigger: Mutex<Option<Result<DagRun, ClientError>>>,
     clear: Mutex<Option<Result<Vec<TiRef>, ClientError>>>,
+    add_variable: Mutex<Option<Result<(), ClientError>>>,
+    edit_variable: Mutex<Option<Result<(), ClientError>>>,
+    delete_variable: Mutex<Option<Result<(), ClientError>>>,
 }
 
 impl FakeWriter {
@@ -377,6 +386,18 @@ impl FakeWriter {
 
     pub fn answer_trigger(&self, result: Result<DagRun, ClientError>) {
         *self.trigger.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_add_variable(&self, result: Result<(), ClientError>) {
+        *self.add_variable.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_edit_variable(&self, result: Result<(), ClientError>) {
+        *self.edit_variable.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_delete_variable(&self, result: Result<(), ClientError>) {
+        *self.delete_variable.lock().unwrap() = Some(result);
     }
 
     /// Every call so far, oldest first, as `"method arg=value …"`.
@@ -434,6 +455,50 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for trigger".into(),
+            )),
+        }
+    }
+
+    async fn add_variable(&self, variable: &Variable) -> Result<(), ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("add_variable key={}", variable.key));
+        match &*self.add_variable.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for add_variable".into(),
+            )),
+        }
+    }
+
+    async fn edit_variable(&self, key: &str, edit: &VariableEdit) -> Result<(), ClientError> {
+        let description = if edit.description.is_some() {
+            "changed"
+        } else {
+            "none"
+        };
+        self.calls.lock().unwrap().push(format!(
+            "edit_variable key={key} value_changed={} description={description}",
+            edit.value_changed
+        ));
+        match &*self.edit_variable.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for edit_variable".into(),
+            )),
+        }
+    }
+
+    async fn delete_variable(&self, key: &str) -> Result<(), ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("delete_variable key={key}"));
+        match &*self.delete_variable.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for delete_variable".into(),
             )),
         }
     }

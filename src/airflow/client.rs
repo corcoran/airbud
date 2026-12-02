@@ -178,6 +178,12 @@ pub trait AirflowWriter: Send + Sync {
         dry_run: bool,
     ) -> Result<Vec<TiRef>, ClientError>;
     async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError>;
+    /// Refused unsent when the key is empty or holds `/`.
+    async fn add_variable(&self, variable: &Variable) -> Result<(), ClientError>;
+    /// Refused unsent when the key is empty or holds `/`, or when the edit
+    /// changes nothing.
+    async fn edit_variable(&self, key: &str, edit: &VariableEdit) -> Result<(), ClientError>;
+    async fn delete_variable(&self, key: &str) -> Result<(), ClientError>;
 }
 
 /// What a clear covers, always inside one run. No task means every task of
@@ -219,7 +225,7 @@ impl Trigger {
 
 /// A change to one variable. `value` is always sent. `description` is `Some`
 /// only when it changed, and `Some("")` empties it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VariableEdit {
     pub value: String,
     pub value_changed: bool,
@@ -269,6 +275,7 @@ pub trait AirflowClient: Send + Sync {
     async fn dag_warnings(&self, dag_id: &str) -> Result<Vec<DagWarning>, ClientError>;
     async fn event_logs(&self, dag_id: &str, limit: u32) -> Result<Vec<EventLog>, ClientError>;
     async fn list_variables(&self) -> Result<Vec<Variable>, ClientError>;
+    async fn variable(&self, key: &str) -> Result<Variable, ClientError>;
     async fn list_connections(&self) -> Result<Vec<Connection>, ClientError>;
     async fn connection(&self, id: &str) -> Result<Connection, ClientError>;
     /// A fresh login link for the web UI. Only MWAA has one.

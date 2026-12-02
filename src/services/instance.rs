@@ -60,11 +60,13 @@
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
 //! - `SetPaused` answers one `PausedSet`, `Trigger` one `Triggered`, and
-//!   `Clear` one `ClearPreview` or `Cleared`. None is ever retried or run
+//!   `Clear` one `ClearPreview` or `Cleared`. `AddVariable`, `EditVariable`
+//!   and `DeleteVariable` read the variable first and answer one
+//!   `VariableWritten` or `VariableStopped`. None is ever retried or run
 //!   again. A write sent in the background lane runs in the foreground. A
 //!   write's key holds everything it sends, so the same change asked twice is
-//!   sent once and two different changes never share a request. A worker with no writer
-//!   answers `Error` with `NotAllowed` and calls nothing.
+//!   sent once and two different changes never share a request. A worker with
+//!   no writer answers `Error` with `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
 //!   always before its answer. A background request no foreground ask joined
@@ -181,6 +183,24 @@ pub enum Request {
         since: DateTime<Utc>,
     },
     LoadVariables,
+    /// One variable by key, with its value.
+    LoadVariable(String),
+    /// Adds a variable. Reads the key first and stops if it exists. Needs the
+    /// instance's writer.
+    AddVariable {
+        variable: Variable,
+    },
+    /// Changes a variable. `opened` is what the dialog opened with; the write
+    /// stops if Airflow's copy differs. Needs the instance's writer.
+    EditVariable {
+        opened: Variable,
+        edit: crate::airflow::client::VariableEdit,
+    },
+    /// Deletes a variable, stopping if it differs from `opened`. Needs the
+    /// instance's writer.
+    DeleteVariable {
+        opened: Variable,
+    },
     LoadConnections,
     /// One connection by id. The list leaves out `extra`; this has it.
     LoadConnection(String),
@@ -246,6 +266,27 @@ pub enum Request {
     },
 }
 
+/// Which variable write an answer is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableWrite {
+    Added,
+    Saved,
+    Deleted,
+}
+
+/// Why a variable write was not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// An add found the key already there.
+    Exists,
+    /// An edit or delete found Airflow's copy different from the one opened.
+    Changed,
+    /// An edit or delete found the key gone.
+    Gone,
+    /// The read before the write failed, so nothing was sent.
+    CheckFailed(ClientError),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RequestKey {
     Check,
@@ -293,6 +334,19 @@ pub enum RequestKey {
         zone: Tz,
     },
     Variables,
+    Variable(String),
+    AddVariable {
+        variable: Variable,
+    },
+    /// An edit and a delete hold the variable as it was opened, so the same
+    /// change checked against another value is another request.
+    EditVariable {
+        opened: Variable,
+        edit: crate::airflow::client::VariableEdit,
+    },
+    DeleteVariable {
+        opened: Variable,
+    },
     Connections,
     Connection(String),
     WebLogin,
@@ -339,7 +393,12 @@ impl Request {
     pub fn is_write(&self) -> bool {
         matches!(
             self,
-            Request::SetPaused { .. } | Request::Trigger { .. } | Request::Clear { .. }
+            Request::SetPaused { .. }
+                | Request::Trigger { .. }
+                | Request::Clear { .. }
+                | Request::AddVariable { .. }
+                | Request::EditVariable { .. }
+                | Request::DeleteVariable { .. }
         )
     }
 
@@ -395,6 +454,17 @@ impl Request {
                 zone: *zone,
             },
             Request::LoadVariables => RequestKey::Variables,
+            Request::LoadVariable(key) => RequestKey::Variable(key.clone()),
+            Request::AddVariable { variable } => RequestKey::AddVariable {
+                variable: variable.clone(),
+            },
+            Request::EditVariable { opened, edit } => RequestKey::EditVariable {
+                opened: opened.clone(),
+                edit: edit.clone(),
+            },
+            Request::DeleteVariable { opened } => RequestKey::DeleteVariable {
+                opened: opened.clone(),
+            },
             Request::LoadConnections => RequestKey::Connections,
             Request::LoadConnection(id) => RequestKey::Connection(id.clone()),
             Request::MintWebLogin => RequestKey::WebLogin,
@@ -538,6 +608,19 @@ pub enum ResponseBody {
     /// Values are in plain text. They go to the open screen only: never to the
     /// cache or the debug log.
     Variables(Vec<Variable>),
+    Variable(Variable),
+    /// A variable write Airflow accepted.
+    VariableWritten {
+        key: String,
+        write: VariableWrite,
+    },
+    /// A variable write that was not sent, because the read before it found
+    /// the variable existing, gone or changed, or failed.
+    VariableStopped {
+        key: String,
+        write: VariableWrite,
+        stop: Stop,
+    },
     Connections(Vec<Connection>),
     Connection(Box<Connection>),
     /// The link carries a token: `Debug` leaves it out, and it goes nowhere but the browser.
@@ -1245,6 +1328,21 @@ fn spawn_request(
                     .await
                     .map(ResponseBody::Variables),
             ),
+            Request::LoadVariable(k) => or_error(
+                key,
+                ctx.gated(ctx.client.variable(&k))
+                    .await
+                    .map(ResponseBody::Variable),
+            ),
+            request @ (Request::AddVariable { .. }
+            | Request::EditVariable { .. }
+            | Request::DeleteVariable { .. }) => match &ctx.writer {
+                None => ResponseBody::Error {
+                    request: key,
+                    error: ClientError::NotAllowed("a write from a read-only instance".into()),
+                },
+                Some(writer) => write_variable(&ctx, writer.as_ref(), key, request).await,
+            },
             Request::LoadConnections => or_error(
                 key,
                 ctx.gated(ctx.client.list_connections())
@@ -1396,6 +1494,60 @@ fn spawn_request(
 
 fn or_error(request: RequestKey, result: Result<ResponseBody, ClientError>) -> ResponseBody {
     result.unwrap_or_else(|error| ResponseBody::Error { request, error })
+}
+
+/// Reads the variable, then sends the write only when the read allows it.
+/// The read and the write are one request. The worker doesn't stop another
+/// write on this instance from running between them; the handler's
+/// `write_in_flight` does, by sending no second write until this one answers.
+async fn write_variable(
+    ctx: &Ctx,
+    writer: &dyn AirflowWriter,
+    request_key: RequestKey,
+    request: Request,
+) -> ResponseBody {
+    let (key, write) = match &request {
+        Request::AddVariable { variable } => (variable.key.clone(), VariableWrite::Added),
+        Request::EditVariable { opened, .. } => (opened.key.clone(), VariableWrite::Saved),
+        Request::DeleteVariable { opened } => (opened.key.clone(), VariableWrite::Deleted),
+        _ => unreachable!("only variable writes come here"),
+    };
+    let stopped = |stop| ResponseBody::VariableStopped {
+        key: key.clone(),
+        write,
+        stop,
+    };
+    let now = ctx.gated(ctx.client.variable(&key)).await;
+    let opened = match (&request, now) {
+        (Request::AddVariable { .. }, Ok(_)) => return stopped(Stop::Exists),
+        (Request::AddVariable { .. }, Err(ClientError::NotFound)) => None,
+        (_, Err(ClientError::NotFound)) => return stopped(Stop::Gone),
+        (_, Err(e)) => return stopped(Stop::CheckFailed(e)),
+        (Request::EditVariable { opened, .. } | Request::DeleteVariable { opened }, Ok(now)) => {
+            if !crate::logic::variable_edit::same(opened, &now) {
+                return stopped(Stop::Changed);
+            }
+            Some(opened)
+        }
+        (_, Ok(_)) => unreachable!("only variable writes come here"),
+    };
+    let sent = match (&request, opened) {
+        (Request::AddVariable { variable }, _) => ctx.gated(writer.add_variable(variable)).await,
+        (Request::EditVariable { edit, .. }, Some(opened)) => {
+            ctx.gated(writer.edit_variable(&opened.key, edit)).await
+        }
+        (Request::DeleteVariable { .. }, Some(opened)) => {
+            ctx.gated(writer.delete_variable(&opened.key)).await
+        }
+        _ => unreachable!("only variable writes come here"),
+    };
+    match sent {
+        Ok(()) => ResponseBody::VariableWritten { key, write },
+        Err(error) => ResponseBody::Error {
+            request: request_key,
+            error,
+        },
+    }
 }
 
 async fn load_details(ctx: &Ctx, dag_id: &str) -> Result<ResponseBody, ClientError> {
@@ -2743,6 +2895,259 @@ mod tests {
         assert_eq!(w.calls().len(), 1);
     }
 
+    fn var_with(key: &str, value: &str) -> Variable {
+        Variable {
+            key: key.into(),
+            value: Some(value.into()),
+            description: None,
+        }
+    }
+
+    fn an_edit(opened: Variable) -> Request {
+        Request::EditVariable {
+            opened,
+            edit: crate::airflow::client::VariableEdit {
+                value: "new".into(),
+                value_changed: true,
+                description: None,
+            },
+        }
+    }
+
+    fn variable_reads(f: &FakeClient) -> Vec<String> {
+        f.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("variable key="))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_add_reads_then_writes() {
+        let f = fake(1);
+        f.set_variable(Err(ClientError::NotFound));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_add_variable(Ok(()));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::AddVariable {
+            variable: var_with("write_a", "v"),
+        });
+        let body = next(&mut rx).await.body;
+        let ResponseBody::VariableWritten { key, write } = body else {
+            panic!("no VariableWritten: {body:?}")
+        };
+        assert_eq!(key, "write_a");
+        assert_eq!(write, VariableWrite::Added);
+        assert_eq!(variable_reads(&f), vec!["variable key=write_a"]);
+        assert_eq!(w.calls(), vec!["add_variable key=write_a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_add_of_an_existing_key_stops_unsent() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "v")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::AddVariable {
+            variable: var_with("write_a", "v"),
+        });
+        let body = next(&mut rx).await.body;
+        let ResponseBody::VariableStopped { key, write, stop } = body else {
+            panic!("no VariableStopped: {body:?}")
+        };
+        assert_eq!(key, "write_a");
+        assert_eq!(write, VariableWrite::Added);
+        assert_eq!(stop, Stop::Exists);
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_stops_when_someone_changed_it() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "b")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(an_edit(var_with("write_a", "a")));
+        let body = next(&mut rx).await.body;
+        let ResponseBody::VariableStopped { write, stop, .. } = body else {
+            panic!("no VariableStopped: {body:?}")
+        };
+        assert_eq!(write, VariableWrite::Saved);
+        assert_eq!(stop, Stop::Changed);
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_or_delete_of_a_gone_key_stops() {
+        let f = fake(1);
+        f.set_variable(Err(ClientError::NotFound));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(an_edit(var_with("write_a", "a")));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::VariableStopped {
+                    write: VariableWrite::Saved,
+                    stop: Stop::Gone,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        h.send(Request::DeleteVariable {
+            opened: var_with("write_a", "a"),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::VariableStopped {
+                    write: VariableWrite::Deleted,
+                    stop: Stop::Gone,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_check_stops_unsent() {
+        let f = fake(1);
+        f.set_variable(Err(ClientError::Timeout));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::AddVariable {
+            variable: var_with("write_a", "v"),
+        });
+        let body = next(&mut rx).await.body;
+        let ResponseBody::VariableStopped { stop, .. } = body else {
+            panic!("no VariableStopped: {body:?}")
+        };
+        assert_eq!(stop, Stop::CheckFailed(ClientError::Timeout));
+        assert!(w.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_variable_is_written() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "a")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_edit_variable(Ok(()));
+        w.answer_delete_variable(Ok(()));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(an_edit(var_with("write_a", "a")));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::VariableWritten {
+                    write: VariableWrite::Saved,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        h.send(Request::DeleteVariable {
+            opened: var_with("write_a", "a"),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::VariableWritten {
+                    write: VariableWrite::Deleted,
+                    ..
+                }
+            ),
+            "{body:?}"
+        );
+        assert_eq!(
+            w.calls(),
+            vec![
+                "edit_variable key=write_a value_changed=true description=none",
+                "delete_variable key=write_a"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_variable_writes_without_reading() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "a")));
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        let requests = vec![
+            Request::AddVariable {
+                variable: var_with("write_a", "a"),
+            },
+            an_edit(var_with("write_a", "a")),
+            Request::DeleteVariable {
+                opened: var_with("write_a", "a"),
+            },
+        ];
+        for request in requests {
+            assert!(request.is_write());
+            h.send(request);
+            let body = next(&mut rx).await.body;
+            assert!(
+                matches!(
+                    body,
+                    ResponseBody::Error {
+                        error: ClientError::NotAllowed(_),
+                        ..
+                    }
+                ),
+                "{body:?}"
+            );
+        }
+        assert!(variable_reads(&f).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_variable_write_answers_error() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "a")));
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_edit_variable(Err(ClientError::Timeout));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(15));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(an_edit(var_with("write_a", "a")));
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::EditVariable { .. },
+                    error: ClientError::Timeout,
+                }
+            ),
+            "{body:?}"
+        );
+        assert_eq!(w.calls().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_variable_answers_the_variable() {
+        let f = fake(1);
+        f.set_variable(Ok(var_with("write_a", "a")));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::LoadVariable("write_a".into()));
+        let ResponseBody::Variable(v) = next(&mut rx).await.body else {
+            panic!("no Variable")
+        };
+        assert_eq!(v.key, "write_a");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn web_login_request_answers_with_the_login_or_an_error() {
         let f = fake(0);
@@ -3043,6 +3448,85 @@ mod tests {
         lanes.run_again(ask, true, &joined);
         assert!(!watch.close(), "the task sends the write once");
         assert!(lanes.restart.is_empty());
+    }
+
+    #[test]
+    fn different_variable_writes_never_share_a_request_and_the_same_write_does() {
+        let described = |value: &str, description: Option<&str>| Variable {
+            description: description.map(Into::into),
+            ..var_with("k", value)
+        };
+        let add = |value: &str| Request::AddVariable {
+            variable: var_with("k", value),
+        };
+        let save_of = |opened: Variable, value: &str, value_changed, description: Option<&str>| {
+            Request::EditVariable {
+                opened,
+                edit: crate::airflow::client::VariableEdit {
+                    value: value.into(),
+                    value_changed,
+                    description: description.map(Into::into),
+                },
+            }
+        };
+        let save = |value: &str| save_of(var_with("k", "old"), value, true, None);
+        let delete = |opened: &str| Request::DeleteVariable {
+            opened: var_with("k", opened),
+        };
+
+        assert_ne!(add("a").key(), add("b").key());
+        assert_ne!(
+            add("a").key(),
+            Request::AddVariable {
+                variable: described("a", Some("d")),
+            }
+            .key(),
+            "an add with another description"
+        );
+        assert_ne!(save("a").key(), save("b").key());
+        assert_ne!(
+            save_of(var_with("k", "old"), "a", true, None).key(),
+            save_of(var_with("k", "old"), "a", true, Some("d")).key(),
+            "a save that also sets the description"
+        );
+        assert_ne!(
+            save_of(var_with("k", "old"), "old", true, None).key(),
+            save_of(var_with("k", "old"), "old", false, None).key(),
+            "a save that sends the value and one that leaves it"
+        );
+        assert_ne!(
+            save_of(var_with("k", "a"), "new", true, None).key(),
+            save_of(var_with("k", "b"), "new", true, None).key(),
+            "the same change checked against another value"
+        );
+        assert_ne!(
+            save_of(described("a", None), "new", true, None).key(),
+            save_of(described("a", Some("d")), "new", true, None).key(),
+            "the same change checked against another description"
+        );
+        assert_ne!(delete("a").key(), delete("b").key());
+        assert_eq!(save("a").key(), save("a").key());
+
+        let mut lanes = Lanes::default();
+        for (first, again, other) in [
+            (add("a"), add("a"), add("b")),
+            (save("a"), save("a"), save("b")),
+            (delete("a"), delete("a"), delete("b")),
+        ] {
+            let case = format!("{first:?}");
+            assert!(
+                matches!(lanes.admit(first, false), Admit::Start(..)),
+                "{case}"
+            );
+            assert!(
+                matches!(lanes.admit(other, false), Admit::Start(..)),
+                "{case}: a different write is its own request"
+            );
+            assert!(
+                matches!(lanes.admit(again, false), Admit::Join(..)),
+                "{case}: the same write is sent once"
+            );
+        }
     }
 
     #[test]

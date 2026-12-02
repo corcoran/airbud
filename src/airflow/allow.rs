@@ -13,7 +13,8 @@ pub enum Lane {
 }
 
 /// `path` is the part after `/api/v1`, still percent-encoded. The server
-/// decodes it before routing, so the Write lane checks the decoded DAG id.
+/// decodes it before routing, so the Write lane checks the decoded DAG id or
+/// variable key.
 pub fn check(
     lane: Lane,
     method: &Method,
@@ -41,7 +42,27 @@ pub fn check(
                         .and_then(|rest| rest.strip_suffix(suffix))
                         .is_some_and(one_dag)
             };
-            pause || post_under_dag("/dagRuns") || post_under_dag("/clearTaskInstances")
+            let one_variable = |rest: Option<&str>| rest.is_some_and(plain_key);
+            let variable_path = path.strip_prefix("/variables/");
+            let variable_edit = *method == Method::PATCH
+                && matches!(
+                    query,
+                    Some(
+                        "update_mask=val"
+                            | "update_mask=description"
+                            | "update_mask=val%2Cdescription"
+                    )
+                )
+                && one_variable(variable_path);
+            let variable_delete =
+                *method == Method::DELETE && query.is_none() && one_variable(variable_path);
+            let variable_add = *method == Method::POST && query.is_none() && path == "/variables";
+            pause
+                || post_under_dag("/dagRuns")
+                || post_under_dag("/clearTaskInstances")
+                || variable_add
+                || variable_edit
+                || variable_delete
         }
     };
     if ok {
@@ -57,6 +78,13 @@ fn one_dag(encoded: &str) -> bool {
     urlencoding::decode(encoded)
         .ok()
         .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
+}
+
+/// One variable key, as the server will decode it: not empty, no `/`.
+fn plain_key(encoded: &str) -> bool {
+    urlencoding::decode(encoded)
+        .ok()
+        .is_some_and(|key| !key.is_empty() && !key.contains('/'))
 }
 
 #[cfg(test)]
@@ -154,6 +182,42 @@ mod tests {
             "/dags/x/clearTaskInstances",
             None
         )));
+    }
+
+    #[test]
+    fn the_write_lane_allows_the_variable_calls() {
+        for (m, p, q) in [
+            (Method::POST, "/variables", None),
+            (Method::PATCH, "/variables/a%20b", Some("update_mask=val")),
+            (
+                Method::PATCH,
+                "/variables/a%20b",
+                Some("update_mask=description"),
+            ),
+            (
+                Method::PATCH,
+                "/variables/a%20b",
+                Some("update_mask=val%2Cdescription"),
+            ),
+            (Method::DELETE, "/variables/a%20b", None),
+        ] {
+            assert!(check(Lane::Write, &m, p, q).is_ok(), "{m} {p} {q:?}");
+            assert!(refused(check(Lane::Read, &m, p, q)), "{m} {p} {q:?}");
+        }
+        assert!(check(Lane::Read, &Method::GET, "/variables/a", None).is_ok());
+        for (m, p, q) in [
+            (Method::POST, "/variables", Some("x=1")),
+            (Method::PATCH, "/variables/a", None),
+            (Method::PATCH, "/variables/a", Some("update_mask=key")),
+            (Method::PATCH, "/variables", Some("update_mask=val")),
+            (Method::DELETE, "/variables", None),
+            (Method::DELETE, "/variables/", None),
+            (Method::DELETE, "/variables/a%2Fb", None),
+            (Method::PUT, "/variables/a", None),
+            (Method::POST, "/variables/a", None),
+        ] {
+            assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
+        }
     }
 
     #[test]

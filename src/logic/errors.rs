@@ -2,7 +2,7 @@
 
 use crate::airflow::client::{ClientError, TiKey};
 use crate::logic::banner;
-use crate::services::instance::RequestKey;
+use crate::services::instance::{RequestKey, VariableWrite};
 
 /// `dag_id` is the exact DAG id inside `text`, so a view can draw it in bold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,16 @@ fn of_task(k: &TiKey, noun: &str) -> What {
     of_dag(&k.dag_id, format!("{noun} of {}", task_in_dag(k)))
 }
 
+/// Names a variable write, also one stopped before it was sent.
+pub fn variable_write(write: VariableWrite, key: &str) -> What {
+    let verb = match write {
+        VariableWrite::Added => "adding",
+        VariableWrite::Saved => "saving",
+        VariableWrite::Deleted => "deleting",
+    };
+    plain(&format!("{verb} variable {key}"))
+}
+
 pub fn describe(key: &RequestKey) -> What {
     match key {
         RequestKey::Check => plain("the instance check"),
@@ -61,6 +71,14 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::WeekChanges => plain("the daily view's latest runs"),
         RequestKey::DayCounts { dag_id: d, .. } => of_dag(d, format!("the day counts of {d}")),
         RequestKey::Variables => plain("the variables"),
+        RequestKey::Variable(k) => plain(&format!("loading variable {k}")),
+        RequestKey::AddVariable { variable } => variable_write(VariableWrite::Added, &variable.key),
+        RequestKey::EditVariable { opened, .. } => {
+            variable_write(VariableWrite::Saved, &opened.key)
+        }
+        RequestKey::DeleteVariable { opened } => {
+            variable_write(VariableWrite::Deleted, &opened.key)
+        }
         RequestKey::Connections => plain("the connections"),
         RequestKey::Connection(id) => plain(&format!("the connection {id}")),
         RequestKey::WebLogin => plain("the web login"),
@@ -118,6 +136,14 @@ mod tests {
             run_id: "r".into(),
             task_id: "t".into(),
             map_index: None,
+        }
+    }
+
+    fn variable(key: &str) -> crate::airflow::types::Variable {
+        crate::airflow::types::Variable {
+            key: key.into(),
+            value: Some("v".into()),
+            description: None,
         }
     }
 
@@ -284,6 +310,33 @@ mod tests {
             (
                 RequestKey::BrokenFileForLlm("f.py".into()),
                 "the LLM summary of f.py",
+                None,
+            ),
+            (RequestKey::Variable("k".into()), "loading variable k", None),
+            (
+                RequestKey::AddVariable {
+                    variable: variable("k"),
+                },
+                "adding variable k",
+                None,
+            ),
+            (
+                RequestKey::EditVariable {
+                    opened: variable("k"),
+                    edit: crate::airflow::client::VariableEdit {
+                        value: "new".into(),
+                        value_changed: true,
+                        description: None,
+                    },
+                },
+                "saving variable k",
+                None,
+            ),
+            (
+                RequestKey::DeleteVariable {
+                    opened: variable("k"),
+                },
+                "deleting variable k",
                 None,
             ),
             (RequestKey::ImportErrors, "the import errors", None),

@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use super::client::{AirflowWriter, Clear, ClientError, Trigger};
-use super::types::{Dag, DagRun, TiRef};
+use super::client::{AirflowWriter, Clear, ClientError, Trigger, VariableEdit};
+use super::types::{Dag, DagRun, TiRef, Variable};
 use super::v1::{V1Client, seg};
 
 #[derive(serde::Deserialize)]
@@ -85,6 +85,70 @@ impl AirflowWriter for V1Writer {
             .json(&trigger.body());
         self.client.json(req).await
     }
+
+    async fn add_variable(&self, variable: &Variable) -> Result<(), ClientError> {
+        plain_key(&variable.key, "an add of")?;
+        let mut body = Map::new();
+        body.insert("key".into(), Value::String(variable.key.clone()));
+        body.insert(
+            "value".into(),
+            Value::String(variable.value.clone().unwrap_or_default()),
+        );
+        if let Some(d) = variable.description.as_ref().filter(|d| !d.is_empty()) {
+            body.insert("description".into(), Value::String(d.clone()));
+        }
+        let req = self
+            .client
+            .request(Method::POST, "/variables")
+            .await?
+            .json(&body);
+        self.client.send(req).await.map(|_| ())
+    }
+
+    async fn edit_variable(&self, key: &str, edit: &VariableEdit) -> Result<(), ClientError> {
+        plain_key(key, "an edit of")?;
+        let mask = match (edit.value_changed, edit.description.is_some()) {
+            (true, true) => "val,description",
+            (true, false) => "val",
+            (false, true) => "description",
+            (false, false) => {
+                return Err(ClientError::NotAllowed(
+                    "an edit of a variable that changes nothing".into(),
+                ));
+            }
+        };
+        let mut body = Map::new();
+        body.insert("key".into(), Value::String(key.to_string()));
+        body.insert("value".into(), Value::String(edit.value.clone()));
+        if let Some(d) = &edit.description {
+            body.insert("description".into(), Value::String(d.clone()));
+        }
+        let req = self
+            .client
+            .request(Method::PATCH, &format!("/variables/{}", seg(key)))
+            .await?
+            .query(&[("update_mask", mask)])
+            .json(&body);
+        self.client.send(req).await.map(|_| ())
+    }
+
+    async fn delete_variable(&self, key: &str) -> Result<(), ClientError> {
+        plain_key(key, "a delete of")?;
+        let req = self
+            .client
+            .request(Method::DELETE, &format!("/variables/{}", seg(key)))
+            .await?;
+        self.client.send(req).await.map(|_| ())
+    }
+}
+
+/// A key the allow-list will route to one variable: not empty, no `/`, and
+/// not `.` or `..`, which a URL turns into a different path.
+fn plain_key(key: &str, what: &str) -> Result<(), ClientError> {
+    if key.is_empty() || key.contains('/') || key == "." || key == ".." {
+        return Err(ClientError::NotAllowed(format!("{what} a variable key")));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -97,8 +161,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::airflow::auth::Auth;
-    use crate::airflow::client::{AirflowWriter, Clear, ClientError, Trigger};
-    use crate::airflow::types::TiRef;
+    use crate::airflow::client::{AirflowWriter, Clear, ClientError, Trigger, VariableEdit};
+    use crate::airflow::types::{TiRef, Variable};
     use crate::airflow::v1::V1Client;
     use crate::airflow::v1_writer::V1Writer;
 
@@ -341,6 +405,134 @@ mod tests {
         ));
         assert!(matches!(
             w.set_paused("~", false).await,
+            Err(ClientError::NotAllowed(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn variable(description: Option<&str>) -> Variable {
+        Variable {
+            key: "k".into(),
+            value: Some("v".into()),
+            description: description.map(Into::into),
+        }
+    }
+
+    #[tokio::test]
+    async fn add_variable_posts_key_value_and_description() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/variables"))
+            .and(body_json(json!({"key":"k","value":"v","description":"d"})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"key":"k","value":"v","description":"d"}"#,
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/variables"))
+            .and(body_json(json!({"key":"k","value":"v"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"key":"k","value":"v"}"#, "application/json"),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let w = V1Writer::sharing(&read(&server));
+        w.add_variable(&variable(Some("d"))).await.unwrap();
+        w.add_variable(&variable(Some(""))).await.unwrap();
+        w.add_variable(&variable(None)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn edit_variable_masks_only_what_changed() {
+        let server = MockServer::start().await;
+        let ok = || {
+            ResponseTemplate::new(200)
+                .set_body_raw(r#"{"key":"k","value":"v"}"#, "application/json")
+        };
+        for (mask, body) in [
+            ("val", json!({"key":"k","value":"v"})),
+            (
+                "description",
+                json!({"key":"k","value":"v","description":"d"}),
+            ),
+            (
+                "val,description",
+                json!({"key":"k","value":"v","description":"d"}),
+            ),
+        ] {
+            Mock::given(method("PATCH"))
+                .and(path("/api/v1/variables/k"))
+                .and(query_param("update_mask", mask))
+                .and(body_json(body))
+                .respond_with(ok())
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let w = V1Writer::sharing(&read(&server));
+        let edit = |value_changed, description: Option<&str>| VariableEdit {
+            value: "v".into(),
+            value_changed,
+            description: description.map(Into::into),
+        };
+        w.edit_variable("k", &edit(true, None)).await.unwrap();
+        w.edit_variable("k", &edit(false, Some("d"))).await.unwrap();
+        w.edit_variable("k", &edit(true, Some("d"))).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_variable_accepts_no_content() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/variables/a%20b"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        V1Writer::sharing(&read(&server))
+            .delete_variable("a b")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_variable_write_without_a_plain_key_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let w = V1Writer::sharing(&read(&server));
+        let edit = VariableEdit {
+            value: "v".into(),
+            value_changed: true,
+            description: None,
+        };
+        for key in ["", "a/b", ".", ".."] {
+            let v = Variable {
+                key: key.into(),
+                ..variable(None)
+            };
+            assert!(matches!(
+                w.add_variable(&v).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+            assert!(matches!(
+                w.edit_variable(key, &edit).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+            assert!(matches!(
+                w.delete_variable(key).await,
+                Err(ClientError::NotAllowed(_))
+            ));
+        }
+        let nothing = VariableEdit {
+            value_changed: false,
+            ..edit
+        };
+        assert!(matches!(
+            w.edit_variable("k", &nothing).await,
             Err(ClientError::NotAllowed(_))
         ));
         assert!(server.received_requests().await.unwrap().is_empty());

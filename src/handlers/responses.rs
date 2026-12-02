@@ -68,6 +68,7 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
+        ResponseBody::VariableWritten { .. } | ResponseBody::VariableStopped { .. } => return,
         body => Response {
             instance: r.instance,
             body,
@@ -592,6 +593,9 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Source { .. }
         | ResponseBody::Highlighted { .. }
         | ResponseBody::Variables(_)
+        | ResponseBody::Variable(_)
+        | ResponseBody::VariableWritten { .. }
+        | ResponseBody::VariableStopped { .. }
         | ResponseBody::Connections(_)
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)

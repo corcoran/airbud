@@ -331,7 +331,7 @@ pub struct EventLog {
     pub extra: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Variable {
     pub key: String,
     pub value: Option<String>,

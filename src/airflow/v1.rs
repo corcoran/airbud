@@ -514,6 +514,10 @@ impl AirflowClient for V1Client {
         self.get_all("/variables", &[], "variables").await
     }
 
+    async fn variable(&self, key: &str) -> Result<Variable, ClientError> {
+        self.get(&format!("/variables/{}", seg(key)), &[]).await
+    }
+
     async fn list_connections(&self) -> Result<Vec<Connection>, ClientError> {
         self.get_all("/connections", &[], "connections").await
     }
@@ -1057,6 +1061,19 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
+    #[tokio::test]
+    async fn variable_reads_one_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/variables/a%20b"))
+            .respond_with(json_body(r#"{"key":"a b","value":"v","description":null}"#))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let v = client(&server).variable("a b").await.unwrap();
+        assert_eq!(v.value.as_deref(), Some("v"));
+    }
+
     /// Calls every method of the client trait. A new method must be added here,
     /// so a write call can't slip in untested.
     #[tokio::test]
@@ -1092,6 +1109,7 @@ mod tests {
         let _ = c.dag_warnings("a").await;
         let _ = c.event_logs("a", 50).await;
         let _ = c.list_variables().await;
+        let _ = c.variable("k").await;
         let _ = c.list_connections().await;
         let _ = c.connection("x").await;
         // Plain Airflow has no web login: it answers without a request
@@ -1121,6 +1139,7 @@ mod tests {
             ("GET", "/api/v1/dagWarnings".into()),
             ("GET", "/api/v1/eventLogs".into()),
             ("GET", "/api/v1/variables".into()),
+            ("GET", "/api/v1/variables/k".into()),
             ("GET", "/api/v1/connections".into()),
             ("GET", "/api/v1/connections/x".into()),
         ];
