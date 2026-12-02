@@ -96,7 +96,7 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
     tui.wait_gone("loading…", WAIT).unwrap();
     let screen = tui.screen();
     assert!(screen.contains("warehouse.demo.example:5432"), "{screen}");
-    assert!(screen.contains("can't be read"), "{screen}");
+    assert!(!screen.contains("can't be read"), "{screen}");
     assert!(!screen.contains("demo-password"), "{screen}");
     assert!(screen.contains("secrets backend"), "{screen}");
     select(&mut tui, "warehouse");
@@ -104,6 +104,7 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
     tui.wait_for("Connections ▸ warehouse", WAIT).unwrap();
     tui.wait_for("etl_user", WAIT).unwrap();
     let screen = tui.screen();
+    assert!(screen.contains("can't be read"), "{screen}");
     assert!(screen.contains("*** hidden"), "{screen}");
     assert!(!screen.contains("sslmode"), "{screen}");
     tui.send("r").unwrap();

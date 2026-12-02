@@ -35,7 +35,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
-- **Variables and connections.** Read them, copy values, and reveal the ones the app hides. Add, edit and delete variables.
+- **Variables and connections.** Read them, copy values, and reveal the ones the app hides. Add, edit and delete variables and connections.
 - **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
@@ -315,28 +315,31 @@ The row under the title is `Today · Daily`. `Tab` and `Shift-Tab` switch betwee
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `r` | Variables: reveal the selected value |
 | `y` | Variables: copy the value |
-| `a` | Variables: add a variable |
-| `e` | Variables: edit the selected variable |
-| `d` | Variables: delete the selected variable |
+| `a` | Add a variable or a connection |
+| `e` | Edit the selected variable or connection |
+| `d` | Delete the selected variable or connection |
 | `Esc` | Back to the DAGs tab |
 
-Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value, `e` edits it and `d` deletes it.
+Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value. In both, `e` edits it and `d` deletes it.
 
 In the add and edit dialog:
 
 | Key | Does |
 |---|---|
-| `Tab` `Shift-Tab` | Next or previous field: key, value, description |
-| `Enter` | In the value box, a new line. In the key or description, open the review |
+| `Tab` `Shift-Tab` | Next or previous field. A variable has key, value and description. A connection has id, type, host, schema, login, password, port, description and extra |
+| `Enter` | In the value or extra box, a new line. In a connection's type field, open the list of types. In any other field, open the review |
 | `^S` | Open the review |
-| `^E` | Edit the value in your editor |
-| `^R` | Show a hidden value |
+| `^T` | Insert a sample extra for the picked type. The extra must be empty |
+| `^E` | Edit the value, or a connection's extra, in your editor |
+| `^R` | Show a hidden value, or a connection's hidden extra |
 | `^U` | Empty the field |
 | `Esc` | Cancel |
 
+A connection's type is picked from a list. The list holds the types Airflow 2.10.1 ships with, plus any type already used on the instance. From 110 columns a panel beside the form shows the sample extra. The sample holds the web UI's example values, and any key you leave in it is saved.
+
 The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. On other instances `y` or `Enter` saves and `Esc` goes back.
 
-The delete dialog shows the key, the description and the first lines of the value. On a `production: true` instance only `y` deletes, and any other key cancels, except `^R`, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
+The variable delete dialog shows the key, the description and the first lines of the value. The connection delete dialog shows the id, the type, the host and the login. On a `production: true` instance only `y` deletes, and any other key cancels. The exception is `^R` in a variable's dialog, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
 
 `^D` and `^U` move half as far as `PgDn` and `PgUp`, wherever those work.
 
@@ -359,12 +362,13 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `a`, `e` and `d` on Variables add, edit and delete a variable. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **Editing a value with `^E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
-- **A secrets backend wins.** A variable kept in a secrets backend wins over one edited here.
+- **A secrets backend wins.** A variable or connection kept in a secrets backend wins over one edited here.
+- **Connection passwords** are never shown, because Airflow's API does not return them. You can set a new one here, but not clear one. Use `W` to clear it.
+- **Hidden values in a connection's extra** show as `***`. You can't save the extra while it still holds them. Type the real values, or use `W` to change it in Airflow's web UI.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
-- **Connection passwords** are never shown. Airflow's API does not return them.
 - **Secrets Manager.** Variables and connections kept in AWS Secrets Manager, or any other secrets backend, do not show up. The API sees only Airflow's database.
 - **Variable values arrive in plain text.** The app hides values whose key looks secret (`password`, `token`, `api_key` and so on), but anyone with your Airflow role can read them.
 - **Connection extras** are hidden until you reveal them, because Airflow only redacts extras that are valid JSON.
@@ -375,8 +379,6 @@ It never has the text of your DAG files or the modules they import. It names the
 - **`W` on MWAA** opens a login link that lands on the home page and expires in about a minute. The app then opens the exact page in a second tab. A second press within 11 hours opens the page directly.
 
 ## Roadmap
-
-- **Version 3:** add, edit and delete variables and connections. Variables are done. Connections are next.
 
 Not planned: Airflow 3, backfills, marking runs success or failed.
 
