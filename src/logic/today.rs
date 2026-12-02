@@ -303,13 +303,15 @@ pub fn schedule_of(dag: &Dag, tz: Option<&str>) -> Schedule {
 /// window, `recent` the last runs of each DAG (for run lengths and the anchor of
 /// fixed-interval schedules). `zone` gives a DAG's own time zone, `None` until
 /// it is known; a cron DAG with no zone gets `~` (loading) or `?` (failed)
-/// and no expected bars.
+/// and no expected bars. A DAG in `band_only` has only its failed and running
+/// runs in `window`, so it is a band at any cell size.
 pub fn build_rows(
     frame: &Frame,
     dags: &[Dag],
     zone: &dyn Fn(&str) -> Zone,
     window: &HashMap<String, Vec<DagRun>>,
     recent: &HashMap<String, Vec<DagRun>>,
+    band_only: &[String],
     tz: Tz,
 ) -> Vec<Row> {
     let none: Vec<DagRun> = Vec::new();
@@ -322,7 +324,8 @@ pub fn build_rows(
                 _ => None,
             };
             let schedule = schedule_of(dag, zone_name);
-            let band = !dag.is_paused && is_band(&schedule, frame.cell_minutes);
+            let band = !dag.is_paused
+                && (is_band(&schedule, frame.cell_minutes) || band_only.contains(&dag.dag_id));
             // A cron time means nothing until the DAG's zone is known
             let zone_unknown =
                 zone_name.is_none() && matches!(schedule, Schedule::Cron { .. }) && !band;
@@ -744,6 +747,7 @@ mod tests {
             &|_| Zone::Known("UTC".to_string()),
             &window,
             &HashMap::new(),
+            &[],
             Tz::UTC,
         );
         assert!(rows[0].paused && !rows[0].failed);
@@ -777,6 +781,7 @@ mod tests {
             &|_| Zone::Known("UTC".to_string()),
             &window,
             &HashMap::new(),
+            &[],
             Tz::UTC,
         );
         let names: Vec<_> = rows.iter().map(|r| r.dag_id.as_str()).collect();
@@ -801,6 +806,7 @@ mod tests {
             &|_| Zone::Loading,
             &none,
             &none,
+            &[],
             Tz::UTC,
         );
         assert_eq!(unknown[0].schedule, "13:00~");
@@ -811,6 +817,7 @@ mod tests {
             &|_| Zone::Failed,
             &none,
             &none,
+            &[],
             Tz::UTC,
         );
         assert_eq!(failed[0].schedule, "13:00?");
@@ -821,6 +828,7 @@ mod tests {
             &|_| Zone::Unmatched,
             &none,
             &none,
+            &[],
             Tz::UTC,
         );
         assert_eq!(unmatched[0].schedule, "13:00?");
@@ -831,6 +839,7 @@ mod tests {
             &|_| Zone::Known("UTC".into()),
             &none,
             &none,
+            &[],
             Tz::UTC,
         );
         assert_eq!(known[0].schedule, "13:00");
@@ -847,6 +856,7 @@ mod tests {
             &|_| Zone::Loading,
             &none,
             &none,
+            &[],
             Tz::UTC,
         );
         assert_eq!(rows[0].schedule, "1h");
@@ -883,6 +893,7 @@ mod tests {
             &|_| Zone::Known("UTC".to_string()),
             window,
             &HashMap::new(),
+            &[],
             tz,
         )
         .into_iter()
@@ -1058,6 +1069,7 @@ mod tests {
             &|_| zone.clone(),
             &HashMap::new(),
             &HashMap::new(),
+            &[],
             Tz::UTC,
         )
         .into_iter()

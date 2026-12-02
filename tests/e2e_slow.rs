@@ -41,18 +41,59 @@ async fn get(server: &MockServer, route: &str, body: Value) {
 /// One DAG with no schedule. Every load but the runs batch and the import
 /// errors answers at once with nothing in it.
 async fn one_dag_airflow() -> MockServer {
+    airflow_with(json!({
+        "dag_id": "slow_dag", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+    }))
+    .await
+}
+
+/// `dag` as the only DAG. Every load but the runs batch and the import
+/// errors answers at once with nothing in it.
+async fn airflow_with(dag: Value) -> MockServer {
     let server = MockServer::start().await;
     let no_runs = json!({"dag_runs": [], "total_entries": 0});
-    let dag = json!({
-        "dag_id": "slow_dag", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
-    });
+    let runs_path = format!("/dags/{}/dagRuns", dag["dag_id"].as_str().unwrap());
     get(&server, "/health", serde_json::from_str(HEALTH).unwrap()).await;
     get(&server, "/version", serde_json::from_str(VERSION).unwrap()).await;
     get(&server, "/dags", json!({"dags": [dag], "total_entries": 1})).await;
     let none = |key: &str| json!({key: [], "total_entries": 0});
     get(&server, "/variables", none("variables")).await;
     get(&server, "/connections", none("connections")).await;
-    get(&server, "/dags/slow_dag/dagRuns", no_runs).await;
+    get(&server, &runs_path, no_runs).await;
+    server
+}
+
+/// A DAG that runs every 5 minutes: a band at 15 minutes per cell, but not
+/// at 5. A runs batch with no `states`, which asks for all of its runs,
+/// takes 20 s.
+async fn slow_full_runs_airflow() -> MockServer {
+    let server = airflow_with(json!({
+        "dag_id": "every5", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+        "schedule_interval": {"__type": "TimeDelta", "days": 0, "seconds": 300, "microseconds": 0},
+    }))
+    .await;
+    let no_runs = json!({"dag_runs": [], "total_entries": 0});
+    get(
+        &server,
+        "/importErrors",
+        json!({"import_errors": [], "total_entries": 0}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .and(|r: &Request| {
+            r.body_json::<Value>()
+                .is_ok_and(|b| b.get("states").is_none())
+        })
+        .respond_with(ok(no_runs.clone()).set_delay(Duration::from_secs(20)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(no_runs))
+        .mount(&server)
+        .await;
     server
 }
 
@@ -180,6 +221,33 @@ fn a_slow_today_load_says_still_waiting() {
         Duration::from_secs(14),
     )
     .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After `+`, the DAG's full runs take 20 s. Until they come, the row is
+/// still drawn as a band, not as a row with no runs.
+#[test]
+fn a_dag_zoomed_out_of_its_band_stays_a_band_until_its_runs_arrive() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(slow_full_runs_airflow());
+    let (mut tui, dir) = spawn(&server, "band-wait", 140, 24);
+    tui.wait_for("every5", Duration::from_secs(5)).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("15 min per cell", Duration::from_secs(5))
+        .unwrap();
+    tui.send("+").unwrap();
+    tui.wait_for("5 min per cell", Duration::from_secs(5))
+        .unwrap();
+    // An hour back, so the window holds past cells at any time of day
+    tui.send("Left").unwrap();
+    tui.wait_for("23:00 →", Duration::from_secs(5)).unwrap();
+    let screen = tui.screen();
+    let row = screen
+        .lines()
+        .find(|l| l.contains("every5"))
+        .expect("the every5 row");
+    assert!(row.contains('▒'), "{screen}");
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

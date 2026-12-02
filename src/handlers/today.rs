@@ -492,6 +492,43 @@ mod tests {
     }
 
     #[test]
+    fn a_dag_stays_a_band_until_its_full_runs_arrive() {
+        let mut m = model();
+        m.instances[0].dags = vec![dag("every10", "*/10 * * * *"), dag("daily", "0 13 * * *")];
+        press(&mut m, KeyCode::Char('2'));
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: at(0, 0),
+                at: at(9, 10),
+                full: true,
+                band_dag_ids: vec!["every10".into()],
+                runs: vec![],
+            },
+        );
+        press(&mut m, KeyCode::Char('+'));
+        let band = |m: &Model| {
+            m.today_rows_now()
+                .into_iter()
+                .find(|r| r.dag_id == "every10")
+                .unwrap()
+                .band
+        };
+        assert!(band(&m), "only its failed and running runs are loaded");
+        feed(
+            &mut m,
+            ResponseBody::Today {
+                from: at(0, 0),
+                at: at(9, 11),
+                full: true,
+                band_dag_ids: vec![],
+                runs: vec![],
+            },
+        );
+        assert!(!band(&m), "10 minutes is not a band at 5");
+    }
+
+    #[test]
     fn answers_replace_band_runs_and_merge_the_rest() {
         let mut m = model();
         press(&mut m, KeyCode::Char('2'));

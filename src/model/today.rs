@@ -277,6 +277,11 @@ impl Model {
             &|id| zone_of(instance, id, self.tz),
             &instance.today.runs,
             &instance.recent_runs,
+            instance
+                .today
+                .loaded
+                .as_ref()
+                .map_or(&[][..], |l| &l.band_dag_ids),
             self.tz,
         )
     }
