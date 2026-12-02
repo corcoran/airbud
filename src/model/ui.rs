@@ -190,6 +190,9 @@ pub struct UiState {
     pub revealed: HashSet<String>,
     /// A first `g` waits here for the second `g` of `gg`.
     pub pending_g: bool,
+    /// A `q` or Esc that would quit only warned, because a write is in flight.
+    /// The next key quits if it would quit too. Any other key clears it.
+    pub quit_armed: bool,
     /// True while Ctrl-d or Ctrl-u is handled. They arrive as `PgDn` and
     /// `PgUp`, which then move half as far.
     pub half_page: bool,
@@ -230,6 +233,7 @@ impl UiState {
             schedule_moved_at: None,
             revealed: HashSet::new(),
             pending_g: false,
+            quit_armed: false,
             half_page: false,
         }
     }

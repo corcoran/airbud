@@ -93,6 +93,14 @@ impl Tui {
         Ok(())
     }
 
+    /// Sends `text` as one bracketed paste, whitespace and line breaks included.
+    pub fn paste(&mut self, text: &str) -> Result<()> {
+        self.writer
+            .write_all(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
     pub fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| screen.contains(needle))
             .map_err(|screen| anyhow!("timed out waiting for {needle:?}. Screen:\n{screen}"))
@@ -200,6 +208,11 @@ impl Tui {
     /// Whether the app is still drawing on the alternate screen.
     pub fn alternate_screen(&self) -> bool {
         self.parser.lock().unwrap().screen().alternate_screen()
+    }
+
+    /// Whether the app has bracketed paste on.
+    pub fn bracketed_paste(&self) -> bool {
+        self.parser.lock().unwrap().screen().bracketed_paste()
     }
 
     pub fn wait_exit(&mut self, timeout: Duration) -> Result<i32> {

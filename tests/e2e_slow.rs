@@ -97,6 +97,31 @@ async fn failing_import_errors_airflow() -> MockServer {
     server
 }
 
+/// A pause that takes 20 s to answer.
+async fn slow_pause_airflow() -> MockServer {
+    let server = one_dag_airflow().await;
+    get(
+        &server,
+        "/importErrors",
+        json!({"import_errors": [], "total_entries": 0}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(json!({"dag_runs": [], "total_entries": 0})))
+        .mount(&server)
+        .await;
+    let paused = json!({
+        "dag_id": "slow_dag", "is_paused": true, "fileloc": "/x.py", "file_token": "t",
+    });
+    Mock::given(method("PATCH"))
+        .and(path("/api/v1/dags/slow_dag"))
+        .respond_with(ok(paused).set_delay(Duration::from_secs(20)))
+        .mount(&server)
+        .await;
+    server
+}
+
 /// The app against `server` as the one instance `fake`, with its own cache.
 fn spawn(server: &MockServer, name: &str, cols: u16, rows: u16) -> (Tui, PathBuf) {
     let dir = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
@@ -155,6 +180,31 @@ fn a_slow_today_load_says_still_waiting() {
         Duration::from_secs(14),
     )
     .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quitting_while_a_pause_is_going_warns_first() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(slow_pause_airflow());
+    let (mut tui, dir) = spawn(&server, "quit-writing", 120, 24);
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.send("p").unwrap();
+    tui.wait_for("Pause on fake", Duration::from_secs(5))
+        .unwrap();
+    tui.send("y").unwrap();
+    tui.wait_for("Sending…", Duration::from_secs(5)).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Sending…", Duration::from_secs(5)).unwrap();
+    tui.send("q").unwrap();
+    tui.wait_for("A change to fake is still going.", Duration::from_secs(5))
+        .unwrap();
+    tui.wait_for("Press q again to quit anyway.", Duration::from_secs(5))
+        .unwrap();
+    assert!(tui.wait_exit(Duration::from_millis(300)).is_err());
+    tui.send("q").unwrap();
+    assert_eq!(tui.wait_exit(Duration::from_secs(2)).unwrap(), 0);
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

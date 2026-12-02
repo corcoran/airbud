@@ -239,6 +239,21 @@ fn q_quits_cleanly() {
 }
 
 #[test]
+fn a_pasted_q_does_not_quit_and_quitting_turns_paste_mode_off() {
+    let mut tui = spawn(100, 24);
+    tui.wait_for("alpha", WAIT).unwrap();
+    assert!(tui.bracketed_paste());
+    tui.paste("q\r").unwrap();
+    assert!(
+        tui.wait_exit(Duration::from_millis(500)).is_err(),
+        "a paste quit the app"
+    );
+    tui.send("q").unwrap();
+    assert_eq!(tui.wait_exit(Duration::from_secs(2)).unwrap(), 0);
+    assert!(!tui.bracketed_paste());
+}
+
+#[test]
 fn sigterm_restores_the_terminal_and_exits_cleanly() {
     let mut tui = spawn(100, 24);
     tui.wait_for("alpha", WAIT).unwrap();

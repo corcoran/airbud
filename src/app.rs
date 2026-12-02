@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event},
+    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -24,6 +24,7 @@ use crate::handlers::{
     keyboard::{KeyOutcome, handle_key},
     login,
     responses::apply,
+    search,
     terminal::{
         copy_with_command, handle_run_result, handle_spawn_error, login_failed_prompt,
         tail_failed_prompt, tail_needs_pause,
@@ -31,7 +32,7 @@ use crate::handlers::{
 };
 use crate::logic;
 use crate::logic::tags::LocalTags;
-use crate::model::{InstanceStatus, Model, Screen, TerminalRequest, WorkerCommand};
+use crate::model::{Dialog, InstanceStatus, Model, Screen, TerminalRequest, WorkerCommand};
 use crate::services::instance::{Response, ResponseBody, WorkerHandle, spawn_instance_worker};
 use crate::ui;
 
@@ -206,10 +207,11 @@ fn dispatch(
 /// Room for a full repaint of a wide terminal, so it goes out in one or two writes.
 const WRITE_BUFFER: usize = 64 * 1024;
 
+/// Bracketed paste makes pasted text one `Event::Paste`, not a run of key presses.
 fn enter_terminal() -> Result<Terminal<CrosstermBackend<io::BufWriter<io::Stdout>>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
     let writer = io::BufWriter::with_capacity(WRITE_BUFFER, stdout);
     Ok(Terminal::new(CrosstermBackend::new(writer))?)
 }
@@ -217,6 +219,7 @@ fn enter_terminal() -> Result<Terminal<CrosstermBackend<io::BufWriter<io::Stdout
 /// Each step runs even if an earlier one failed, so a partial setup is always undone.
 fn restore_terminal() {
     let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
 }
 
@@ -333,9 +336,11 @@ where
             debug_log(&note);
         }
 
-        if event::poll(POLL_INTERVAL)?
-            && let Event::Key(key) = event::read()?
-        {
+        if event::poll(POLL_INTERVAL)? {
+            let first = event::read()?;
+            if !matches!(first, Event::Key(_) | Event::Paste(_)) {
+                continue;
+            }
             let waiting = || -> Result<Option<Event>> {
                 Ok(if event::poll(Duration::ZERO)? {
                     Some(event::read()?)
@@ -344,7 +349,7 @@ where
                 })
             };
             let after = |m: &mut Model| dispatch(m, workers, sender);
-            if handle_keys(model, key, waiting, after)? == KeyOutcome::Quit {
+            if handle_keys(model, first, waiting, after)? == KeyOutcome::Quit {
                 return Ok(());
             }
         }
@@ -370,45 +375,60 @@ fn frame_note(drawing: Duration, total: Duration) -> Option<String> {
 /// frame through.
 const MAX_EVENTS_PER_FRAME: usize = 64;
 
-/// Handles `first`, then the keys already waiting, with one frame for the lot.
-/// It stops at a quit, a terminal request, or a change of screen, which the
-/// next frame has to see first. `next` gives the next waiting event, and
-/// `after` runs after each key.
+/// Handles `first`, then the keys and pastes already waiting, with one frame
+/// for the lot. It stops at a quit, a terminal request, or a change of screen,
+/// which the next frame has to see first. A key that opens a write dialog also
+/// stops it and drops every event still waiting, so no key typed ahead can
+/// confirm a dialog that is not on screen yet. `next` gives the next waiting
+/// event, and `after` runs after each key or paste.
 fn handle_keys(
     model: &mut Model,
-    first: crossterm::event::KeyEvent,
+    first: Event,
     mut next: impl FnMut() -> Result<Option<Event>>,
     mut after: impl FnMut(&mut Model),
 ) -> Result<KeyOutcome> {
     let screen = std::mem::discriminant(model.nav.base());
-    let mut key = first;
+    let mut event = first;
     let mut seen = 0;
     loop {
-        debug_log(&format!("key: {key:?}"));
-        if handle_key(model, key) == KeyOutcome::Quit {
-            return Ok(KeyOutcome::Quit);
-        }
-        after(model);
         seen += 1;
-        if seen >= MAX_EVENTS_PER_FRAME
-            || !model.ui.terminal_requests.is_empty()
-            || std::mem::discriminant(model.nav.base()) != screen
-        {
+        match event {
+            Event::Key(key) => {
+                debug_log(&format!("key: {key:?}"));
+                let confirming = asks_to_confirm(model);
+                if handle_key(model, key) == KeyOutcome::Quit {
+                    return Ok(KeyOutcome::Quit);
+                }
+                after(model);
+                if !confirming && asks_to_confirm(model) {
+                    while next()?.is_some() {}
+                    return Ok(KeyOutcome::Continue);
+                }
+                if !model.ui.terminal_requests.is_empty()
+                    || std::mem::discriminant(model.nav.base()) != screen
+                {
+                    return Ok(KeyOutcome::Continue);
+                }
+            }
+            Event::Paste(text) => {
+                search::paste(model, &text);
+                after(model);
+            }
+            _ => {}
+        }
+        if seen >= MAX_EVENTS_PER_FRAME {
             return Ok(KeyOutcome::Continue);
         }
-        key = loop {
-            match next()? {
-                Some(Event::Key(key)) => break key,
-                Some(_) => {
-                    seen += 1;
-                    if seen >= MAX_EVENTS_PER_FRAME {
-                        return Ok(KeyOutcome::Continue);
-                    }
-                }
-                None => return Ok(KeyOutcome::Continue),
-            }
+        event = match next()? {
+            Some(event) => event,
+            None => return Ok(KeyOutcome::Continue),
         };
     }
+}
+
+/// True while a dialog that sends a write on a key is open.
+fn asks_to_confirm(model: &Model) -> bool {
+    matches!(model.ui.dialog, Some(Dialog::Pause(_)))
 }
 
 /// Leaves the alternate screen and raw mode, runs `f`, and restores both
@@ -423,11 +443,16 @@ where
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
+        DisableBracketedPaste,
         LeaveAlternateScreen,
         crossterm::cursor::Show
     )?;
     let out = f();
-    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        EnterAlternateScreen,
+        EnableBracketedPaste
+    )?;
     enable_raw_mode()?;
     // Keys typed while the program ran, such as a second Enter at a prompt,
     // would otherwise reach the app as commands. A stray `q` quits.
@@ -588,6 +613,14 @@ mod tests {
 
         /// The outcome, and how many times `after` ran.
         fn run(m: &mut Model, first: KeyEvent, rest: &mut VecDeque<Event>) -> (KeyOutcome, usize) {
+            run_event(m, Event::Key(first), rest)
+        }
+
+        fn run_event(
+            m: &mut Model,
+            first: Event,
+            rest: &mut VecDeque<Event>,
+        ) -> (KeyOutcome, usize) {
             let mut after = 0;
             let out = handle_keys(m, first, || Ok(rest.pop_front()), |_| after += 1).unwrap();
             (out, after)
@@ -653,6 +686,101 @@ mod tests {
                 (KeyOutcome::Quit, 0)
             );
             assert_eq!(rest.len(), 1);
+        }
+
+        /// `listed` with instance `a` connected, on production or not, and the outbox empty.
+        fn connected(production: bool) -> Model {
+            let mut m = listed();
+            m.instances[0].status = InstanceStatus::Ok {
+                dag_count: 6,
+                version: "2.10.5".into(),
+            };
+            m.instances[0].production = production;
+            m.outbox.clear();
+            m
+        }
+
+        fn writes(m: &Model) -> usize {
+            m.outbox
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        WorkerCommand::Send {
+                            request: crate::services::instance::Request::SetPaused { .. },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+
+        #[test]
+        fn keys_typed_ahead_of_a_write_dialog_are_dropped_until_it_is_drawn() {
+            for production in [true, false] {
+                for confirm in [KeyCode::Char('y'), KeyCode::Enter] {
+                    let mut m = connected(production);
+                    let mut rest = VecDeque::from([
+                        Event::Key(key(confirm)),
+                        Event::Resize(80, 24),
+                        Event::Key(key(KeyCode::Down)),
+                    ]);
+                    run(&mut m, key(KeyCode::Char('p')), &mut rest);
+                    let case = format!("production {production}, {confirm:?}");
+                    match &m.ui.dialog {
+                        Some(crate::model::Dialog::Pause(d)) => assert!(!d.sending, "{case}"),
+                        other => panic!("{case}: no pause dialog: {other:?}"),
+                    }
+                    assert!(!m.instances[0].write_in_flight, "{case}");
+                    assert_eq!(writes(&m), 0, "{case}");
+                    assert!(rest.is_empty(), "{case}: the waiting events are dropped");
+                }
+            }
+        }
+
+        #[test]
+        fn a_paste_goes_into_an_open_search_box_without_its_line_breaks() {
+            let mut m = connected(false);
+            let mut rest = VecDeque::from([
+                Event::Paste("d\r\n2\n".into()),
+                Event::Key(key(KeyCode::Char('x'))),
+            ]);
+            run(&mut m, key(KeyCode::Char('/')), &mut rest);
+            assert_eq!(m.ui.dag_search.text, "d2x");
+            assert!(m.ui.dag_search.typing, "the box is still open");
+        }
+
+        #[test]
+        fn a_paste_with_no_search_box_open_does_nothing() {
+            let mut m = connected(true);
+            let before = m.selected_dag_id();
+            let (out, _) = run_event(&mut m, Event::Paste("py\n".into()), &mut VecDeque::new());
+            assert_eq!(out, KeyOutcome::Continue);
+            assert_eq!(m.ui.dialog, None);
+            assert!(m.outbox.is_empty());
+            assert!(m.ui.toasts.is_empty());
+            assert!(!m.ui.dag_search.typing);
+            assert_eq!(m.selected_dag_id(), before);
+
+            let mut rest = VecDeque::from([Event::Key(key(KeyCode::Down))]);
+            run_event(&mut m, Event::Paste("py\n".into()), &mut rest);
+            assert!(rest.is_empty(), "keys after it still count");
+            assert_ne!(m.selected_dag_id(), before);
+            assert_eq!(writes(&m), 0);
+        }
+
+        #[test]
+        fn a_paste_never_reaches_an_open_write_dialog() {
+            for production in [true, false] {
+                let mut m = connected(production);
+                handle_key(&mut m, key(KeyCode::Char('p')));
+                run_event(&mut m, Event::Paste("y\n".into()), &mut VecDeque::new());
+                match &m.ui.dialog {
+                    Some(crate::model::Dialog::Pause(d)) => assert!(!d.sending),
+                    other => panic!("production {production}: {other:?}"),
+                }
+                assert_eq!(writes(&m), 0);
+            }
         }
 
         #[test]

@@ -258,6 +258,19 @@ fn help_wraps_a_long_hint_under_its_description_at_80_columns() {
 
 #[test]
 #[ignore]
+fn a_paste_goes_into_the_filter_without_its_line_break() {
+    let mut tui = spawn("filter-paste", 120, 30);
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("/").unwrap();
+    tui.wait_for("⏎ keep  Esc cancel", WAIT).unwrap();
+    // The line break inside the paste would keep the filter if it counted
+    tui.paste("back\rup").unwrap();
+    tui.wait_for("/ backup█", WAIT).unwrap();
+    tui.wait_for("match \"backup\"", WAIT).unwrap();
+}
+
+#[test]
+#[ignore]
 fn slash_filters_and_ranks_dags() {
     // `wait_for_runs` needs `weather_hourly` on screen, and 30 rows don't reach it
     let mut tui = spawn("filter", 120, 30);

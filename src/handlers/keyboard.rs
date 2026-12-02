@@ -21,8 +21,28 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.kind != KeyEventKind::Press {
         return KeyOutcome::Continue;
     }
+    let quit_armed = std::mem::take(&mut model.ui.quit_armed);
+    let outcome = handle_press(model, key);
+    if outcome == KeyOutcome::Quit && !quit_armed && !is_ctrl_c(key) {
+        let writing = model.instances.iter().find(|i| i.write_in_flight);
+        if let Some(name) = writing.map(|i| i.name.clone()) {
+            model.ui.quit_armed = true;
+            model.ui.toasts.push(Toast::info(format!(
+                "A change to {name} is still going. Press q again to quit anyway."
+            )));
+            return KeyOutcome::Continue;
+        }
+    }
+    outcome
+}
+
+fn is_ctrl_c(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
+}
+
+fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl && key.code == KeyCode::Char('c') {
+    if is_ctrl_c(key) {
         return KeyOutcome::Quit;
     }
     // A pause dialog judges every key with its modifiers, before the Ctrl
@@ -2591,6 +2611,46 @@ mod tests {
             "{:?}",
             sent(&m)
         );
+    }
+
+    const STILL_GOING: &str = "A change to b is still going. Press q again to quit anyway.";
+
+    fn toast_texts(m: &Model) -> Vec<&str> {
+        m.ui.toasts.iter().map(|t| t.message.as_str()).collect()
+    }
+
+    #[test]
+    fn quitting_while_a_write_is_in_flight_warns_first() {
+        for first in [KeyCode::Char('q'), KeyCode::Esc] {
+            for second in [KeyCode::Char('q'), KeyCode::Esc] {
+                let mut m = connected(false);
+                m.instances[1].write_in_flight = true;
+                assert_eq!(press(&mut m, first), KeyOutcome::Continue, "{first:?}");
+                assert_eq!(toast_texts(&m), [STILL_GOING]);
+                assert_eq!(m.ui.toasts[0].kind, crate::model::ToastKind::Info);
+                assert_eq!(press(&mut m, second), KeyOutcome::Quit, "{second:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_key_after_the_warning_makes_q_warn_again() {
+        let mut m = connected(false);
+        m.instances[1].write_in_flight = true;
+        press(&mut m, KeyCode::Char('q'));
+        press(&mut m, KeyCode::Down);
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Continue);
+        assert_eq!(toast_texts(&m), [STILL_GOING, STILL_GOING]);
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Quit);
+    }
+
+    #[test]
+    fn ctrl_c_quits_at_once_while_a_write_is_in_flight() {
+        let mut m = connected(false);
+        m.instances[1].write_in_flight = true;
+        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut m, key), KeyOutcome::Quit);
+        assert!(m.ui.toasts.is_empty());
     }
 
     #[test]

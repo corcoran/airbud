@@ -135,6 +135,27 @@ fn production_takes_only_y() {
 
 #[test]
 #[ignore]
+fn keys_typed_or_pasted_ahead_never_confirm() {
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore::new();
+    let mut tui = spawn("actions-ahead");
+    select(&mut tui);
+    tui.paste("py\r").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!tui.screen().contains("Pause on"), "{}", tui.screen());
+    // One write, so `p` and `y` arrive together
+    tui.send("py").unwrap();
+    tui.wait_for("Pause on demo", WAIT).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!tui.screen().contains("Sending…"), "{}", tui.screen());
+    assert!(!is_paused());
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Pause on demo", WAIT).unwrap();
+    assert!(!is_paused());
+}
+
+#[test]
+#[ignore]
 fn read_only_hides_p_and_says_so() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _restore = Restore::new();
