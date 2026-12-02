@@ -21,6 +21,7 @@ use crate::logic::llm::needs::{
 };
 use crate::logic::llm::redact::redact;
 use crate::logic::llm::trim::{self, Keep, Prepared, cut_line, thousands};
+use crate::logic::runs::run_time;
 use crate::logic::schedule::{dag_zone, parse_zone};
 use crate::logic::secrets;
 use crate::model::llm::{FailureDetail, LlmBrokenFile, LlmBundle, Part};
@@ -1346,11 +1347,9 @@ fn stamp(at: DateTime<Utc>, tz: Tz) -> String {
     at.with_timezone(&tz).format("%m-%d %H:%M").to_string()
 }
 
-/// When the run's data interval ends, else its logical date.
+/// The time the screen shows the run at, from [`run_time`].
 fn run_label(run: &DagRun, tz: Tz) -> String {
-    run.data_interval_end
-        .or(run.logical_date)
-        .map_or_else(|| run.dag_run_id.clone(), |at| stamp(at, tz))
+    run_time(run).map_or_else(|| run.dag_run_id.clone(), |at| stamp(at, tz))
 }
 
 fn ti_name(ti: &TaskInstance) -> String {
@@ -2359,6 +2358,24 @@ mod tests {
             ["| 12-01 07:00 → 11-30 08:00 | success ×24 | 3m–6m | | |"],
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_manual_run_is_labelled_when_it_was_triggered() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 25, 14, 0, 0).unwrap();
+        let mut manual = run("m", RunState::Success, at, Some(1));
+        manual.run_type = "manual".into();
+        manual.logical_date = Some(at);
+        // Airflow gives a manual run the last finished interval
+        manual.data_interval_start = Some(Utc.with_ymd_and_hms(2026, 10, 2, 10, 0, 0).unwrap());
+        manual.data_interval_end = Some(Utc.with_ymd_and_hms(2026, 11, 2, 10, 0, 0).unwrap());
+        let out = text(&runs_bundle(vec![manual]));
+        assert_eq!(
+            table_rows(&out),
+            ["| 11-25 14:00 manual | success | 1m | | |"],
+            "{out}"
+        );
+        assert!(out.contains("last success 11-25 14:00"), "{out}");
     }
 
     #[test]

@@ -161,3 +161,45 @@ fn a_scheduled_run_after_manual_ones_is_the_newest_run() {
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The copy, once the clipboard command has written it.
+fn pasted(paste: &Path) -> String {
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(paste)
+            && !text.is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(300));
+            return std::fs::read_to_string(paste).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("nothing was pasted into {}", paste.display());
+}
+
+#[test]
+fn the_copy_for_an_llm_lists_runs_by_when_they_ran() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(mount(&server));
+    let dir = test_dir("run-order-copy");
+    let mut tui = spawn(&server, &dir);
+    tui.wait_for("1 failing", WAIT).unwrap();
+    tui.send("Y").unwrap();
+    tui.wait_for("Copied", WAIT).unwrap();
+
+    let text = pasted(&dir.join("paste.md"));
+    let rows: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("|---"))
+        .skip(1)
+        .take_while(|l| l.starts_with('|'))
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert!(rows[0].starts_with("| 12-02 10:00 | failed |"), "{text}");
+    assert!(
+        rows[1].starts_with("| 11-29 14:00 → 11-02 10:00 | success ×13 |"),
+        "{text}"
+    );
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
