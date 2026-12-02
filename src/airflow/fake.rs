@@ -112,7 +112,7 @@ impl FakeClient {
         FakeClient::default()
     }
 
-    /// Makes `list_dags`, `import_errors`, `list_dag_runs`,
+    /// Makes `list_dags`, `import_errors`, `list_tasks`, `list_dag_runs`,
     /// `list_dag_runs_batch` and `event_logs` wait this long (tokio clock)
     /// before answering.
     pub fn set_delay(&self, delay: Duration) {
@@ -203,6 +203,7 @@ impl AirflowClient for FakeClient {
     }
 
     async fn list_tasks(&self, dag_id: &str) -> Result<Vec<Task>, ClientError> {
+        self.delayed().await;
         self.record(format!("list_tasks dag_id={dag_id}"), |s| &s.list_tasks)
     }
 

@@ -550,6 +550,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Connections(_)
         | ResponseBody::Connection(_)
         | ResponseBody::WebLogin(_)
+        | ResponseBody::PausedSet { .. }
         | ResponseBody::Run { .. }
         | ResponseBody::ForLlm(_)
         | ResponseBody::BrokenFileForLlm(_)

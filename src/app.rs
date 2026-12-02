@@ -138,11 +138,12 @@ fn spawn_workers(
         .instances
         .iter()
         .enumerate()
-        .map(|(index, cfg)| match airflow::build_client(cfg) {
-            Ok(client) => Some(spawn_instance_worker(
+        .map(|(index, cfg)| match airflow::build_clients(cfg) {
+            Ok(clients) => Some(spawn_instance_worker(
                 index,
                 cfg.clone(),
-                client,
+                clients.read,
+                clients.write,
                 responses.clone(),
                 refresh,
             )),

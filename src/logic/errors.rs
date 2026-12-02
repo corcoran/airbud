@@ -64,6 +64,10 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::Connections => plain("the connections"),
         RequestKey::Connection(id) => plain(&format!("the connection {id}")),
         RequestKey::WebLogin => plain("the web login"),
+        RequestKey::SetPaused { dag_id: d, paused } => of_dag(
+            d,
+            format!("{} {d}", if *paused { "pausing" } else { "unpausing" }),
+        ),
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("the run {run_id} of {d}")),
@@ -189,6 +193,22 @@ mod tests {
             (RequestKey::Connections, "the connections", None),
             (RequestKey::Connection("c".into()), "the connection c", None),
             (RequestKey::WebLogin, "the web login", None),
+            (
+                RequestKey::SetPaused {
+                    dag_id: "d".into(),
+                    paused: true,
+                },
+                "pausing d",
+                d(),
+            ),
+            (
+                RequestKey::SetPaused {
+                    dag_id: "d".into(),
+                    paused: false,
+                },
+                "unpausing d",
+                d(),
+            ),
             (
                 RequestKey::Run {
                     dag_id: "d".into(),

@@ -12,6 +12,11 @@
 //!   foreground, with a `Slow` timer from this ask and `Error`, not
 //!   `BackgroundError`, if it fails. An ask that comes after the request has
 //!   fixed its answer is dropped.
+//! - A foreground `RefreshDagList`, or `LoadDagDetails` for the same DAG, that
+//!   finds the request started is never dropped: the request runs once more
+//!   right after it answers, so the last answer the app gets was read after
+//!   the ask. Any number of asks during one run add one more run. A timer tick
+//!   while a request of its kind is started does nothing.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
 //!   a permit, including the per-DAG run calls inside one refresh.
 //! - The worker starts paused. A successful `Check` unpauses it and starts a
@@ -54,6 +59,9 @@
 //!   Only a failed DAG details call sends `Error`; any other failed call
 //!   becomes that part's reason. `GatherBrokenFileForLlm` answers one
 //!   `BrokenFileForLlm` and never fails. Neither refreshes by itself.
+//! - `SetPaused` answers one `PausedSet`. It is never sent in the background
+//!   lane and never retried. A worker with no writer answers `Error` with
+//!   `NotAllowed` and calls nothing.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
 //!   always before its answer. A background request no foreground ask joined
@@ -73,7 +81,7 @@ use chrono_tz::Tz;
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::airflow::client::{
-    AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, RunQuery, TiKey, WebLogin,
 };
 use crate::airflow::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance,
@@ -194,6 +202,11 @@ pub enum Request {
     },
     /// A fresh web UI login link. MWAA only.
     MintWebLogin,
+    /// Pauses or unpauses one DAG. Needs the instance's writer.
+    SetPaused {
+        dag_id: String,
+        paused: bool,
+    },
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
     /// and how many of those failed. `finished` says the day will not change
     /// any more; the answer carries it back.
@@ -268,6 +281,10 @@ pub enum RequestKey {
     Connections,
     Connection(String),
     WebLogin,
+    SetPaused {
+        dag_id: String,
+        paused: bool,
+    },
     Run {
         dag_id: String,
         run_id: String,
@@ -344,6 +361,10 @@ impl Request {
             Request::LoadConnections => RequestKey::Connections,
             Request::LoadConnection(id) => RequestKey::Connection(id.clone()),
             Request::MintWebLogin => RequestKey::WebLogin,
+            Request::SetPaused { dag_id, paused } => RequestKey::SetPaused {
+                dag_id: dag_id.clone(),
+                paused: *paused,
+            },
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
@@ -468,6 +489,10 @@ pub enum ResponseBody {
     Connection(Box<Connection>),
     /// The link carries a token: `Debug` leaves it out, and it goes nowhere but the browser.
     WebLogin(WebLogin),
+    /// Airflow's answer to a pause or unpause: the DAG as it now is.
+    PausedSet {
+        dag: Box<Dag>,
+    },
     /// The run exists.
     Run {
         dag_id: String,
@@ -560,16 +585,26 @@ pub fn spawn_instance_worker(
     index: usize,
     cfg: InstanceConfig,
     client: Arc<dyn AirflowClient>,
+    writer: Option<Arc<dyn AirflowWriter>>,
     responses: mpsc::UnboundedSender<Response>,
     refresh: Duration,
 ) -> WorkerHandle {
-    spawn_with_clock(index, cfg, client, responses, refresh, Arc::new(Utc::now))
+    spawn_with_clock(
+        index,
+        cfg,
+        client,
+        writer,
+        responses,
+        refresh,
+        Arc::new(Utc::now),
+    )
 }
 
 pub fn spawn_with_clock(
     index: usize,
     cfg: InstanceConfig,
     client: Arc<dyn AirflowClient>,
+    writer: Option<Arc<dyn AirflowWriter>>,
     responses: mpsc::UnboundedSender<Response>,
     refresh: Duration,
     now: Clock,
@@ -581,6 +616,7 @@ pub fn spawn_with_clock(
         index,
         cfg,
         client,
+        writer,
         responses,
         permits: Semaphore::new(MAX_IN_FLIGHT),
         background_calls: Semaphore::new(MAX_BACKGROUND),
@@ -601,6 +637,7 @@ pub(super) struct Ctx {
     index: usize,
     cfg: InstanceConfig,
     pub(super) client: Arc<dyn AirflowClient>,
+    pub(super) writer: Option<Arc<dyn AirflowWriter>>,
     responses: mpsc::UnboundedSender<Response>,
     permits: Semaphore,
     /// Limits background client calls to `MAX_BACKGROUND` at once.
@@ -705,6 +742,8 @@ struct Finished {
 /// `foreground` under it just before it sends the answer. So a `Slow` reaches
 /// the channel before the answer or not at all, and an ask either joins in
 /// time to make the answer foreground or comes after the answer is fixed.
+/// Likewise the task sets `closed` and reads `again` under the lock just after
+/// it sends the answer, so `again` is either seen or refused.
 #[derive(Clone, Default)]
 struct Watch(Arc<Mutex<Watched>>);
 
@@ -714,6 +753,10 @@ struct Watched {
     /// Asked for in the foreground, when sent or by joining later.
     foreground: bool,
     slow_timer: Option<tokio::task::JoinHandle<()>>,
+    /// The task sends the request again once it has answered.
+    again: bool,
+    /// The task has answered and read `again`.
+    closed: bool,
 }
 
 impl Watch {
@@ -749,6 +792,32 @@ impl Watch {
         }
         watched.foreground
     }
+
+    /// Makes the task send the request again once it has answered. False when
+    /// the task has already answered and will not.
+    fn again(&self) -> bool {
+        let mut watched = self.0.lock().unwrap();
+        if watched.closed {
+            return false;
+        }
+        watched.again = true;
+        true
+    }
+
+    /// Call just after sending the answer. Returns whether to send the request again.
+    fn close(&self) -> bool {
+        let mut watched = self.0.lock().unwrap();
+        watched.closed = true;
+        watched.again
+    }
+}
+
+/// A foreground ask that joins one of these runs it once more after it answers.
+fn runs_again(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::RefreshDagList | Request::LoadDagDetails { .. }
+    )
 }
 
 impl Drop for Done {
@@ -768,12 +837,15 @@ struct Lanes {
     in_flight: HashMap<RequestKey, Watch>,
     background_running: usize,
     queued: VecDeque<Request>,
+    /// Started again in the foreground once their key is free. An ask joined
+    /// these after their task had answered, too late for `Watch::again`.
+    restart: HashMap<RequestKey, Request>,
 }
 
 enum Admit {
     Start(Request, Watch),
     /// A foreground ask for a started key.
-    Join(RequestKey, Watch),
+    Join(Request, Watch),
     Queued,
     Dropped,
 }
@@ -788,7 +860,7 @@ impl Lanes {
             if background {
                 return Admit::Dropped;
             }
-            return Admit::Join(key, watch.clone());
+            return Admit::Join(request, watch.clone());
         }
         let queued_at = self.queued.iter().position(|q| q.key() == key);
         if background {
@@ -814,11 +886,35 @@ impl Lanes {
         Some((request, watch))
     }
 
-    fn finish(&mut self, finished: &Finished) {
+    /// Frees the key. Returns the request to start again, if any.
+    fn finish(&mut self, finished: &Finished) -> Option<Request> {
         self.in_flight.remove(&finished.key);
         if finished.background {
             self.background_running -= 1;
         }
+        self.restart.remove(&finished.key)
+    }
+
+    /// A foreground ask joined the started request. One that `runs_again`
+    /// makes it run once more after it answers.
+    fn run_again(&mut self, request: Request, watch: &Watch) {
+        if runs_again(&request) && !watch.again() {
+            self.restart.insert(request.key(), request);
+        }
+    }
+}
+
+/// Frees a finished key, and starts its request again when an ask joined it too late.
+fn finish(
+    ctx: &Arc<Ctx>,
+    lanes: &mut Lanes,
+    finished: &Finished,
+    done_tx: &mpsc::UnboundedSender<Finished>,
+) {
+    if let Some(request) = lanes.finish(finished)
+        && let Admit::Start(request, watch) = lanes.admit(request, false)
+    {
+        spawn_request(ctx, request, false, watch, done_tx);
     }
 }
 
@@ -857,7 +953,7 @@ async fn run(
         let first = tokio::select! {
             biased;
             Some(finished) = done_rx.recv() => {
-                lanes.finish(&finished);
+                finish(&ctx, &mut lanes, &finished, &done_tx);
                 start_background(&ctx, &mut lanes, &done_tx).await;
                 continue;
             }
@@ -882,14 +978,21 @@ async fn run(
                 timer = timer_for(&active_rx, &paused_rx);
                 continue;
             }
-            _ = timer.tick() => Sent {
-                request: if *paused_rx.borrow() {
+            _ = timer.tick() => {
+                let request = if *paused_rx.borrow() {
                     Request::Check
                 } else {
                     Request::RefreshDagList
-                },
-                background: false,
-            },
+                };
+                // A tick that joined would run a slow refresh again, back to back
+                if lanes.in_flight.contains_key(&request.key()) {
+                    continue;
+                }
+                Sent {
+                    request,
+                    background: false,
+                }
+            }
         };
         // Everything already sent is sorted into its lane before anything
         // background starts, so a foreground request sent just after a
@@ -900,7 +1003,7 @@ async fn run(
         }
         // A re-send in the batch may follow the response of the same key.
         while let Ok(finished) = done_rx.try_recv() {
-            lanes.finish(&finished);
+            finish(&ctx, &mut lanes, &finished, &done_tx);
         }
         for Sent {
             request,
@@ -911,7 +1014,10 @@ async fn run(
                 Admit::Start(request, watch) => {
                     spawn_request(&ctx, request, false, watch, &done_tx)
                 }
-                Admit::Join(key, watch) => watch.ask(&ctx, key),
+                Admit::Join(request, watch) => {
+                    watch.ask(&ctx, request.key());
+                    lanes.run_again(request, &watch);
+                }
                 Admit::Queued | Admit::Dropped => {}
             }
         }
@@ -959,6 +1065,7 @@ fn spawn_request(
     if !background {
         watch.ask(ctx, key.clone());
     }
+    let again = runs_again(&request).then(|| request.clone());
     let ctx = ctx.clone();
     tokio::spawn(BACKGROUND.scope(background, async move {
         let last = match request {
@@ -1112,6 +1219,18 @@ fn spawn_request(
                     .await
                     .map(ResponseBody::WebLogin),
             ),
+            Request::SetPaused { dag_id, paused } => match &ctx.writer {
+                None => ResponseBody::Error {
+                    request: key,
+                    error: ClientError::NotAllowed("a write from a read-only instance".into()),
+                },
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.set_paused(&dag_id, paused))
+                        .await
+                        .map(|dag| ResponseBody::PausedSet { dag: Box::new(dag) }),
+                ),
+            },
             Request::LoadDayCounts {
                 dag_id,
                 day,
@@ -1141,9 +1260,16 @@ fn spawn_request(
         };
         let check_ok = matches!(&last, ResponseBody::Checked(report) if report.ok);
         ctx.send(last);
-        if check_ok && let Some(tx) = ctx.requeue.upgrade() {
+        let resend = if check_ok {
+            Some(Request::RefreshDagList)
+        } else {
+            again.filter(|_| watch.close())
+        };
+        if let Some(request) = resend
+            && let Some(tx) = ctx.requeue.upgrade()
+        {
             let _ = tx.send(Sent {
-                request: Request::RefreshDagList,
+                request,
                 background: false,
             });
         }
@@ -1653,7 +1779,18 @@ mod tests {
         refresh: Duration,
     ) -> (WorkerHandle, mpsc::UnboundedReceiver<Response>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let h = spawn_with_clock(0, cfg(), f.clone(), tx, refresh, Arc::new(now));
+        let h = spawn_with_clock(0, cfg(), f.clone(), None, tx, refresh, Arc::new(now));
+        (h, rx)
+    }
+
+    fn start_with_writer(
+        f: &Arc<FakeClient>,
+        w: Option<Arc<crate::airflow::fake::FakeWriter>>,
+        refresh: Duration,
+    ) -> (WorkerHandle, mpsc::UnboundedReceiver<Response>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let writer = w.map(|w| w as Arc<dyn crate::airflow::client::AirflowWriter>);
+        let h = spawn_with_clock(0, cfg(), f.clone(), writer, tx, refresh, Arc::new(now));
         (h, rx)
     }
 
@@ -1667,6 +1804,7 @@ mod tests {
             0,
             cfg(),
             f.clone(),
+            None,
             tx,
             refresh,
             Arc::new(move || *clock.lock().unwrap()),
@@ -2207,6 +2345,78 @@ mod tests {
         assert_eq!(request, RequestKey::FirstRun("d".into()));
     }
 
+    fn paused_dag(id: &str) -> Dag {
+        let mut d = dag(id);
+        d.is_paused = true;
+        d
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_paused_answers_with_the_dag() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_set_paused(Ok(paused_dag("a")));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        });
+        let ResponseBody::PausedSet { dag } = next(&mut rx).await.body else {
+            panic!("no PausedSet")
+        };
+        assert!(dag.is_paused);
+        assert_eq!(w.calls(), vec!["set_paused dag_id=a paused=true"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_set_paused() {
+        let f = fake(1);
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::SetPaused { .. },
+                    error: ClientError::NotAllowed(_),
+                }
+            ),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_is_an_error_and_is_not_retried() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_set_paused(Err(ClientError::Timeout));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(15));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::SetPaused {
+            dag_id: "a".into(),
+            paused: true,
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::SetPaused { .. },
+                    error: ClientError::Timeout,
+                }
+            ),
+            "{body:?}"
+        );
+        until_refresh_done(&mut rx).await;
+        assert_eq!(w.calls().len(), 1);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn web_login_request_answers_with_the_login_or_an_error() {
         let f = fake(0);
@@ -2271,19 +2481,173 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn duplicate_requests_are_dropped() {
+        let f = slow_fake(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        for _ in 0..3 {
+            h.send(event_log_request());
+        }
+        let body = next(&mut rx).await.body;
+        assert!(matches!(body, ResponseBody::EventLog { .. }), "{body:?}");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(count(&f.calls(), "event_logs"), 1);
+        assert!(rx.try_recv().is_err());
+        h.send(event_log_request());
+        next(&mut rx).await;
+        assert_eq!(count(&f.calls(), "event_logs"), 2);
+    }
+
+    fn list_with(paused: bool) -> Vec<Dag> {
+        let mut d = dag("d0");
+        d.is_paused = paused;
+        vec![d]
+    }
+
+    /// The rest of a refresh, or `None` when it doesn't end within 30 s.
+    async fn refresh_within_30s(
+        rx: &mut mpsc::UnboundedReceiver<Response>,
+    ) -> Option<Vec<ResponseBody>> {
+        tokio::time::timeout(Duration::from_secs(30), until_refresh_done(rx))
+            .await
+            .ok()
+    }
+
+    fn last_dag_list(out: &[ResponseBody]) -> Option<&Vec<Dag>> {
+        out.iter().rev().find_map(|b| match b {
+            ResponseBody::DagList { dags, .. } => Some(dags),
+            _ => None,
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_asked_for_while_one_runs_runs_once_more_after_it() {
         let f = fake(1);
         f.set_delay(Duration::from_secs(1));
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send(Request::RefreshDagList);
+        let first = next(&mut rx).await.body;
+        assert_eq!(last_dag_list(&[first]), Some(&list_with(false)));
+        // Two asks while it runs, then Airflow changes
         h.send(Request::RefreshDagList);
         h.send(Request::RefreshDagList);
-        until_refresh_done(&mut rx).await;
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        assert_eq!(count(&f.calls(), "list_dags"), 1);
+        tokio::task::yield_now().await;
+        f.set_list_dags(Ok(list_with(true)));
+        refresh_within_30s(&mut rx)
+            .await
+            .expect("the first refresh ends");
+        let again = refresh_within_30s(&mut rx)
+            .await
+            .expect("a second refresh runs");
+        assert_eq!(last_dag_list(&again), Some(&list_with(true)));
+        let calls = f.calls();
+        let lists: Vec<usize> = (0..calls.len())
+            .filter(|&i| calls[i] == "list_dags")
+            .collect();
+        let first_end = calls
+            .iter()
+            .position(|c| c.starts_with("list_dag_runs_batch"));
+        assert!(
+            matches!((lists.as_slice(), first_end), ([_, second], Some(end)) if *second > end),
+            "the second list call comes after the first refresh: {calls:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(count(&f.calls(), "list_dags"), 2, "both asks share one run");
         assert!(rx.try_recv().is_err());
-        h.send(Request::RefreshDagList);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_details_load_asked_for_while_one_runs_runs_once_more_after_it() {
+        let f = fake(0);
+        f.set_delay(Duration::from_secs(1));
+        f.set_dag_details(Ok(details_value("x")));
+        f.set_list_tasks(Ok(vec![task("a")]));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let load = || Request::LoadDagDetails { dag_id: "x".into() };
+        h.send(load());
+        // The first load has read the DAG and waits on its tasks
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(count(&f.calls(), "dag_details"), 1);
+        h.send(load());
+        tokio::task::yield_now().await;
+        let mut paused = details_value("x");
+        paused.dag.is_paused = true;
+        f.set_dag_details(Ok(paused));
+        let is_paused = |body: ResponseBody| match body {
+            ResponseBody::DagDetails { details, .. } => details.dag.is_paused,
+            other => panic!("{other:?}"),
+        };
+        assert!(!is_paused(next(&mut rx).await.body), "the first load");
+        let again = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("a second load runs")
+            .unwrap();
+        assert!(is_paused(again.body));
+        assert_eq!(count(&f.calls(), "dag_details"), 2);
+        // Another DAG's load is not the same request
+        h.send(Request::LoadDagDetails { dag_id: "y".into() });
+        next(&mut rx).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// A tick while a refresh runs adds no refresh after it: the next one
+    /// waits for the next tick.
+    #[tokio::test(start_paused = true)]
+    async fn a_tick_while_a_refresh_runs_adds_no_refresh_after_it() {
+        let f = fake(1);
+        let (h, mut rx) = start(&f, Duration::from_secs(7));
+        h.set_active(true);
+        check_ok(&f, &h, &mut rx).await;
+        f.set_delay(Duration::from_secs(10));
+        // The first tick's refresh takes 30 s, past the next ticks
         until_refresh_done(&mut rx).await;
-        assert_eq!(count(&f.calls(), "list_dags"), 2);
+        let ended = Instant::now();
+        loop {
+            if matches!(next(&mut rx).await.body, ResponseBody::DagList { .. }) {
+                break;
+            }
+        }
+        assert!(
+            ended.elapsed() > Duration::from_secs(10),
+            "the next refresh started at once: {:?}",
+            ended.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_ask_after_the_task_answered_starts_the_request_once_its_key_is_free() {
+        let details = || Request::LoadDagDetails { dag_id: "x".into() };
+        let runs = || runs_request("x");
+        let mut lanes = Lanes::default();
+        for request in [Request::RefreshDagList, details(), runs()] {
+            let Admit::Start(_, watch) = lanes.admit(request.clone(), false) else {
+                panic!("{request:?} did not start")
+            };
+            // The task has sent its answer and found nothing to run again
+            assert!(!watch.close());
+            let Admit::Join(ask, watch) = lanes.admit(request.clone(), false) else {
+                panic!("{request:?} did not join")
+            };
+            lanes.run_again(ask, &watch);
+        }
+        let done = |lanes: &mut Lanes, request: Request| {
+            lanes.finish(&Finished {
+                key: request.key(),
+                background: false,
+            })
+        };
+        assert!(matches!(
+            done(&mut lanes, Request::RefreshDagList),
+            Some(Request::RefreshDagList)
+        ));
+        assert_eq!(
+            done(&mut lanes, details()).map(|r| r.key()),
+            Some(details().key())
+        );
+        assert!(
+            done(&mut lanes, runs()).is_none(),
+            "other kinds don't run again"
+        );
+        assert!(lanes.restart.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
