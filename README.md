@@ -31,6 +31,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **Several instances, one key to switch.** `i` moves to the next instance and `I` lists them all with their status. An instance with a problem shows as `⚠ name` next to the current one. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
 - **DAG list.** Failing DAGs first. Each one has a line below it with the task that failed and its error. A DAG file that fails to import is a row at the top of "failing now", and `Enter` shows the full traceback. Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
 - **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
+- **DAG changes.** Pause a DAG, clear a task or run so it runs again, and trigger a run with its params. Every change asks first. See [Changing DAGs](#changing-dags).
 - **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
@@ -83,7 +84,7 @@ instances:
     password_env: AIRFLOW_PASSWORD
 ```
 
-The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red.
+The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red, and only `y` confirms a change there. With `read_only: true`, airbud changes nothing on that instance.
 
 | Setting | Default | Meaning |
 |---|---|---|
