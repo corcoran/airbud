@@ -140,7 +140,9 @@ fn the_footers_name_the_tabs_and_the_web_ui() {
         let mut tui = spawn(&format!("footer-{cols}"), cols, 24);
         tui.wait_for("failing now", WAIT).unwrap();
         let footer = tui.screen().lines().nth_back(1).unwrap().to_string();
-        for key in ["1-4 tabs", "W web UI", "? help", "q quit"] {
+        // At 80 columns `p pause` takes the room of `W web UI` on the DAG list.
+        let web = if cols == 80 { "p pause" } else { "W web UI" };
+        for key in ["1-4 tabs", web, "? help", "q quit"] {
             assert!(footer.contains(key), "{cols}: {footer}");
         }
         // The first row is the broken file. The second is a DAG.

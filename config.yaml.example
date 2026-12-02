@@ -62,7 +62,7 @@ instances:
     username: admin
     # Read the password from an environment variable, or set it with `password:`
     password_env: AIRBUD_DEMO_PASSWORD
-    # For a later version: true will hide every action that changes something (default: false)
+    # airbud can't change anything on this instance when true (default: false)
     read_only: false
 
 # The instance to open first (default: the first instance)

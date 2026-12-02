@@ -414,7 +414,7 @@ instances:                       # a list, so the order of the instance bar is y
     region: us-east-1
     aws_profile: default         # optional; otherwise the standard AWS credential chain
     login: work                  # optional with one login, which MWAA instances get anyway
-    production: true             # red instance tab; from v2, red dialogs and every change needs `y`
+    production: true             # red instance tab and red dialogs; every change needs y
     source:
       dags: ~/code/airflow-dags/dags   # local folder matching Airflow's dags folder
       # remote_dags: /usr/local/airflow/dags # default for MWAA
@@ -433,7 +433,7 @@ instances:                       # a list, so the order of the instance bar is y
     url: http://localhost:18080
     username: admin
     password_env: AIRBUD_DEMO_PASSWORD   # or `password:` inline
-    read_only: false             # from v2: true hides every action that changes something
+    read_only: true              # airbud can't change anything on this instance
 
 default_instance: production
 timezone: UTC                    # UTC | local | an IANA name; `z` toggles UTC/local

@@ -2,7 +2,7 @@
 
 A keyboard-driven terminal app for watching Apache Airflow. It connects to several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
 
-Version 1 is read-only. It never changes anything in Airflow.
+airbud can pause and unpause DAGs. Every change asks first, and on a `production: true` instance only `y` confirms.
 
 ![airbud opening a DAG, reading a failing task's log, checking the schedule and looking at variables](docs/assets/hero.gif)
 
@@ -324,7 +324,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Read-only.** Version 1 has no trigger, clear, pause, or editing. Use `W` to open the page in Airflow's web UI.
+- **Changes.** `p` pauses or unpauses a DAG. Clear and trigger are coming. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.

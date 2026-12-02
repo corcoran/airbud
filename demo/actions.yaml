@@ -1,0 +1,28 @@
+instances:
+  - name: demo
+    kind: airflow
+    url: http://127.0.0.1:18080
+    username: admin
+    password_env: AIRBUD_DEMO_PASSWORD
+    source:
+      dags: demo/dags
+      remote_dags: /opt/airflow/dags
+  - name: demo-prod
+    kind: airflow
+    url: http://127.0.0.1:18080
+    username: admin
+    password_env: AIRBUD_DEMO_PASSWORD
+    production: true
+    source:
+      dags: demo/dags
+      remote_dags: /opt/airflow/dags
+  - name: demo-ro
+    kind: airflow
+    url: http://127.0.0.1:18080
+    username: admin
+    password_env: AIRBUD_DEMO_PASSWORD
+    read_only: true
+    source:
+      dags: demo/dags
+      remote_dags: /opt/airflow/dags
+hide_tags_matching: '^DEMO-\d+$'

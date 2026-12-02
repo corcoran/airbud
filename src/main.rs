@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use airbud::{DEBUG, config, debug_log, default_debug_log_path, set_debug_log_path};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "A read-only terminal client for Apache Airflow")]
+#[command(version, about = "A terminal client for Apache Airflow")]
 struct Args {
     /// Config file (default: airbud/config.yaml in your config directory)
     #[arg(long, global = true)]
