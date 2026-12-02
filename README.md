@@ -34,7 +34,7 @@ The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs 
 - **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command. Paths in a traceback map to your local files and open in your editor.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
-- **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
+- **Variables and connections.** Read them, copy values, and reveal the ones the app hides. Add, edit and delete variables.
 - **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
@@ -312,9 +312,28 @@ The row under the title is `Today · Daily`. `Tab` and `Shift-Tab` switch betwee
 | `↑` `↓` | Move (`PgUp` `PgDn` page, `gg` `G` first or last) |
 | `r` | Variables: reveal the selected value |
 | `y` | Variables: copy the value |
+| `a` | Variables: add a variable |
+| `e` | Variables: edit the selected variable |
+| `d` | Variables: delete the selected variable |
 | `Esc` | Back to the DAGs tab |
 
-Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value.
+Inside a variable or a connection, `↑` `↓` scroll and `r` reveals hidden values. In a variable, `y` copies the value, `e` edits it and `d` deletes it.
+
+In the add and edit dialog:
+
+| Key | Does |
+|---|---|
+| `Tab` `Shift-Tab` | Next or previous field: key, value, description |
+| `Enter` | In the value box, a new line. In the key or description, open the review |
+| `Ctrl-S` | Open the review |
+| `Ctrl-E` | Edit the value in your editor |
+| `Ctrl-R` | Show a hidden value |
+| `Ctrl-U` | Empty the field |
+| `Esc` | Cancel |
+
+The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. On other instances `y` or `Enter` saves and `Esc` goes back.
+
+The delete dialog shows the key, the description and the first lines of the value. On a `production: true` instance only `y` deletes, and any other key cancels, except `Ctrl-R`, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
 
 `Ctrl-d` and `Ctrl-u` move half as far as `PgDn` and `PgUp`, wherever those work.
 
@@ -337,7 +356,9 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `a`, `e` and `d` on Variables add, edit and delete a variable. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Editing a value with `Ctrl-E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
+- **A secrets backend wins.** A variable kept in a secrets backend wins over one edited here.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.
@@ -352,7 +373,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Roadmap
 
-- **Version 3:** add, edit and delete variables and connections.
+- **Version 3:** add, edit and delete variables and connections. Variables are done. Connections are next.
 
 Not planned: Airflow 3, backfills, marking runs success or failed.
 

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds three DAG actions: pause, clear and trigger. Search exists only on the DAG list and the task log.**
+A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds three DAG actions: pause, clear and trigger; v3 adds editing variables, then connections. Search exists only on the DAG list and the task log.**
 
 The approved design is `docs/superpowers/specs/2026-11-28-airbud-design.md`. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
 
@@ -14,7 +14,7 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 
 ### Scope
 
-- **Reads and writes are separate.** The read client sends only GET, plus the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, plus the MWAA login `POST /aws_mwaa/login`. Writes go only through `AirflowWriter`, which has six calls: pause (`PATCH /api/v1/dags/{id}?update_mask=is_paused`), clear (`POST /api/v1/dags/{id}/clearTaskInstances`, always with a run id, never the run-clear endpoint) trigger (`POST /api/v1/dags/{id}/dagRuns`), and add, edit and delete of a variable (`POST /api/v1/variables`, `PATCH /api/v1/variables/{key}?update_mask=val`, `description` or `val,description`, and `DELETE /api/v1/variables/{key}`). Each write names its DAG or variable key, sends every option and is never retried; the only resend is the MWAA re-login after a 401, which Airflow refuses before acting. An allow-list under both clients refuses anything else before it is sent.
+- **Reads and writes are separate.** The read client sends only GET, plus the read-only POSTs `/api/v1/dags/~/dagRuns/list` and `/api/v1/dags/~/dagRuns/~/taskInstances/list`, plus the MWAA login `POST /aws_mwaa/login`. Writes go only through `AirflowWriter`, which has six calls: pause (`PATCH /api/v1/dags/{id}?update_mask=is_paused`), clear (`POST /api/v1/dags/{id}/clearTaskInstances`, always with a run id, never the run-clear endpoint), trigger (`POST /api/v1/dags/{id}/dagRuns`), and add, edit and delete of a variable (`POST /api/v1/variables`, `PATCH /api/v1/variables/{key}?update_mask=val`, `description` or `val,description`, and `DELETE /api/v1/variables/{key}`). Each write names its DAG or variable key and is never retried. A DAG write sends every option. A variable edit's mask names only the fields that changed. The only resend is the MWAA re-login after a 401, which Airflow refuses before acting. An allow-list under both clients refuses anything else before it is sent.
 - `read_only` instances, the probe and `discover` have no writer.
 - Writes are tested only against the Docker demo, on the `write_*` DAGs and `write_*` variables. Never send a write to real MWAA.
 - `airbud discover` may call MWAA `ListEnvironments` and `GetEnvironment`. Nothing else in the app does.
