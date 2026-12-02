@@ -1,9 +1,9 @@
-use ratatui::Frame;
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style};
 
 use crate::model::{Dialog, Model, Screen};
 use crate::ui::{
     code_view, connections, dag_details, dag_list, dialogs, errors, frame, legend, log_view,
-    overlay, schedule_today, schedule_week, startup, toast, variables,
+    overlay, schedule_today, schedule_week, startup, theme, toast, variables,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
@@ -31,6 +31,11 @@ pub fn render(f: &mut Frame, model: &Model) {
     if model.ui.overlay.is_some() && !startup::visible(model) {
         overlay::render(f, main, model);
     }
+    let modal =
+        model.ui.dialog.is_some() || matches!(model.nav.current(), Screen::Help | Screen::Errors);
+    if modal {
+        fade(f.buffer_mut(), top.union(main));
+    }
     if *model.nav.current() == Screen::Help {
         dialogs::render_help(f, main, model);
     }
@@ -48,13 +53,21 @@ pub fn render(f: &mut Frame, model: &Model) {
     }
 }
 
+/// Grays out what is drawn in `area`, so a box drawn over it stands out.
+fn fade(buffer: &mut Buffer, area: Rect) {
+    let faded = Style::reset().fg(theme::GRAY);
+    for position in area.intersection(buffer.area).positions() {
+        buffer[position].set_style(faded);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
     use crate::model::Screen;
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use ratatui::style::Color;
+    use ratatui::style::{Color, Modifier};
 
     fn model(production_second: bool) -> Model {
         let yaml = format!(
@@ -277,6 +290,78 @@ mod tests {
             let at = rows.iter().position(|r| r.contains("Showing UTC."));
             assert_eq!(at, Some(usize::from(height) - 2), "{out}");
             assert!(rows[3].starts_with("┌ "), "{out}");
+        }
+    }
+
+    /// The box whose top border starts `┌ {title} `.
+    fn modal_box(b: &Buffer, title: &str) -> Rect {
+        let symbols =
+            |y: u16| -> Vec<&str> { (0..b.area.width).map(|x| b[(x, y)].symbol()).collect() };
+        let start: Vec<String> = format!("┌ {title} ").chars().map(String::from).collect();
+        for y in 0..b.area.height {
+            let row = symbols(y);
+            let Some(x) = row.windows(start.len()).position(|w| w == start) else {
+                continue;
+            };
+            let x = x as u16;
+            let right = (x..b.area.width)
+                .find(|&r| b[(r, y)].symbol() == "┐")
+                .unwrap();
+            let bottom = (y..b.area.height)
+                .find(|&d| b[(x, d)].symbol() == "└")
+                .unwrap();
+            return Rect::new(x, y, right - x + 1, bottom - y + 1);
+        }
+        panic!("no box titled {title:?}");
+    }
+
+    /// Every drawn cell above the keys box and outside `modal` is plain gray.
+    fn assert_faded_around(b: &Buffer, modal: Rect) {
+        let keys = modal_box(b, "Keys").y;
+        let mut checked = 0;
+        for y in 0..keys {
+            for x in 0..b.area.width {
+                let cell = &b[(x, y)];
+                if modal.contains((x, y).into()) || cell.symbol().trim().is_empty() {
+                    continue;
+                }
+                assert_eq!(
+                    (cell.fg, cell.bg, cell.modifier),
+                    (theme::GRAY, Color::Reset, Modifier::empty()),
+                    "{:?} at ({x}, {y})",
+                    cell.symbol()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "only {checked} cells behind the box");
+    }
+
+    #[test]
+    fn a_dialog_fades_the_screen_behind_it() {
+        let mut m = model(false);
+        m.ui.dialog = Some(Dialog::Text {
+            title: "Boom".into(),
+            lines: vec!["one".into(), "two".into()],
+            scroll: 0,
+        });
+        let b = render_to_buffer(100, 30, |f| render(f, &m));
+        let modal = modal_box(&b, "Boom");
+        assert_faded_around(&b, modal);
+        assert_eq!(
+            b[(modal.x, modal.y)].fg,
+            Color::Cyan,
+            "the dialog stays bright"
+        );
+    }
+
+    #[test]
+    fn the_help_and_errors_fade_the_screen_behind_them() {
+        for (screen, title) in [(Screen::Help, "Help"), (Screen::Errors, "Errors")] {
+            let mut m = loaded(true);
+            m.nav.push(screen);
+            let b = render_to_buffer(100, 30, |f| render(f, &m));
+            assert_faded_around(&b, modal_box(&b, title));
         }
     }
 

@@ -292,7 +292,15 @@ fn local_tags_stand_apart_from_airflow_tags() {
     tui.wait_for("Esc closes", SHORT).unwrap();
     // Only the list pads a name with two spaces; the tag row puts its count after one
     assert_eq!(tui.fg_at("mine  "), Some(vt100::Color::Idx(5)));
-    assert_eq!(tui.fg_at("reports  "), Some(vt100::Color::Default));
+    // The faded DAG list behind the list pads its tags column too, so take the list's own row
+    let screen = tui.screen();
+    let row = screen
+        .lines()
+        .find(|l| l.contains("│ reports "))
+        .unwrap_or_else(|| panic!("{screen}"));
+    let name = &row[row.find("│ reports ").unwrap() + "│ ".len()..];
+    let name = &name[..=name.find(|c: char| c.is_ascii_digit()).unwrap()];
+    assert_eq!(tui.fg_at(name), Some(vt100::Color::Default));
     tui.send("Esc").unwrap();
     tui.wait_gone("Esc closes", SHORT).unwrap();
 

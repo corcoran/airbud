@@ -390,7 +390,7 @@ fn instance_list_shows_every_instance() {
         screen.contains("beta") && screen.contains("Esc closes"),
         "{screen}"
     );
-    assert_eq!(tui.fg_at("beta  "), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.fg_at("beta   failed"), Some(vt100::Color::Idx(1)));
     tui.send("Down Enter").unwrap();
     tui.wait_gone("⏎ switch", WAIT).unwrap();
     tui.wait_for("beta ⚠ alpha", WAIT).unwrap();
@@ -422,6 +422,23 @@ fn g_and_gg_jump_in_the_instance_list() {
     tui.wait_for("⏎ switch", WAIT).unwrap();
     tui.send("g g Enter").unwrap();
     tui.wait_for("alpha ⚠ beta", WAIT).unwrap();
+}
+
+#[test]
+fn a_modal_fades_the_screen_behind_it() {
+    let mut tui = spawn(100, 30);
+    tui.wait_for("127.0.0.1:18998 not answering", WAIT).unwrap();
+    assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
+    tui.send("?").unwrap();
+    tui.wait_for("On this screen", WAIT).unwrap();
+    assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(244)));
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(false));
+    assert_eq!(tui.fg_at("On this screen"), Some(vt100::Color::Idx(6)));
+    tui.send("Esc").unwrap();
+    tui.wait_gone("On this screen", WAIT).unwrap();
+    assert_eq!(tui.fg_at("beta   127"), Some(vt100::Color::Idx(1)));
+    assert_eq!(tui.inverse_at("1 DAGs"), Some(true));
 }
 
 #[test]
