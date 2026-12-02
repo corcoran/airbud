@@ -195,7 +195,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "move",
-                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+                "move (PgUp/PgDn page, ^U/^D half, gg/G first/last)",
             ),
             hint(
                 "Tab",
@@ -248,14 +248,14 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "scroll",
-                "scroll (PgUp/PgDn page, Ctrl-u/d half, gg/G top/end)",
+                "scroll (PgUp/PgDn page, ^U/^D half, gg/G top/end)",
             ),
         ],
         ScreenKind::Code => vec![
             hint(
                 up_down,
                 "scroll",
-                "scroll (PgUp/PgDn page, Ctrl-u/d half, gg/G top/end)",
+                "scroll (PgUp/PgDn page, ^U/^D half, gg/G top/end)",
             ),
             hint("Tab", "imports", "move between the source and its imports"),
             hint("⏎", "open import", "open the selected import"),
@@ -275,7 +275,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "rows",
-                "move between DAGs (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+                "move between DAGs (PgUp/PgDn page, ^U/^D half, gg/G first/last)",
             ),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
@@ -285,7 +285,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "row",
-                "move between DAGs (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+                "move between DAGs (PgUp/PgDn page, ^U/^D half, gg/G first/last)",
             ),
             hint("t", "today", "go to today"),
             hint("Tab", "timeline", "switch to the timeline view"),
@@ -301,7 +301,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "move",
-                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+                "move (PgUp/PgDn page, ^U/^D half, gg/G first/last)",
             ),
             hint("r", "reveal", "reveal the selected value"),
             hint("y", "copy", "copy the value"),
@@ -320,7 +320,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint(
                 up_down,
                 "move",
-                "move (PgUp/PgDn page, Ctrl-u/d half, gg/G first/last)",
+                "move (PgUp/PgDn page, ^U/^D half, gg/G first/last)",
             ),
             hint("Esc", "back", "go back to the DAGs tab"),
         ],
@@ -705,9 +705,36 @@ mod tests {
             let keys = screen_keys(kind, false);
             assert!(
                 keys.iter()
-                    .any(|k| k.help.contains("PgUp/PgDn page, Ctrl-u/d half")),
+                    .any(|k| k.help.contains("PgUp/PgDn page, ^U/^D half")),
                 "{kind:?}"
             );
+        }
+    }
+
+    #[test]
+    fn control_keys_are_written_with_a_caret() {
+        let kinds = [
+            ScreenKind::DagList,
+            ScreenKind::DagView,
+            ScreenKind::Log,
+            ScreenKind::Code,
+            ScreenKind::Today,
+            ScreenKind::Week,
+            ScreenKind::Variables,
+            ScreenKind::VariableDetail,
+            ScreenKind::Connections,
+            ScreenKind::ConnectionDetail,
+            ScreenKind::Startup,
+            ScreenKind::StartupForced,
+        ];
+        let keys = kinds
+            .into_iter()
+            .flat_map(|kind| [screen_keys(kind, false), screen_keys(kind, true)])
+            .chain([everywhere_keys(true), everywhere_keys(false)])
+            .flatten();
+        for k in keys {
+            let text = format!("{} {} {}", k.keys, k.label, k.help);
+            assert!(!text.to_lowercase().contains("ctrl"), "{text}");
         }
     }
 

@@ -142,7 +142,7 @@ On MWAA, Airflow reads a running task's log from CloudWatch. Only when that fail
 
 ### Tailing a running task
 
-`t` runs your own tail command on a running task's log, in this terminal, with the task's values filled in. It gives you the raw stream from the source, shaped your way: filter it, color it, start further back, or use another tool. Set it with `tail_command`. Ctrl-C brings you back, and the log loads again.
+`t` runs your own tail command on a running task's log, in this terminal, with the task's values filled in. It gives you the raw stream from the source, shaped your way: filter it, color it, start further back, or use another tool. Set it with `tail_command`. `^C` brings you back, and the log loads again.
 
 At the top of the config, every MWAA instance uses it:
 
@@ -174,7 +174,7 @@ How the command is built:
 - Write `{{` and `}}` for literal braces.
 - A value may hold only letters, digits and `_ . ~ : + = / -`, and may not start with `-` or `~`. A host name may hold only letters, digits, `.`, `_` and `-`. If a value has anything else, `t` shows a toast and runs nothing. Airflow's default rules for DAG, task and run IDs already keep to these characters.
 - `t` works on the newest try of a task that is running or deferred.
-- When the command fails for a reason other than Ctrl-C, its output stays on screen until you press Enter.
+- When the command fails for a reason other than `^C`, its output stays on screen until you press Enter.
 
 Other setups use their own tools:
 
@@ -193,13 +193,15 @@ Every change opens a dialog first. On a `production: true` instance the dialog i
 
 - **Pause.** `p` on the DAG list or the DAG view pauses or unpauses the DAG.
 - **Clear.** `x` on the DAG view clears the task or run under the cursor, so it runs again. On a task, `1` clears the task and `2` clears it and everything downstream. On the run row, `1` clears the failed tasks and `2` clears every task. Airflow's dry run lists the tasks before you confirm.
-- **Trigger.** `t` on the DAG list or the DAG view opens a form with the DAG's params. Keys that no param declares go on the other conf line, as a JSON object. A DAG with no params gets one conf line. Leave the logical date empty for now, or type `YYYY-MM-DD HH:MM` in the time zone `z` shows. Ctrl-E opens the whole conf as JSON in your editor (`editor` in the config, then `$VISUAL`, `$EDITOR`, `vi`). On production, ⏎ shows everything that will be sent, and `y` sends it.
+- **Trigger.** `t` on the DAG list or the DAG view opens a form with the DAG's params. Keys that no param declares go on the other conf line, as a JSON object. A DAG with no params gets one conf line. Leave the logical date empty for now, or type `YYYY-MM-DD HH:MM` in the time zone `z` shows. `^E` opens the whole conf as JSON in your editor (`editor` in the config, then `$VISUAL`, `$EDITOR`, `vi`). On production, ⏎ shows everything that will be sent, and `y` sends it.
 
 ## Keys
 
 The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
 
 Press `?` for the full list for the screen you are on, then the keys that work everywhere.
+
+`^` means Control: `^E` is Control and E.
 
 **Everywhere on a tab** (DAGs, Schedule, Variables, Connections)
 
@@ -326,17 +328,17 @@ In the add and edit dialog:
 |---|---|
 | `Tab` `Shift-Tab` | Next or previous field: key, value, description |
 | `Enter` | In the value box, a new line. In the key or description, open the review |
-| `Ctrl-S` | Open the review |
-| `Ctrl-E` | Edit the value in your editor |
-| `Ctrl-R` | Show a hidden value |
-| `Ctrl-U` | Empty the field |
+| `^S` | Open the review |
+| `^E` | Edit the value in your editor |
+| `^R` | Show a hidden value |
+| `^U` | Empty the field |
 | `Esc` | Cancel |
 
 The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. On other instances `y` or `Enter` saves and `Esc` goes back.
 
-The delete dialog shows the key, the description and the first lines of the value. On a `production: true` instance only `y` deletes, and any other key cancels, except `Ctrl-R`, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
+The delete dialog shows the key, the description and the first lines of the value. On a `production: true` instance only `y` deletes, and any other key cancels, except `^R`, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
 
-`Ctrl-d` and `Ctrl-u` move half as far as `PgDn` and `PgUp`, wherever those work.
+`^D` and `^U` move half as far as `PgDn` and `PgUp`, wherever those work.
 
 With `vim_mode`, `h j k l` also move.
 
@@ -358,7 +360,7 @@ It never has the text of your DAG files or the modules they import. It names the
 ## Limits
 
 - **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `a`, `e` and `d` on Variables add, edit and delete a variable. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
-- **Editing a value with `Ctrl-E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
+- **Editing a value with `^E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
 - **A secrets backend wins.** A variable kept in a secrets backend wins over one edited here.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.

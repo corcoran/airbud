@@ -122,7 +122,7 @@ fn hint_for(kind: &FieldKind, schema: &Map<String, Value>) -> String {
         FieldKind::Number => format!("number{}", limits()),
         FieldKind::Bool => "boolean".into(),
         FieldKind::Choice(c) => c.join(" · "),
-        FieldKind::Json => "JSON · edit with Ctrl-E".into(),
+        FieldKind::Json => "JSON · edit with ^E".into(),
     }
 }
 
@@ -341,7 +341,7 @@ mod tests {
         let list = field(&fields, "list");
         assert_eq!(list.kind, FieldKind::Json);
         assert_eq!(list.text, "[1,2]");
-        assert_eq!(list.hint, "JSON · edit with Ctrl-E");
+        assert_eq!(list.hint, "JSON · edit with ^E");
         assert_eq!(field(&fields, "none").kind, FieldKind::Json);
     }
 

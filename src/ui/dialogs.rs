@@ -287,7 +287,7 @@ pub fn trigger_hint(t: &TriggerForm) -> &'static str {
     }
 }
 
-const TRIGGER_KEYS: &str = " ↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON ";
+const TRIGGER_KEYS: &str = " ↑↓ field  Space toggle  ←→ choose  ^E edit as JSON ";
 
 /// The keys box text while the trigger form is open.
 pub fn trigger_legend(t: &TriggerForm) -> String {
@@ -845,7 +845,7 @@ mod tests {
             "logical date",
             "now (UTC)",
             "note",
-            "↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON",
+            "↑↓ field  Space toggle  ←→ choose  ^E edit as JSON",
             "⏎ trigger  Esc cancel",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");
@@ -931,7 +931,7 @@ mod tests {
         };
         assert_eq!(
             trigger_legend(&t),
-            "↑↓ field  Space toggle  ←→ choose  Ctrl-E edit as JSON  ⏎ trigger  Esc cancel"
+            "↑↓ field  Space toggle  ←→ choose  ^E edit as JSON  ⏎ trigger  Esc cancel"
         );
     }
 
@@ -959,7 +959,7 @@ mod tests {
         for text in [
             "▸ note",
             "param_03 must be a whole number.",
-            "Ctrl-E edit as JSON",
+            "^E edit as JSON",
             "⏎ trigger  Esc cancel",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");

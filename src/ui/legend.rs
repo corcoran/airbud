@@ -17,9 +17,9 @@ pub fn key_rows(terminal_height: u16) -> u16 {
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let text: std::borrow::Cow<str> = if model.typing_in() == Some(TypingIn::Dags) {
-        "⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear".into()
+        "⏎ keep  Esc cancel  ↑↓ move  ^U clear".into()
     } else if model.typing_in() == Some(TypingIn::Log) {
-        "⏎ keep  Esc cancel  Ctrl-u clear".into()
+        "⏎ keep  Esc cancel  ^U clear".into()
     } else if let Some(overlay) = &model.ui.overlay {
         match overlay {
             Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close".into(),
@@ -312,10 +312,7 @@ mod tests {
         for c in ['L', '/'] {
             handle_key(&mut m, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
-        assert_eq!(
-            keys_box(&m, 100, 24),
-            vec!["⏎ keep  Esc cancel  Ctrl-u clear"]
-        );
+        assert_eq!(keys_box(&m, 100, 24), vec!["⏎ keep  Esc cancel  ^U clear"]);
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);
         assert!(rows[0].starts_with("/ search  n/N next/prev"), "{rows:?}");
@@ -337,7 +334,7 @@ mod tests {
         }
         assert_eq!(
             keys_box(&m, 100, 24),
-            vec!["⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear"]
+            vec!["⏎ keep  Esc cancel  ↑↓ move  ^U clear"]
         );
         handle_key(&mut m, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let rows = keys_box(&m, 100, 24);

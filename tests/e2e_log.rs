@@ -368,6 +368,8 @@ fn ctrl_d_and_ctrl_u_move_half_as_far_as_the_page_keys() {
         .unwrap();
     tui.send("C-u").unwrap();
     tui.wait_for("line 1 of", WAIT).unwrap();
+    tui.send("?").unwrap();
+    tui.wait_for("^U/^D half", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -474,8 +476,7 @@ fn slash_finds_text_and_n_steps_with_a_count() {
     tui.wait_for("line 7 of", WAIT).unwrap();
     let before = tui.screen();
     tui.send("/").unwrap();
-    tui.wait_for("⏎ keep  Esc cancel  Ctrl-u clear", WAIT)
-        .unwrap();
+    tui.wait_for("⏎ keep  Esc cancel  ^U clear", WAIT).unwrap();
     tui.send("Esc").unwrap();
     tui.wait_gone("⏎ keep  Esc cancel", WAIT).unwrap();
     let after = tui.screen();
@@ -485,8 +486,7 @@ fn slash_finds_text_and_n_steps_with_a_count() {
 
     tui.send("/ attempt").unwrap();
     tui.wait_for("/ attempt█", WAIT).unwrap();
-    tui.wait_for("⏎ keep  Esc cancel  Ctrl-u clear", WAIT)
-        .unwrap();
+    tui.wait_for("⏎ keep  Esc cancel  ^U clear", WAIT).unwrap();
     assert_eq!(
         tui.fg_at("attempt"),
         Some(vt100::Color::Idx(0)),

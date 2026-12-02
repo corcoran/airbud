@@ -281,7 +281,7 @@ fn slash_filters_and_ranks_dags() {
     tui.send("/ backup").unwrap();
     tui.wait_for("match \"backup\"", WAIT).unwrap();
     tui.wait_for("/ backup█", WAIT).unwrap();
-    tui.wait_for("⏎ keep  Esc cancel  ↑↓ move  Ctrl-u clear", WAIT)
+    tui.wait_for("⏎ keep  Esc cancel  ↑↓ move  ^U clear", WAIT)
         .unwrap();
     assert_eq!(
         tui.fg_at("backup_nightly"),

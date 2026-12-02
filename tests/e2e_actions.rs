@@ -161,6 +161,7 @@ fn trigger_with_params_and_an_extra_key_on_a_plain_instance() {
     tui.send("t").unwrap();
     tui.wait_for("Trigger write_trigger on demo", WAIT).unwrap();
     tui.wait_for("window_days", WAIT).unwrap();
+    tui.wait_for("^E edit as JSON", WAIT).unwrap();
     // region, window_days, then the other-conf line
     tui.send("Down Down Backspace Backspace").unwrap();
     tui.paste(r#"{"extra_key": "e2e"}"#).unwrap();
