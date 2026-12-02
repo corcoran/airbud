@@ -644,15 +644,21 @@ fn tasks_section(doc: &mut Doc, cx: &DagContext, limits: &Limits) {
         .then(|| near_failure(tasks, &failed_tasks));
     let by_id: HashMap<&str, &Task> = tasks.iter().map(|t| (t.task_id.as_str(), t)).collect();
     doc.section("## Tasks (upstream first)");
+    let order = task_order(tasks);
+    let rank: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
     let mut left_out = 0;
-    for id in task_order(tasks) {
+    for id in &order {
         if near
             .as_ref()
             .is_some_and(|near| !near.contains(id.as_str()))
         {
             left_out += 1;
         } else {
-            doc.line(task_line(by_id[id.as_str()]));
+            doc.line(task_line(by_id[id.as_str()], &rank));
         }
     }
     if left_out > 0 {
@@ -660,7 +666,9 @@ fn tasks_section(doc: &mut Doc, cx: &DagContext, limits: &Limits) {
     }
 }
 
-fn task_line(task: &Task) -> String {
+/// `rank` is each task's place in the section. Airflow sends downstream ids
+/// in an order that can change between parses, so they are listed by it.
+fn task_line(task: &Task, rank: &HashMap<&str, usize>) -> String {
     let mut line = task.task_id.clone();
     if let Some(operator) = &task.operator_name {
         line.push_str(&format!(" {operator}"));
@@ -672,7 +680,13 @@ fn task_line(task: &Task) -> String {
         line.push_str(&format!(" trigger {rule}"));
     }
     if !task.downstream_task_ids.is_empty() {
-        line.push_str(&format!(" → {}", task.downstream_task_ids.join(", ")));
+        let mut down: Vec<&str> = task
+            .downstream_task_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        down.sort_by_key(|id| (rank.get(id).copied().unwrap_or(usize::MAX), *id));
+        line.push_str(&format!(" → {}", down.join(", ")));
     }
     line
 }
@@ -2384,6 +2398,28 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("last success 11-25 14:00"), "{out}");
+    }
+
+    #[test]
+    fn downstream_tasks_are_listed_upstream_first() {
+        let mut b = bundle();
+        // Airflow keeps downstream ids in a set, so their order changes between parses
+        b.tasks = Ok(vec![
+            task(
+                "get_sites",
+                &["lfda_merge__1", "lfda_merge", "concat_month"],
+                false,
+                "all_success",
+            ),
+            task("concat_month", &["lfda_merge"], true, "all_success"),
+            task("lfda_merge", &["lfda_merge__1"], true, "all_success"),
+            task("lfda_merge__1", &[], true, "all_success"),
+        ]);
+        let out = text(&b);
+        assert_eq!(
+            line(&out, "get_sites "),
+            "get_sites PythonOperator → concat_month, lfda_merge, lfda_merge__1"
+        );
     }
 
     #[test]
