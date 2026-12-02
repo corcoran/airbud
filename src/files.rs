@@ -79,6 +79,24 @@ pub fn write_private(
     Ok(path)
 }
 
+/// Deletes the regular files in `dir` whose names start with `prefix` and end with `suffix`.
+/// `dir` may be any folder `--cache-dir` names, so symlinks and folders are left alone. A
+/// missing folder or a file that won't go is skipped.
+pub fn remove_stale(dir: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let path = entry.path();
+        let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        if plain && name.starts_with(prefix) && name.ends_with(suffix) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub fn backup(path: &Path) -> anyhow::Result<()> {
     let resolved =
         std::fs::canonicalize(path).with_context(|| format!("Couldn't find {}", path.display()))?;
@@ -165,6 +183,44 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remove_stale_deletes_only_plain_files_with_the_prefix_and_suffix() {
+        let dir = temp("stale");
+        let outside = temp("stale-outside");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        for name in [
+            "value-abc.txt",
+            "value-proposition.docx",
+            "value-",
+            "conf-abc.json",
+            "cache.db",
+        ] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::create_dir(dir.join("value-x.txt")).unwrap();
+        let target = outside.join("notes.txt");
+        std::fs::write(&target, "mine").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("value-y.txt")).unwrap();
+
+        remove_stale(&dir, "value-", ".txt");
+        assert_eq!(
+            names(&dir),
+            [
+                "cache.db",
+                "conf-abc.json",
+                "value-",
+                "value-proposition.docx",
+                "value-x.txt",
+                "value-y.txt",
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+        remove_stale(&dir.join("missing"), "value-", ".txt");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]

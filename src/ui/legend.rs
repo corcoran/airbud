@@ -46,6 +46,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Dialog::Pause(d) => crate::ui::dialogs::pause_hint(d).trim().to_string().into(),
             Dialog::Trigger(t) => crate::ui::dialogs::trigger_legend(t).into(),
             Dialog::Clear(d) => crate::ui::dialogs::clear_hint(d).trim().to_string().into(),
+            Dialog::VariableEdit(d) => crate::ui::variable_dialogs::variable_hint(d)
+                .trim()
+                .to_string()
+                .into(),
+            Dialog::VariableDelete(d) => crate::ui::variable_dialogs::delete_hint(d)
+                .trim()
+                .to_string()
+                .into(),
         }
     } else {
         let kind = ScreenKind::of(model);
@@ -221,14 +229,14 @@ mod tests {
         for tab in [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections] {
             m.nav.set_tab(tab);
             let rows = keys_box(&m, 80, 24);
-            // On the DAG list `p pause` sits before it and takes its room at 80 columns.
-            let key = if tab == Tab::Dags {
-                "p pause"
-            } else {
-                "W web UI"
+            // On the DAG list `p pause` and on Variables `a add` sit before it and take its room at 80 columns.
+            let key = match tab {
+                Tab::Dags => "p pause",
+                Tab::Variables => "a add",
+                _ => "W web UI",
             };
             assert!(rows[0].contains(key), "{tab:?} {rows:?}");
-            if tab == Tab::Dags {
+            if matches!(tab, Tab::Dags | Tab::Variables) {
                 assert!(keys_box(&m, 100, 24)[0].contains("W web UI"));
             }
         }
@@ -238,7 +246,7 @@ mod tests {
     fn the_variables_keys_name_reveal_and_copy() {
         let mut m = model();
         m.nav.set_tab(Tab::Variables);
-        let rows = keys_box(&m, 120, 24);
+        let rows = keys_box(&m, 160, 24);
         for key in ["⏎ view", "r reveal", "y copy", "Esc back"] {
             assert!(rows[0].contains(key), "{rows:?}");
         }

@@ -2,7 +2,7 @@
 //! toasts a request that is slow to answer.
 
 use crate::airflow::client::ClientError;
-use crate::logic::errors::{describe, reason, transient};
+use crate::logic::errors::{What, describe, reason, transient};
 use crate::logic::startup::CheckReport;
 use crate::model::errors::TOAST_AGAIN_AFTER;
 use crate::model::{Model, Screen, Toast};
@@ -39,7 +39,8 @@ pub fn note_failure(
         RequestKey::Check
         | RequestKey::DagDetails(_)
         | RequestKey::WebLogin
-        | RequestKey::Run { .. } => return,
+        | RequestKey::Run { .. }
+        | RequestKey::Variable(_) => return,
         RequestKey::RefreshDagList => {
             let starts_failing = model
                 .instances
@@ -92,7 +93,18 @@ pub fn note_write_failure(
     error: &ClientError,
     text: String,
 ) {
-    record_write_failure(model, instance, request, error);
+    note_named_write_failure(model, instance, describe(request), error, text);
+}
+
+/// `note_write_failure` for a write named by `what`.
+pub fn note_named_write_failure(
+    model: &mut Model,
+    instance: usize,
+    what: What,
+    error: &ClientError,
+    text: String,
+) {
+    record_named_write_failure(model, instance, what, error);
     model.ui.toasts.push(Toast::error(text));
 }
 
@@ -103,7 +115,10 @@ pub fn record_write_failure(
     request: &RequestKey,
     error: &ClientError,
 ) {
-    let what = describe(request);
+    record_named_write_failure(model, instance, describe(request), error);
+}
+
+fn record_named_write_failure(model: &mut Model, instance: usize, what: What, error: &ClientError) {
     let why = reason(error);
     let name = model
         .instances

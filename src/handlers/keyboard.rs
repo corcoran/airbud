@@ -4,7 +4,8 @@ use chrono_tz::Tz;
 
 use crate::handlers::switch::switch_instance;
 use crate::handlers::{
-    actions, code, dag_filter, details, llm, log, login, search, today, trigger, varconn, web, week,
+    actions, code, dag_filter, details, llm, log, login, search, today, trigger, varconn,
+    variable_edit, web, week,
 };
 use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
@@ -45,8 +46,8 @@ fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if is_ctrl_c(key) {
         return KeyOutcome::Quit;
     }
-    // A pause or clear dialog or trigger form judges every key with its modifiers,
-    // before the Ctrl mapping and `second_g` below change or drop it
+    // A write dialog judges every key with its modifiers, before the Ctrl
+    // mapping and `second_g` below change or drop it
     match model.ui.dialog {
         Some(Dialog::Pause(_)) => {
             actions::pause_key(model, key);
@@ -58,6 +59,14 @@ fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         }
         Some(Dialog::Clear(_)) => {
             crate::handlers::clear::clear_key(model, key);
+            return KeyOutcome::Continue;
+        }
+        Some(Dialog::VariableEdit(_)) => {
+            variable_edit::variable_key(model, key);
+            return KeyOutcome::Continue;
+        }
+        Some(Dialog::VariableDelete(_)) => {
+            variable_edit::delete_key(model, key);
             return KeyOutcome::Continue;
         }
         _ => {}
@@ -448,8 +457,15 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
         Some(Dialog::Instances { .. }) => instances_key(model, code),
         Some(Dialog::TagList { .. }) => tag_list_key(model, code),
         Some(Dialog::TagEdit { .. }) => tag_edit_key(model, code),
-        // `handle_key` gives a pause dialog its keys first
-        Some(Dialog::Pause(_) | Dialog::Trigger(_) | Dialog::Clear(_)) | None => {}
+        // `handle_key` gives a write dialog its keys first
+        Some(
+            Dialog::Pause(_)
+            | Dialog::Trigger(_)
+            | Dialog::Clear(_)
+            | Dialog::VariableEdit(_)
+            | Dialog::VariableDelete(_),
+        )
+        | None => {}
     }
 }
 

@@ -2,14 +2,15 @@
 //!
 //! What they load lives in `Model::varconn` while the instance is selected,
 //! whether or not their tabs are open. Changing instance drops it, and an
-//! answer from another instance is ignored. Nothing here writes a value to
-//! disk or to the debug log.
+//! answer from another instance is ignored. Only the editor file, while the
+//! editor is open, holds a value on disk. Nothing goes to the debug log.
 
 use crossterm::event::KeyCode;
 
 use crate::airflow::client::ClientError;
 use crate::airflow::types::{Connection, Variable};
 use crate::handlers::keyboard::list_step;
+use crate::handlers::variable_edit;
 use crate::logic::banner::{Target, panel_banner};
 use crate::logic::cursor::{self, Step};
 use crate::logic::secrets::should_hide;
@@ -48,14 +49,35 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         }
         return true;
     }
+    let variables = matches!(model.nav.base(), Screen::Variables { .. });
     match code {
         KeyCode::Esc | KeyCode::Char('q') => model.varconn.detail = None,
         KeyCode::Enter if !detail => open_detail(model),
         KeyCode::Char('r') => reveal(model),
         KeyCode::Char('y') => copy(model),
+        KeyCode::Char('a') if variables => variable_edit::open_add(model),
+        KeyCode::Char('e') if variables => variable_edit::open_edit(model),
+        KeyCode::Char('d') if variables => variable_edit::open_delete(model),
         _ => {}
     }
     true
+}
+
+/// The variable the detail view shows, or the selected row of the Variables list.
+pub(crate) fn shown_variable(model: &Model) -> Option<&Variable> {
+    match &model.varconn.detail {
+        Some(Detail::Variable { variable, .. }) => Some(variable),
+        Some(Detail::Connection { .. }) => None,
+        None => {
+            if !matches!(model.nav.base(), Screen::Variables { .. }) {
+                return None;
+            }
+            let Loaded::Ready(variables) = &model.varconn.variables else {
+                return None;
+            };
+            variables.get(selected(model))
+        }
+    }
 }
 
 fn row_count(model: &Model) -> usize {
@@ -157,23 +179,12 @@ fn reveal(model: &mut Model) {
 
 /// `y` copies a variable's real value, hidden or not.
 fn copy(model: &mut Model) {
-    let (variable, revealed) = match &model.varconn.detail {
-        Some(Detail::Variable {
-            variable, revealed, ..
-        }) => (variable.clone(), *revealed),
-        Some(Detail::Connection { .. }) => return,
-        None => {
-            if !matches!(model.nav.base(), Screen::Variables { .. }) {
-                return;
-            }
-            let Loaded::Ready(variables) = &model.varconn.variables else {
-                return;
-            };
-            let Some(variable) = variables.get(selected(model)).cloned() else {
-                return;
-            };
-            (variable, model.varconn.revealed)
-        }
+    let Some(variable) = shown_variable(model).cloned() else {
+        return;
+    };
+    let revealed = match &model.varconn.detail {
+        Some(Detail::Variable { revealed, .. }) => *revealed,
+        _ => model.varconn.revealed,
     };
     let name = one_line(&variable.key);
     let Some(value) = variable.value else {
@@ -195,13 +206,43 @@ fn copy(model: &mut Model) {
         .push(Toast::info(format!("Copied {name}{note}")));
 }
 
-/// The tab keeps its cursor while it reloads, so a shorter list pulls it back to the last row.
+/// The cursor goes to `select_key` when a write set it. Otherwise the tab
+/// keeps its row number while it reloads, so a shorter list pulls it back to
+/// the last row. An open detail view takes the fresh copy of its variable, or
+/// closes when the variable is gone.
 pub fn apply_variables(model: &mut Model, variables: Vec<Variable>) {
+    let select_key = model.varconn.select_key.take();
+    let was = cursor_key(model);
     if let Some(Screen::Variables { selected }) = model.nav.root_mut(Tab::Variables) {
-        *selected = (*selected).min(variables.len().saturating_sub(1));
+        let found = select_key.and_then(|key| variables.iter().position(|v| v.key == key));
+        *selected = found
+            .unwrap_or(*selected)
+            .min(variables.len().saturating_sub(1));
+    }
+    if let Some(Detail::Variable { variable, .. }) = &mut model.varconn.detail {
+        match variables.iter().find(|v| v.key == variable.key) {
+            Some(fresh) => *variable = fresh.clone(),
+            None => model.varconn.detail = None,
+        }
     }
     model.varconn.variables_at = Some(model.now);
     model.varconn.variables = Loaded::Ready(variables);
+    // A row number kept across a delete now holds another variable, whose
+    // value must not show unasked.
+    if cursor_key(model) != was {
+        model.varconn.revealed = false;
+    }
+}
+
+/// The key under the Variables cursor, whichever tab is open.
+fn cursor_key(model: &Model) -> Option<String> {
+    let Some(Screen::Variables { selected }) = model.nav.stack(Tab::Variables).first() else {
+        return None;
+    };
+    let Loaded::Ready(variables) = &model.varconn.variables else {
+        return None;
+    };
+    variables.get(*selected).map(|v| v.key.clone())
 }
 
 pub fn apply_connections(model: &mut Model, connections: Vec<Connection>) {

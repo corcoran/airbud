@@ -294,6 +294,9 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::Variables => vec![
             hint("⏎", "view", "open the variable"),
+            write_hint("a", "add", "add a variable"),
+            write_hint("e", "edit", "edit the selected variable"),
+            write_hint("d", "delete", "delete the selected variable"),
             WEB,
             hint(
                 up_down,
@@ -306,6 +309,8 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::VariableDetail => vec![
             hint(up_down, "scroll", "scroll the value"),
+            write_hint("e", "edit", "edit this variable"),
+            write_hint("d", "delete", "delete this variable"),
             hint("r", "reveal", "reveal the hidden value"),
             hint("y", "copy value", "copy the value"),
         ],
@@ -599,11 +604,40 @@ mod tests {
                 let expected = match k.keys {
                     "p" | "t" => matches!(kind, ScreenKind::DagList | ScreenKind::DagView),
                     "x" => kind == ScreenKind::DagView,
+                    "a" | "e" | "d" => {
+                        matches!(kind, ScreenKind::Variables | ScreenKind::VariableDetail)
+                            && !(k.keys == "a" && kind == ScreenKind::VariableDetail)
+                    }
                     _ => false,
                 };
                 assert_eq!(k.writes, expected, "{kind:?} {}", k.keys);
             }
         }
+    }
+
+    #[test]
+    fn variables_list_write_keys_only_when_writable() {
+        let keys = screen_keys(ScreenKind::Variables, false);
+        let hidden: Vec<_> = shown(keys.clone(), false).iter().map(|k| k.keys).collect();
+        for k in ["a", "e", "d"] {
+            assert!(!hidden.contains(&k), "{k}");
+        }
+        let all: Vec<_> = shown(keys, true).iter().map(|k| k.keys).collect();
+        for k in ["a", "e", "d"] {
+            assert!(all.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
+    fn the_variable_write_keys_have_their_words() {
+        let list = screen_keys(ScreenKind::Variables, false);
+        assert!(list.contains(&write_hint("a", "add", "add a variable")));
+        assert!(list.contains(&write_hint("e", "edit", "edit the selected variable")));
+        assert!(list.contains(&write_hint("d", "delete", "delete the selected variable")));
+        let detail = screen_keys(ScreenKind::VariableDetail, false);
+        assert!(detail.contains(&write_hint("e", "edit", "edit this variable")));
+        assert!(detail.contains(&write_hint("d", "delete", "delete this variable")));
+        assert!(!detail.iter().any(|k| k.keys == "a"));
     }
 
     #[test]

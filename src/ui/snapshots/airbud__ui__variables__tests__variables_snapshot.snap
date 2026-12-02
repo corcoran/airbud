@@ -22,5 +22,5 @@ expression: "draw(&sample(), 100, 22)"
 │ Values come in plain text. Anything in a secrets backend doesn't show up here.                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
-│ ⏎ view  W web UI  ↑↓ move  r reveal  │  1-4 tabs  i instance  z time zone  ? help  q quit        │
+│ ⏎ view  a add  e edit  d delete  W web UI  │  1-4 tabs  i instance  z time zone  ? help  q quit  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

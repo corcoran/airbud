@@ -1,3 +1,13 @@
+use crate::model::{Dialog, Model};
+
+/// The editor closed. The text goes to whichever dialog asked for it.
+pub fn edited(model: &mut Model, text: Result<String, String>) {
+    match model.ui.dialog {
+        Some(Dialog::VariableEdit(_)) => variable_edit::edited(model, text),
+        _ => trigger::edited(model, text),
+    }
+}
+
 pub mod actions;
 pub mod cache;
 pub mod clear;
@@ -18,5 +28,6 @@ pub mod terminal;
 pub mod today;
 pub mod trigger;
 pub mod varconn;
+pub mod variable_edit;
 pub mod web;
 pub mod week;

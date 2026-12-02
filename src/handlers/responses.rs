@@ -68,7 +68,14 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
-        ResponseBody::VariableWritten { .. } | ResponseBody::VariableStopped { .. } => return,
+        ResponseBody::VariableWritten { key, write } => {
+            crate::handlers::variable_edit::written(model, r.instance, &key, write);
+            return;
+        }
+        ResponseBody::VariableStopped { key, write, stop } => {
+            crate::handlers::variable_edit::stopped(model, r.instance, &key, write, stop);
+            return;
+        }
         body => Response {
             instance: r.instance,
             body,
@@ -91,6 +98,8 @@ pub fn apply(model: &mut Model, r: Response) {
     {
         if action == crate::logic::actions::Action::Trigger {
             crate::handlers::trigger::trigger_failed(model, r.instance, request, error);
+        } else if action.is_variable() {
+            crate::handlers::variable_edit::write_failed(model, r.instance, request, error);
         } else {
             crate::handlers::actions::write_failed(model, r.instance, request, error);
         }
@@ -238,6 +247,17 @@ pub fn apply(model: &mut Model, r: Response) {
             if selected {
                 crate::handlers::varconn::apply_error(model, request, error);
             }
+            return;
+        }
+        ResponseBody::Variable(variable) => {
+            crate::handlers::variable_edit::loaded(model, r.instance, variable.clone());
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::Variable(key),
+            error,
+        } => {
+            crate::handlers::variable_edit::load_failed(model, r.instance, key, error);
             return;
         }
         _ => {}

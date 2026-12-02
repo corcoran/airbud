@@ -53,6 +53,7 @@ pub fn run(
 ) -> Result<()> {
     let mut model = Model::from_config(&config, system_tz());
     model.cache_dir = cache_dir.clone();
+    crate::files::remove_stale(&cache_dir, "value-", ".txt");
     model.ui.vim_mode |= vim;
     crate::handlers::tags::apply_loaded(&mut model, tags_path, local_tags);
     let cache = crate::handlers::cache::open_and_load(&mut model, &cache_dir);
@@ -137,10 +138,10 @@ fn read_back(
     let text = match result {
         Err(err) => Err(format!("Couldn't start {program}: {err}.")),
         Ok(status) if !status.success() => Err(format!(
-            "{program} exited with an error. The conf is unchanged."
+            "{program} exited with an error. Nothing was changed."
         )),
         Ok(_) => std::fs::read_to_string(path)
-            .map_err(|err| format!("Couldn't read the edited conf: {err}.")),
+            .map_err(|err| format!("Couldn't read the edited file: {err}.")),
     };
     if let Err(err) = std::fs::remove_file(path) {
         debug_log(&format!("could not remove {}: {err}", path.display()));
@@ -401,6 +402,15 @@ fn frame_note(drawing: Duration, total: Duration) -> Option<String> {
 /// frame through.
 const MAX_EVENTS_PER_FRAME: usize = 64;
 
+/// The debug log line for a key. Keys typed into a variable dialog are a
+/// value or a key name, so the log never sees them.
+fn key_log_text(model: &Model, key: &crossterm::event::KeyEvent) -> String {
+    match model.ui.dialog {
+        Some(Dialog::VariableEdit(_) | Dialog::VariableDelete(_)) => "key: (hidden)".into(),
+        _ => format!("key: {key:?}"),
+    }
+}
+
 /// Handles `first`, then the keys and pastes already waiting, with one frame
 /// for the lot. It stops at a quit, a terminal request, or a change of screen,
 /// which the next frame has to see first. A key that opens a write dialog also
@@ -420,7 +430,7 @@ fn handle_keys(
         seen += 1;
         match event {
             Event::Key(key) => {
-                debug_log(&format!("key: {key:?}"));
+                debug_log(&key_log_text(model, &key));
                 let before = confirm_step(model);
                 if handle_key(model, key) == KeyOutcome::Quit {
                     return Ok(KeyOutcome::Quit);
@@ -438,7 +448,9 @@ fn handle_keys(
                 }
             }
             Event::Paste(text) => {
-                if !crate::handlers::trigger::paste(model, &text) {
+                if !crate::handlers::trigger::paste(model, &text)
+                    && !crate::handlers::variable_edit::paste(model, &text)
+                {
                     search::paste(model, &text);
                 }
                 after(model);
@@ -459,14 +471,20 @@ fn handle_keys(
 /// or `None`. A key that brings up a new step ends the batch, so no key typed
 /// ahead can confirm a step that has not been drawn yet.
 fn confirm_step(model: &Model) -> Option<u8> {
-    use crate::model::ui::TriggerStage;
+    use crate::model::ui::{EditStage, TriggerStage};
     match &model.ui.dialog {
         Some(Dialog::Pause(d)) if !d.sending => Some(1),
         Some(Dialog::Clear(d)) if !d.sending => Some(4),
+        Some(Dialog::VariableDelete(d)) if !d.sending => Some(7),
         Some(Dialog::Trigger(f)) => match f.stage {
             TriggerStage::Editing => Some(2),
             TriggerStage::Summary => Some(3),
             TriggerStage::Sending => None,
+        },
+        Some(Dialog::VariableEdit(d)) => match d.stage {
+            EditStage::Editing => Some(5),
+            EditStage::Review => Some(6),
+            EditStage::Sending => None,
         },
         _ => None,
     }
@@ -615,7 +633,7 @@ where
                 let result = with_terminal_handed_over(terminal, || run_child(&program, &args))?;
                 debug_log(&format!("EditFile: {program} {args:?} -> {result:?}"));
                 let text = read_back(&path, &program, result);
-                crate::handlers::trigger::edited(model, text);
+                crate::handlers::edited(model, text);
             }
         }
     }
@@ -647,7 +665,7 @@ mod tests {
         let status = Command::new("sh").args(["-c", "exit 1"]).status();
         assert_eq!(
             read_back(&path, "vim", status).unwrap_err(),
-            "vim exited with an error. The conf is unchanged."
+            "vim exited with an error. Nothing was changed."
         );
         assert!(!path.exists());
         std::fs::write(&path, "{}").unwrap();
@@ -656,6 +674,47 @@ mod tests {
         assert!(err.starts_with("Couldn't start /no/such/editor"), "{err}");
         assert!(!path.exists());
     }
+    #[test]
+    fn an_unreadable_edited_file_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.txt");
+        let status = Command::new("sh").args(["-c", "exit 0"]).status();
+        let err = read_back(&path, "sh", status).unwrap_err();
+        assert!(err.starts_with("Couldn't read the edited file: "), "{err}");
+    }
+
+    #[test]
+    fn keys_in_a_variable_dialog_are_not_logged() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(key_log_text(&m, &key('s')), format!("key: {:?}", key('s')));
+        m.ui.dialog = Some(Dialog::VariableEdit(crate::model::ui::VariableDialog {
+            instance: 0,
+            instance_name: "a".into(),
+            production: false,
+            key: crate::logic::text_box::TextBox::one_line(""),
+            value: crate::logic::text_box::TextBox::multi_line(""),
+            description: crate::logic::text_box::TextBox::one_line(""),
+            focus: crate::model::ui::VariableField::Key,
+            loading: false,
+            opened: None,
+            revealed: false,
+            editor_warned: false,
+            stage: crate::model::ui::EditStage::Editing,
+            error: None,
+            scroll: 0,
+        }));
+        let logged: Vec<String> = "secret"
+            .chars()
+            .map(|c| key_log_text(&m, &key(c)))
+            .collect();
+        assert_eq!(logged, vec!["key: (hidden)"; 6]);
+        assert!(!logged.iter().any(|l| l.contains("Char('s')")));
+    }
+
     use std::os::unix::process::ExitStatusExt;
 
     mod key_batch {
@@ -1004,6 +1063,106 @@ mod tests {
                     m.ui.dialog
                 );
                 assert_eq!(real_clears(&m), 0);
+            }
+        }
+
+        #[test]
+        fn the_variable_dialog_confirms_in_steps_five_and_six() {
+            let mut m = connected(false);
+            m.open_tab(crate::model::Tab::Variables);
+            crate::handlers::variable_edit::open_add(&mut m);
+            assert_eq!(confirm_step(&m), Some(5));
+            for c in "write_new".chars() {
+                handle_key(&mut m, key(KeyCode::Char(c)));
+            }
+            handle_key(&mut m, key(KeyCode::Tab));
+            handle_key(&mut m, key(KeyCode::Char('v')));
+            handle_key(
+                &mut m,
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            );
+            assert_eq!(confirm_step(&m), Some(6));
+            handle_key(&mut m, key(KeyCode::Char('y')));
+            assert!(m.instances[0].write_in_flight);
+            assert_eq!(confirm_step(&m), None);
+        }
+
+        fn write_a() -> crate::airflow::types::Variable {
+            crate::airflow::types::Variable {
+                key: "write_a".into(),
+                value: Some("1".into()),
+                description: None,
+            }
+        }
+
+        /// `connected` on the Variables tab, with `write_a` listed and the outbox empty.
+        fn on_variables(production: bool) -> Model {
+            let mut m = connected(production);
+            m.open_tab(crate::model::Tab::Variables);
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::Variables(vec![write_a()]),
+                },
+            );
+            m.outbox.clear();
+            m
+        }
+
+        fn variable_writes(m: &Model) -> usize {
+            m.outbox
+                .iter()
+                .filter(|c| matches!(c, WorkerCommand::Send { request, .. } if request.is_write()))
+                .count()
+        }
+
+        #[test]
+        fn typed_ahead_y_cannot_confirm() {
+            let y = || Event::Key(key(KeyCode::Char('y')));
+            let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+            let mut m = on_variables(true);
+            let mut rest = VecDeque::from([Event::Key(ctrl_s), y()]);
+            run(&mut m, key(KeyCode::Char('e')), &mut rest);
+            assert!(
+                rest.is_empty(),
+                "the keys typed ahead of the form are dropped"
+            );
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::Variable(write_a()),
+                },
+            );
+            handle_key(&mut m, key(KeyCode::Char('2')));
+            let mut rest = VecDeque::from([y()]);
+            run(&mut m, ctrl_s, &mut rest);
+            match &m.ui.dialog {
+                Some(Dialog::VariableEdit(d)) => assert_eq!(
+                    d.stage,
+                    crate::model::ui::EditStage::Review,
+                    "the review waits to be seen"
+                ),
+                other => panic!("no variable dialog: {other:?}"),
+            }
+            assert!(rest.is_empty(), "the y typed ahead is dropped");
+            assert_eq!(variable_writes(&m), 0);
+            assert!(!m.instances[0].write_in_flight);
+            handle_key(&mut m, key(KeyCode::Char('y')));
+            assert_eq!(variable_writes(&m), 1, "a y once the review is drawn saves");
+
+            for production in [true, false] {
+                let mut m = on_variables(production);
+                let mut rest = VecDeque::from([y(), Event::Key(key(KeyCode::Enter))]);
+                run(&mut m, key(KeyCode::Char('d')), &mut rest);
+                assert!(
+                    matches!(&m.ui.dialog, Some(Dialog::VariableDelete(d)) if !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert!(rest.is_empty(), "production {production}");
+                assert_eq!(variable_writes(&m), 0, "production {production}");
             }
         }
 

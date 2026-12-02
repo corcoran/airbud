@@ -17,6 +17,7 @@ pub mod startup;
 pub mod testing;
 pub mod theme;
 pub mod toast;
+pub mod variable_dialogs;
 pub mod variables;
 
 pub use render::render;

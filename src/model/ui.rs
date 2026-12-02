@@ -2,6 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use crate::airflow::types::Variable;
+use crate::logic::secrets::should_hide;
+use crate::logic::text_box::TextBox;
 use crate::model::GridMove;
 use crate::model::search::SearchBox;
 
@@ -75,6 +78,68 @@ pub enum Dialog {
     Pause(PauseDialog),
     Trigger(TriggerForm),
     Clear(ClearDialog),
+    VariableEdit(VariableDialog),
+    VariableDelete(VariableDelete),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableField {
+    Key,
+    Value,
+    Description,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditStage {
+    Editing,
+    /// What will change, waiting for confirmation.
+    Review,
+    /// The write has gone out. Only Esc works, and it only hides the dialog.
+    Sending,
+}
+
+/// Adds one variable, or edits the value and description of one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariableDialog {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    /// `None` for an add. While `loading`, a stand-in that holds only the key.
+    pub opened: Option<Variable>,
+    /// Airflow's copy hasn't arrived yet. Only Esc works.
+    pub loading: bool,
+    pub key: TextBox,
+    pub value: TextBox,
+    pub description: TextBox,
+    pub focus: VariableField,
+    pub revealed: bool,
+    pub editor_warned: bool,
+    pub stage: EditStage,
+    /// A form error, an editor problem, or Airflow's refusal.
+    pub error: Option<String>,
+    /// How far the review is scrolled, in lines.
+    pub scroll: usize,
+}
+
+impl VariableDialog {
+    /// The value shows as dots and takes no edits.
+    pub fn hidden(&self) -> bool {
+        should_hide(&self.key.text()) && !self.revealed
+    }
+}
+
+/// Asks before deleting one variable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariableDelete {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    /// The variable as the list or the detail view had it. The delete stops
+    /// if Airflow's copy differs.
+    pub opened: Variable,
+    pub revealed: bool,
+    /// The delete has gone out. Only Esc works, and it only hides the dialog.
+    pub sending: bool,
 }
 
 /// What the clear dialog shows under its choices.

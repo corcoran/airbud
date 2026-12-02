@@ -55,6 +55,10 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
         Dialog::Pause(d) => render_pause(f, area, d),
         Dialog::Trigger(t) => render_trigger(f, area, t),
         Dialog::Clear(d) => render_clear(f, area, d),
+        Dialog::VariableEdit(d) => crate::ui::variable_dialogs::render_variable_edit(f, area, d),
+        Dialog::VariableDelete(d) => {
+            crate::ui::variable_dialogs::render_variable_delete(f, area, d);
+        }
     }
 }
 
@@ -67,7 +71,7 @@ pub(super) fn frame<'a>(title: &str, hint: &'a str) -> Block<'a> {
 }
 
 /// A box of `height` lines (limited to the screen) in the middle of `area`.
-fn centered(area: Rect, width: u16, height: usize) -> Rect {
+pub(super) fn centered(area: Rect, width: u16, height: usize) -> Rect {
     let height = u16::try_from(height)
         .unwrap_or(u16::MAX)
         .min(area.height.saturating_sub(2).max(1))
@@ -377,7 +381,7 @@ fn render_trigger(f: &mut Frame, area: Rect, t: &TriggerForm) {
 
 /// As many of `lines` as fit in `budget` rows, keeping line `focus` in view,
 /// with a gray mark where lines are left out above or below.
-fn around(
+pub(super) fn around(
     lines: Vec<Line<'static>>,
     focus: Option<usize>,
     budget: usize,
@@ -416,7 +420,7 @@ fn around(
 /// `lines` from `scroll` on, as many as fit in `budget` rows, with a gray line
 /// that says how many are left and that ↑↓ scroll. The window never runs past
 /// the end.
-fn scrolled(
+pub(super) fn scrolled(
     lines: Vec<Line<'static>>,
     scroll: usize,
     budget: usize,

@@ -11,9 +11,9 @@ use crate::logic::dag_list::ListRow;
 use crate::model::{Dialog, InstanceStatus, Model, PauseDialog, Screen, Toast};
 use crate::services::instance::{Request, RequestKey};
 
-/// The selected instance and the DAG a write key acts on, after the checks
-/// every write makes. A refused check says why in a toast and gives `None`.
-pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
+/// The selected instance, after the checks every write makes. A refused
+/// check says why in a toast and gives `None`.
+pub(crate) fn write_instance(model: &mut Model) -> Option<usize> {
     let index = model.selected;
     let instance = model.instances.get(index)?;
     let name = &instance.name;
@@ -30,6 +30,13 @@ pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
         model.ui.toasts.push(Toast::info(text));
         return None;
     }
+    Some(index)
+}
+
+/// The selected instance and the DAG a write key acts on, after the checks
+/// every write makes. A refused check says why in a toast and gives `None`.
+pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
+    let index = write_instance(model)?;
     let dag_id = match model.nav.base() {
         Screen::DagDetails { dag_id, .. } => dag_id.clone(),
         _ => match model.selected_row() {
@@ -44,6 +51,7 @@ pub(crate) fn write_target(model: &mut Model) -> Option<(usize, String)> {
             None => return None,
         },
     };
+    let instance = &model.instances[index];
     if !instance.dags.iter().any(|d| d.dag_id == dag_id) {
         model
             .ui

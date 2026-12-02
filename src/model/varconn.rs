@@ -76,6 +76,8 @@ pub struct VarConnState {
     /// The selected variable's value is shown. Moving the selection clears it.
     pub revealed: bool,
     pub detail: Option<Detail>,
+    /// The key the variables cursor goes to when the list next arrives.
+    pub select_key: Option<String>,
     /// First row on screen. Drawing keeps the cursor inside the window.
     pub offset: Cell<usize>,
     /// Rows the last frame showed, for the page keys.
@@ -91,6 +93,7 @@ impl Default for VarConnState {
             connections_at: None,
             revealed: false,
             detail: None,
+            select_key: None,
             offset: Cell::new(0),
             height: Cell::new(0),
         }
