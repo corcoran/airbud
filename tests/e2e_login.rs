@@ -95,20 +95,20 @@ fn a_failed_login_waits_for_enter() {
 #[test]
 fn keys_typed_during_the_login_are_dropped() {
     let mut s = spawn(
-        "logins:\n  work:\n    command: \"false\"\n",
+        "logins:\n  work:\n    command: \"printf 'Type now:'; until [ -e {dir}/go ]; do sleep 0.05; done\"\n",
         "    login: work\n",
     );
     s.tui.wait_for("alpha", WAIT).unwrap();
     s.tui.send("A").unwrap();
-    s.tui.wait_for("Press Enter to go back", WAIT).unwrap();
-    s.tui.send("Enter q").unwrap();
-    s.tui.wait_for("Login command failed.", WAIT).unwrap();
-    std::thread::sleep(Duration::from_millis(800));
-    let screen = s.tui.screen();
-    assert!(
-        screen.contains("Login command failed."),
-        "the app quit on the q typed after Enter:\n{screen}"
-    );
+    s.tui.wait_for("Type now:", WAIT).unwrap();
+    s.tui.send("q").unwrap();
+    // The echo shows the terminal holds the q before the login ends.
+    s.tui.wait_for("Type now:q", WAIT).unwrap();
+    std::fs::write(s.dir.0.join("go"), "").unwrap();
+    s.tui.wait_for("Logged in with work", WAIT).unwrap();
+    // Keys arrive in order, so a q that reached the app quits it before `?`.
+    s.tui.send("?").unwrap();
+    s.tui.wait_for("show or hide this help", WAIT).unwrap();
 }
 
 #[test]

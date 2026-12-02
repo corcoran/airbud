@@ -514,7 +514,10 @@ where
     )?;
     enable_raw_mode()?;
     // Keys typed while the program ran, such as a second Enter at a prompt,
-    // would otherwise reach the app as commands. A stray `q` quits.
+    // would otherwise reach the app as commands. A stray `q` quits. Keys typed
+    // before raw mode came back don't wake `event::poll` on macOS, so only the
+    // flush drops them. The loop drops events crossterm had already read.
+    let _ = rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush);
     while event::poll(Duration::ZERO)? {
         let _ = event::read()?;
     }
