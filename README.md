@@ -2,7 +2,7 @@
 
 A keyboard-driven terminal app for watching Apache Airflow. It connects to several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
 
-airbud can pause and unpause DAGs. Every change asks first, and on a `production: true` instance only `y` confirms.
+airbud can pause, clear and trigger DAGs. Every change asks first, and on a `production: true` instance only `y` confirms.
 
 ![airbud opening a DAG, reading a failing task's log, checking the schedule and looking at variables](docs/assets/hero.gif)
 
@@ -186,6 +186,14 @@ You cannot ssh into MWAA workers, so on MWAA use `aws logs tail`. Your AWS role 
 
 Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local tags. They are saved in `tags.yaml` next to the config file, which you can also edit by hand. Matching ignores case. Tags under `all` apply to every instance; tags under an instance name apply only there.
 
+## Changing DAGs
+
+Every change opens a dialog first. On a `production: true` instance the dialog is red and only `y` confirms. `read_only: true` hides every change.
+
+- **Pause.** `p` on the DAG list or the DAG view pauses or unpauses the DAG.
+- **Clear.** `x` on the DAG view clears the task or run under the cursor, so it runs again. On a task, `1` clears the task and `2` clears it and everything downstream. On the run row, `1` clears the failed tasks and `2` clears every task. Airflow's dry run lists the tasks before you confirm.
+- **Trigger.** `t` on the DAG list or the DAG view opens a form with the DAG's params. Keys that no param declares go on the other conf line, as a JSON object. A DAG with no params gets one conf line. Leave the logical date empty for now, or type `YYYY-MM-DD HH:MM` in the time zone `z` shows. Ctrl-E opens the whole conf as JSON in your editor (`editor` in the config, then `$VISUAL`, `$EDITOR`, `vi`). On production, ⏎ shows everything that will be sent, and `y` sends it.
+
 ## Keys
 
 The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
@@ -245,6 +253,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 |---|---|
 | `L` | Log of the selected task |
 | `Enter` | Show the task, or pick a mapped task's instance |
+| `x` | Clear the task or run so it runs again |
 | `p` | Pause or unpause the DAG |
 | `t` | Trigger a run of the DAG |
 | `←` `→` | Move between runs |
@@ -328,7 +337,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG and `t` triggers a run. Clear is coming. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
 - **MWAA is reached through the web login only.** Not through `InvokeRestApi`.
 - **Connection passwords** are never shown. Airflow's API does not return them.
@@ -343,7 +352,6 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Roadmap
 
-- **Version 2:** trigger a DAG (with params), clear (rerun) and pause or unpause. Dialogs on a `production: true` instance turn red and ask for `y`.
 - **Version 3:** add, edit and delete variables and connections.
 
 Not planned: Airflow 3, backfills, marking runs success or failed.

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds DAG actions, starting with pause. Search exists only on the DAG list and the task log.**
+A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds three DAG actions: pause, clear and trigger. Search exists only on the DAG list and the task log.**
 
 The approved design is `docs/superpowers/specs/2026-11-28-airbud-design.md`. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
 

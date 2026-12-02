@@ -1,12 +1,12 @@
 #![cfg(feature = "e2e")]
-//! Needs the demo Airflow: run `demo/up.sh` first. Writes only to `write_pause`
-//! and `write_trigger`, and deletes the `write_trigger` runs it makes.
+//! Needs the demo Airflow: run `demo/up.sh` first. Writes only to `write_pause`,
+//! `write_trigger` and `write_clear`, and deletes the runs it makes.
 
 use std::path::Path;
 use std::time::Duration;
 
 use airbud::airflow::auth::Auth;
-use airbud::airflow::client::{AirflowClient, AirflowWriter, RunQuery};
+use airbud::airflow::client::{AirflowClient, AirflowWriter, RunQuery, TiKey, Trigger};
 use airbud::airflow::types::DagRun;
 use airbud::airflow::v1::V1Client;
 use airbud::airflow::v1_writer::V1Writer;
@@ -90,34 +90,31 @@ fn select_dag(tui: &mut Tui, dag_id: &str) {
 
 const TRIGGER_DAG: &str = "write_trigger";
 
-fn trigger_runs() -> Vec<DagRun> {
+fn runs_of(dag_id: &str) -> Vec<DagRun> {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let query = RunQuery {
             order_by: Some("-execution_date".into()),
             ..RunQuery::default()
         };
-        client()
-            .list_dag_runs(TRIGGER_DAG, &query)
-            .await
-            .unwrap()
-            .items
+        client().list_dag_runs(dag_id, &query).await.unwrap().items
     })
 }
 
-/// Deletes the `write_trigger` runs a test made, also on failure.
+/// Deletes the runs of `dag_id` a test made, also on failure.
 struct DeleteNewRuns {
+    dag_id: &'static str,
     before: std::collections::HashSet<String>,
 }
 
 impl DeleteNewRuns {
-    fn new() -> DeleteNewRuns {
-        let before = trigger_runs().into_iter().map(|r| r.dag_run_id).collect();
-        DeleteNewRuns { before }
+    fn new(dag_id: &'static str) -> DeleteNewRuns {
+        let before = runs_of(dag_id).into_iter().map(|r| r.dag_run_id).collect();
+        DeleteNewRuns { dag_id, before }
     }
 
     fn made(&self) -> Vec<DagRun> {
-        trigger_runs()
+        runs_of(self.dag_id)
             .into_iter()
             .filter(|r| !self.before.contains(&r.dag_run_id))
             .collect()
@@ -125,31 +122,32 @@ impl DeleteNewRuns {
 }
 
 impl Drop for DeleteNewRuns {
+    /// A run the scheduler is just picking up can refuse a delete, or still be
+    /// listed after one, so this deletes and lists again until none is left.
     fn drop(&mut self) {
-        let made = self.made();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let http = reqwest::Client::new();
-            for run in made {
-                let url = format!(
-                    "http://127.0.0.1:18080/api/v1/dags/{TRIGGER_DAG}/dagRuns/{}",
-                    urlencoding::encode(&run.dag_run_id)
-                );
-                // A run the scheduler is just picking up can refuse a delete; try again
-                for _ in 0..10 {
-                    let gone = http
+        let http = reqwest::Client::new();
+        for _ in 0..15 {
+            let made = self.made();
+            if made.is_empty() {
+                return;
+            }
+            rt.block_on(async {
+                for run in made {
+                    let url = format!(
+                        "http://127.0.0.1:18080/api/v1/dags/{}/dagRuns/{}",
+                        self.dag_id,
+                        urlencoding::encode(&run.dag_run_id)
+                    );
+                    let _ = http
                         .delete(&url)
                         .basic_auth("admin", Some("admin"))
                         .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success() || r.status().as_u16() == 404);
-                    if gone {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                        .await;
                 }
-            }
-        });
+            });
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 }
 
@@ -157,7 +155,7 @@ impl Drop for DeleteNewRuns {
 #[ignore]
 fn trigger_with_params_and_an_extra_key_on_a_plain_instance() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let runs = DeleteNewRuns::new();
+    let runs = DeleteNewRuns::new(TRIGGER_DAG);
     let mut tui = spawn("actions-trigger");
     select_dag(&mut tui, TRIGGER_DAG);
     tui.send("t").unwrap();
@@ -180,7 +178,7 @@ fn trigger_with_params_and_an_extra_key_on_a_plain_instance() {
 #[ignore]
 fn trigger_on_production_needs_y_on_the_summary() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let runs = DeleteNewRuns::new();
+    let runs = DeleteNewRuns::new(TRIGGER_DAG);
     let mut tui = spawn("actions-trigger-prod");
     tui.send("i").unwrap();
     select_dag(&mut tui, TRIGGER_DAG);
@@ -211,7 +209,7 @@ fn trigger_on_production_needs_y_on_the_summary() {
 #[ignore]
 fn a_bad_param_shows_airflows_message_in_the_form() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let runs = DeleteNewRuns::new();
+    let runs = DeleteNewRuns::new(TRIGGER_DAG);
     let mut tui = spawn("actions-trigger-bad");
     select_dag(&mut tui, TRIGGER_DAG);
     tui.send("t").unwrap();
@@ -324,4 +322,130 @@ fn read_only_hides_p_and_says_so() {
     tui.wait_for("This instance is read-only.", WAIT).unwrap();
     assert!(!tui.screen().contains("Pause write_pause?"));
     assert!(!is_paused());
+}
+
+const CLEAR_DAG: &str = "write_clear";
+
+/// Starts a `write_clear` run and waits for it to fail: `load` always does.
+fn failed_clear_run() -> String {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let c = client();
+        let empty = Trigger {
+            conf: serde_json::Map::new(),
+            logical_date: None,
+            note: None,
+        };
+        let run = V1Writer::sharing(&c)
+            .trigger(CLEAR_DAG, &empty)
+            .await
+            .unwrap()
+            .dag_run_id;
+        for _ in 0..90 {
+            let state = c.dag_run(CLEAR_DAG, &run).await.unwrap().state;
+            if format!("{state:?}") == "Failed" {
+                return run;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("run {run} did not fail within 90 s");
+    })
+}
+
+fn load_try(run_id: &str) -> u32 {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let key = TiKey {
+            dag_id: CLEAR_DAG.into(),
+            run_id: run_id.into(),
+            task_id: "load".into(),
+            map_index: None,
+        };
+        client().task_instance(&key).await.unwrap().try_number
+    })
+}
+
+/// Waits up to 90 s for `load` to start its second try.
+fn wait_for_second_try(run_id: &str) {
+    for _ in 0..90 {
+        if load_try(run_id) >= 2 {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    panic!("load in {run_id} never started a second try");
+}
+
+/// Opens `write_clear`'s view and waits for its runs.
+fn open_clear_dag(tui: &mut Tui) {
+    select_dag(tui, CLEAR_DAG);
+    tui.send("Enter").unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+}
+
+/// Sends grid moves and waits for the side panel's title to show `title`.
+/// Moves made before the DAG's details arrive land only once they do.
+fn move_to(tui: &mut Tui, keys: &str, title: &str) {
+    tui.send(keys).unwrap();
+    tui.wait_for(title, WAIT).unwrap();
+}
+
+#[test]
+#[ignore]
+fn clear_the_failed_tasks_of_a_run_on_a_plain_instance() {
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _runs = DeleteNewRuns::new(CLEAR_DAG);
+    let run = failed_clear_run();
+    let mut tui = spawn("actions-clear");
+    open_clear_dag(&mut tui);
+    move_to(&mut tui, "Right", "┌ Run ");
+    tui.send("x").unwrap();
+    tui.wait_for("Clear on demo", WAIT).unwrap();
+    tui.wait_for("▸ 1  only the failed tasks", WAIT).unwrap();
+    tui.wait_for("These 2 tasks will run again:", WAIT).unwrap();
+    tui.send("y").unwrap();
+    tui.wait_for("Cleared 2 tasks in write_clear.", WAIT)
+        .unwrap();
+    wait_for_second_try(&run);
+}
+
+#[test]
+#[ignore]
+fn clear_on_production_takes_only_y() {
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _runs = DeleteNewRuns::new(CLEAR_DAG);
+    let run = failed_clear_run();
+    let mut tui = spawn("actions-clear-prod");
+    tui.send("i").unwrap();
+    open_clear_dag(&mut tui);
+    move_to(&mut tui, "Right Down Down", " · load ─");
+    tui.send("x").unwrap();
+    tui.wait_for("Clear on DEMO-PROD", WAIT).unwrap();
+    assert_eq!(tui.fg_at("Clear on DEMO-PROD"), Some(vt100::Color::Idx(1)));
+    tui.wait_for("▸ 2  this task + downstream", WAIT).unwrap();
+    tui.wait_for("These 2 tasks will run again:", WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    tui.wait_gone("Clear on DEMO-PROD", WAIT).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(load_try(&run), 1, "Enter on production sent nothing");
+    tui.send("x").unwrap();
+    tui.wait_for("These 2 tasks will run again:", WAIT).unwrap();
+    tui.send("y").unwrap();
+    tui.wait_for("Cleared 2 tasks in write_clear.", WAIT)
+        .unwrap();
+    wait_for_second_try(&run);
+}
+
+#[test]
+#[ignore]
+fn read_only_hides_x_and_says_so() {
+    let mut tui = spawn("actions-clear-ro");
+    tui.send("i i").unwrap();
+    select_dag(&mut tui, CLEAR_DAG);
+    tui.send("Enter").unwrap();
+    tui.wait_for("E events", WAIT).unwrap();
+    assert!(!tui.screen().contains("x clear"), "{}", tui.screen());
+    tui.send("Right x").unwrap();
+    tui.wait_for("This instance is read-only.", WAIT).unwrap();
+    assert!(!tui.screen().contains("Clear on"));
 }
