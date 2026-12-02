@@ -529,6 +529,31 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_fetched_before_the_one_shown_is_dropped() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('2'));
+        let answer = |fetched: DateTime<Utc>, runs| ResponseBody::Today {
+            from: at(0, 0),
+            at: fetched,
+            full: true,
+            band_dag_ids: vec!["busy".into()],
+            runs,
+        };
+        let done = run(
+            "daily",
+            "d1",
+            "success",
+            "2026-11-28T09:00:00Z",
+            Some("2026-11-28T09:05:00Z"),
+        );
+        feed(&mut m, answer(at(9, 10), vec![done]));
+        feed(&mut m, answer(at(9, 5), vec![]));
+        let t = &m.instances[0].today;
+        assert_eq!(t.runs["daily"].len(), 1, "the older answer replaced it");
+        assert_eq!(t.loaded.as_ref().unwrap().at, at(9, 10));
+    }
+
+    #[test]
     fn answers_replace_band_runs_and_merge_the_rest() {
         let mut m = model();
         press(&mut m, KeyCode::Char('2'));

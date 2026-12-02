@@ -45,6 +45,8 @@ impl TodayState {
         self.zone_pending.remove(dag_id);
     }
 
+    /// An answer whose fetch started before the loaded one's is dropped: the
+    /// loaded one was asked for later, for the window on screen then.
     pub fn apply(
         &mut self,
         from: DateTime<Utc>,
@@ -53,6 +55,9 @@ impl TodayState {
         band_dag_ids: Vec<String>,
         runs: Vec<DagRun>,
     ) {
+        if self.loaded.as_ref().is_some_and(|l| at < l.at) {
+            return;
+        }
         if full {
             self.runs.clear();
         } else {
