@@ -54,6 +54,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                 .trim()
                 .to_string()
                 .into(),
+            Dialog::ConnectionEdit(d) => crate::ui::connection_dialogs::connection_hint(d)
+                .trim()
+                .to_string()
+                .into(),
+            Dialog::ConnectionDelete(d) => crate::ui::connection_dialogs::connection_delete_hint(d)
+                .trim()
+                .to_string()
+                .into(),
         }
     } else {
         let kind = ScreenKind::of(model);
@@ -229,14 +237,14 @@ mod tests {
         for tab in [Tab::Dags, Tab::Schedule, Tab::Variables, Tab::Connections] {
             m.nav.set_tab(tab);
             let rows = keys_box(&m, 80, 24);
-            // On the DAG list `p pause` and on Variables `a add` sit before it and take its room at 80 columns.
+            // On the DAG list `p pause`, and on Variables and Connections `a add`, sit before it and take its room at 80 columns.
             let key = match tab {
                 Tab::Dags => "p pause",
-                Tab::Variables => "a add",
+                Tab::Variables | Tab::Connections => "a add",
                 _ => "W web UI",
             };
             assert!(rows[0].contains(key), "{tab:?} {rows:?}");
-            if matches!(tab, Tab::Dags | Tab::Variables) {
+            if matches!(tab, Tab::Dags | Tab::Variables | Tab::Connections) {
                 assert!(keys_box(&m, 100, 24)[0].contains("W web UI"));
             }
         }

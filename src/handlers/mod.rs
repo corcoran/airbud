@@ -4,6 +4,7 @@ use crate::model::{Dialog, Model};
 pub fn edited(model: &mut Model, text: Result<String, String>) {
     match model.ui.dialog {
         Some(Dialog::VariableEdit(_)) => variable_edit::edited(model, text),
+        Some(Dialog::ConnectionEdit(_)) => connection_edit::edited(model, text),
         _ => trigger::edited(model, text),
     }
 }
@@ -12,11 +13,13 @@ pub mod actions;
 pub mod cache;
 pub mod clear;
 pub mod code;
+pub mod connection_edit;
 pub mod dag_filter;
 pub mod details;
 pub mod editor;
 pub mod errors;
 pub mod failure;
+pub mod item_writes;
 pub mod keyboard;
 pub mod llm;
 pub mod log;

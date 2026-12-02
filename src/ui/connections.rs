@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use crate::airflow::types::Connection;
-use crate::logic::varconn::{HIDDEN, PASSWORD, connection_rows, host_port, one_line};
+use crate::logic::varconn::{HIDDEN, connection_rows, host_port, one_line};
 use crate::model::{Detail, Loaded, Model, Screen};
 use crate::ui::theme;
 use crate::ui::variables::{
@@ -75,8 +75,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let width = usize::from(area.width).saturating_sub(1);
     let [id_w, type_w, host_w, login_w] = columns(connections, width);
     let title = format!(
-        " {:<id_w$}  {:<type_w$}  {:<host_w$}  {:<login_w$}  password",
-        "conn id", "type", "host", "login"
+        " {:<id_w$}  {:<type_w$}  {:<host_w$}  login",
+        "conn id", "type", "host"
     );
     f.render_widget(
         Paragraph::new(Line::styled(title, theme::SECONDARY)),
@@ -103,9 +103,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
                             .map_or_else(|| crate::logic::varconn::NONE.to_string(), one_line),
                         Style::default(),
                     ),
-                    (PASSWORD.to_string(), theme::SECONDARY),
                 ],
-                [id_w, type_w, host_w, login_w, PASSWORD.len()],
+                [id_w, type_w, host_w, login_w],
                 width,
             );
             if i == selected {
@@ -156,7 +155,7 @@ fn render_detail(
     f.render_widget(Paragraph::new(lines), body);
 }
 
-/// Widths of the id, type, host and login columns. The password column is fixed.
+/// Widths of the id, type, host and login columns. Host takes the room left over.
 fn columns(connections: &[Connection], width: usize) -> [usize; 4] {
     let longest = |f: fn(&Connection) -> usize| connections.iter().map(f).max().unwrap_or(0);
     let id = longest(|c| one_line(&c.connection_id).chars().count()).clamp(7, 24);
@@ -167,7 +166,7 @@ fn columns(connections: &[Connection], width: usize) -> [usize; 4] {
             .map_or(1, |l| one_line(l).chars().count())
     })
     .clamp(5, 16);
-    let fixed = 1 + id + 2 + kind + 2 + 2 + login + 2 + PASSWORD.len();
+    let fixed = 1 + id + 2 + kind + 2 + 2 + login;
     let host = width.saturating_sub(fixed).max(8);
     [id, kind, host, login]
 }
@@ -241,9 +240,22 @@ mod tests {
     }
 
     #[test]
-    fn every_password_cell_says_it_cannot_be_read_and_the_backend_limit_is_stated() {
+    fn the_list_has_no_password_column() {
         let out = draw(&sample(), 100, 20);
-        assert_eq!(out.matches("can't be read").count(), 3, "{out}");
+        assert!(!out.contains("password"), "{out}");
+        assert!(!out.contains("can't be read"), "{out}");
+        let mut m = sample();
+        key(&mut m, KeyCode::Enter);
+        send(
+            &mut m,
+            ResponseBody::Connection(Box::new(connection("warehouse", "postgres", None, None))),
+        );
+        assert!(draw(&m, 100, 24).contains("can't be read"));
+    }
+
+    #[test]
+    fn the_backend_limit_is_stated_and_the_host_shows_its_port() {
+        let out = draw(&sample(), 100, 20);
         assert!(
             out.contains(
                 "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here"

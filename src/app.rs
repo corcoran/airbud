@@ -402,11 +402,16 @@ fn frame_note(drawing: Duration, total: Duration) -> Option<String> {
 /// frame through.
 const MAX_EVENTS_PER_FRAME: usize = 64;
 
-/// The debug log line for a key. Keys typed into a variable dialog are a
-/// value or a key name, so the log never sees them.
+/// The debug log line for a key. Keys typed into a variable or connection
+/// dialog can be a value, an extra or a password, so the log never sees them.
 fn key_log_text(model: &Model, key: &crossterm::event::KeyEvent) -> String {
     match model.ui.dialog {
-        Some(Dialog::VariableEdit(_) | Dialog::VariableDelete(_)) => "key: (hidden)".into(),
+        Some(
+            Dialog::VariableEdit(_)
+            | Dialog::VariableDelete(_)
+            | Dialog::ConnectionEdit(_)
+            | Dialog::ConnectionDelete(_),
+        ) => "key: (hidden)".into(),
         _ => format!("key: {key:?}"),
     }
 }
@@ -450,6 +455,7 @@ fn handle_keys(
             Event::Paste(text) => {
                 if !crate::handlers::trigger::paste(model, &text)
                     && !crate::handlers::variable_edit::paste(model, &text)
+                    && !crate::handlers::connection_edit::paste(model, &text)
                 {
                     search::paste(model, &text);
                 }
@@ -476,6 +482,7 @@ fn confirm_step(model: &Model) -> Option<u8> {
         Some(Dialog::Pause(d)) if !d.sending => Some(1),
         Some(Dialog::Clear(d)) if !d.sending => Some(4),
         Some(Dialog::VariableDelete(d)) if !d.sending => Some(7),
+        Some(Dialog::ConnectionDelete(d)) if d.opened.is_some() && !d.sending => Some(10),
         Some(Dialog::Trigger(f)) => match f.stage {
             TriggerStage::Editing => Some(2),
             TriggerStage::Summary => Some(3),
@@ -484,6 +491,11 @@ fn confirm_step(model: &Model) -> Option<u8> {
         Some(Dialog::VariableEdit(d)) => match d.stage {
             EditStage::Editing => Some(5),
             EditStage::Review => Some(6),
+            EditStage::Sending => None,
+        },
+        Some(Dialog::ConnectionEdit(d)) => match d.stage {
+            EditStage::Editing => Some(8),
+            EditStage::Review => Some(9),
             EditStage::Sending => None,
         },
         _ => None,
@@ -716,6 +728,58 @@ mod tests {
             .collect();
         assert_eq!(logged, vec!["key: (hidden)"; 6]);
         assert!(!logged.iter().any(|l| l.contains("Char('s')")));
+    }
+
+    #[test]
+    fn keys_in_a_connection_dialog_are_not_logged() {
+        use crate::logic::text_box::TextBox;
+        use crate::model::ui::{ConnectionDelete, ConnectionDialog, ConnectionField, EditStage};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(key_log_text(&m, &key('s')), format!("key: {:?}", key('s')));
+        let one = || TextBox::one_line("");
+        m.ui.dialog = Some(Dialog::ConnectionEdit(ConnectionDialog {
+            instance: 0,
+            instance_name: "a".into(),
+            production: false,
+            opened: None,
+            loading: false,
+            id: one(),
+            conn_type: one(),
+            host: one(),
+            schema: one(),
+            login: one(),
+            password: one(),
+            port: one(),
+            description: one(),
+            extra: TextBox::multi_line(""),
+            types: Vec::new(),
+            picker: None,
+            picker_rows: std::cell::Cell::new(0),
+            focus: ConnectionField::Password,
+            revealed: false,
+            editor_warned: false,
+            stage: EditStage::Editing,
+            error: None,
+            scroll: 0,
+        }));
+        let logged: Vec<String> = "s3cret"
+            .chars()
+            .map(|c| key_log_text(&m, &key(c)))
+            .collect();
+        assert_eq!(logged, vec!["key: (hidden)"; 6]);
+        m.ui.dialog = Some(Dialog::ConnectionDelete(ConnectionDelete {
+            instance: 0,
+            instance_name: "a".into(),
+            production: false,
+            id: "c".into(),
+            opened: None,
+            sending: false,
+        }));
+        assert_eq!(key_log_text(&m, &key('y')), "key: (hidden)");
     }
 
     use std::os::unix::process::ExitStatusExt;
@@ -1166,6 +1230,94 @@ mod tests {
                 );
                 assert!(rest.is_empty(), "production {production}");
                 assert_eq!(variable_writes(&m), 0, "production {production}");
+            }
+        }
+
+        fn write_c() -> crate::airflow::types::Connection {
+            crate::airflow::types::Connection {
+                connection_id: "write_c".into(),
+                conn_type: "http".into(),
+                host: Some("h".into()),
+                schema: None,
+                login: None,
+                port: None,
+                description: None,
+                extra: None,
+            }
+        }
+
+        /// `connected` on the Connections tab, with `write_c` listed and the outbox empty.
+        fn on_connections(production: bool) -> Model {
+            let mut m = connected(production);
+            m.open_tab(crate::model::Tab::Connections);
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::Connections(vec![write_c()]),
+                },
+            );
+            m.outbox.clear();
+            m
+        }
+
+        fn connection_read(m: &mut Model) {
+            apply(
+                m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::Connection(Box::new(write_c())),
+                },
+            );
+        }
+
+        #[test]
+        fn typed_ahead_y_cannot_confirm_a_connection() {
+            let y = || Event::Key(key(KeyCode::Char('y')));
+            let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+            let mut m = on_connections(true);
+            let mut rest = VecDeque::from([Event::Key(ctrl_s), y()]);
+            run(&mut m, key(KeyCode::Char('e')), &mut rest);
+            assert!(
+                rest.is_empty(),
+                "the keys typed ahead of the form are dropped"
+            );
+            connection_read(&mut m);
+            handle_key(&mut m, key(KeyCode::Tab));
+            handle_key(&mut m, key(KeyCode::Char('2')));
+            let mut rest = VecDeque::from([y()]);
+            run(&mut m, ctrl_s, &mut rest);
+            match &m.ui.dialog {
+                Some(Dialog::ConnectionEdit(d)) => assert_eq!(
+                    d.stage,
+                    crate::model::ui::EditStage::Review,
+                    "the review waits to be seen"
+                ),
+                other => panic!("no connection dialog: {other:?}"),
+            }
+            assert!(rest.is_empty(), "the y typed ahead is dropped");
+            assert_eq!(variable_writes(&m), 0);
+            assert!(!m.instances[0].write_in_flight);
+            handle_key(&mut m, key(KeyCode::Char('y')));
+            assert_eq!(variable_writes(&m), 1, "a y once the review is drawn saves");
+
+            for production in [true, false] {
+                let mut m = on_connections(production);
+                let mut rest = VecDeque::from([y(), Event::Key(key(KeyCode::Enter))]);
+                run(&mut m, key(KeyCode::Char('d')), &mut rest);
+                assert!(
+                    matches!(&m.ui.dialog, Some(Dialog::ConnectionDelete(d)) if d.opened.is_none()),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert_eq!(confirm_step(&m), None, "nothing to confirm while loading");
+                assert_eq!(variable_writes(&m), 0, "production {production}");
+                connection_read(&mut m);
+                assert_eq!(confirm_step(&m), Some(10), "production {production}");
+                assert_eq!(variable_writes(&m), 0, "production {production}");
+                handle_key(&mut m, key(KeyCode::Char('y')));
+                assert_eq!(variable_writes(&m), 1, "production {production}");
+                assert_eq!(confirm_step(&m), None, "production {production}");
             }
         }
 

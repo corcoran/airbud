@@ -1,29 +1,24 @@
-//! The variable dialogs and Airflow's answers to the writes they send. `a`
-//! opens the edit dialog empty, `e` opens it with Airflow's copy of the
-//! selected variable, and its review sends the add or the save. `d` opens the
-//! delete dialog.
+//! The variable dialogs. `a` opens the edit dialog empty, `e` opens it with
+//! Airflow's copy of the selected variable, and its review sends the add or
+//! the save. `d` opens the delete dialog. `item_writes` handles the answers.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::airflow::client::ClientError;
 use crate::airflow::types::Variable;
-use crate::handlers::actions::{confirms, placed, write_instance};
-use crate::handlers::editor::edit_request;
-use crate::handlers::errors::{note_named_write_failure, note_write_failure, record_write_failure};
-use crate::handlers::varconn::shown_variable;
-use crate::logic::actions::{
-    Action, airflow_detail, failure_text, refresh_after, shown_in_form, stop_text, success_text,
-    write_action,
+use crate::handlers::actions::{
+    ReviewAction, confirms, reload_selected, review_action, start_write, write_instance,
 };
+use crate::handlers::editor::edit_request;
+use crate::handlers::varconn::shown_variable;
 use crate::logic::banner::short_phrase;
-use crate::logic::errors::item_write;
 use crate::logic::secrets::should_hide;
 use crate::logic::text_box::TextBox;
 use crate::logic::varconn::one_line;
 use crate::logic::variable_edit::{check_key, edit, from_editor};
 use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
 use crate::model::{Dialog, Model, Toast};
-use crate::services::instance::{Item, ItemWrite, Request, RequestKey, Stop};
+use crate::services::instance::Request;
 
 const SLASH: &str = "airbud can't change a key with / in it. Use W.";
 
@@ -124,7 +119,7 @@ pub fn load_failed(model: &mut Model, instance: usize, key: &str, error: &Client
         _ => format!("Couldn't load {name}: {}.", short_phrase(error)),
     };
     model.ui.toasts.push(Toast::error(text));
-    reload(model, instance);
+    reload_selected(model, instance, Request::LoadVariables);
 }
 
 /// `d` on the Variables screen. The dialog shows the variable as the screen
@@ -181,133 +176,7 @@ pub fn delete_key(model: &mut Model, key: KeyEvent) {
     let request = Request::DeleteVariable {
         opened: d.opened.clone(),
     };
-    if let Some(state) = model.instances.get_mut(instance) {
-        state.write_in_flight = true;
-    }
-    model.send_to(instance, request);
-}
-
-/// Airflow made the change. The list reloads, and after an add or a save its
-/// cursor goes to the key.
-pub fn written(model: &mut Model, instance: usize, key: &str, write: ItemWrite) {
-    end_write(model, instance);
-    if sent_this(model, instance, key) {
-        model.ui.dialog = None;
-    }
-    let action = match write {
-        ItemWrite::Added => Action::AddVariable,
-        ItemWrite::Saved => Action::EditVariable,
-        ItemWrite::Deleted => Action::DeleteVariable,
-    };
-    let text = placed(model, instance, success_text(action, &one_line(key)));
-    model.ui.toasts.push(Toast::info(text));
-    if write != ItemWrite::Deleted && instance == model.selected {
-        model.varconn.select_key = Some(key.to_string());
-    }
-    reload(model, instance);
-}
-
-/// The read before the write stopped it, so nothing was sent. An add whose
-/// key exists goes back to its form; anything else closes the dialog, toasts
-/// and reloads.
-pub fn stopped(model: &mut Model, instance: usize, key: &str, write: ItemWrite, stop: Stop) {
-    end_write(model, instance);
-    let open = sent_this(model, instance, key);
-    let text = stop_text(Item::Variable, &one_line(key), write, &stop);
-    if stop == Stop::Exists {
-        if open && let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog {
-            d.stage = EditStage::Editing;
-            d.error = Some(text);
-        } else {
-            let text = placed(model, instance, text);
-            model.ui.toasts.push(Toast::error(text));
-        }
-        return;
-    }
-    if open {
-        model.ui.dialog = None;
-    }
-    let text = placed(model, instance, text);
-    match &stop {
-        Stop::CheckFailed(error) => {
-            note_named_write_failure(
-                model,
-                instance,
-                item_write(Item::Variable, write, key),
-                error,
-                text,
-            );
-        }
-        _ => model.ui.toasts.push(Toast::error(text)),
-    }
-    reload(model, instance);
-}
-
-/// A variable write failed. Airflow's 400 or 409 on an add or a save shows
-/// in the form when it is still open; anything else closes the dialog and
-/// toasts. It never sets the banner or `stale`.
-pub fn write_failed(model: &mut Model, instance: usize, request: &RequestKey, error: &ClientError) {
-    let Some((action, key)) =
-        write_action(request).filter(|(a, _)| a.item() == Some(Item::Variable))
-    else {
-        return;
-    };
-    end_write(model, instance);
-    let open = sent_this(model, instance, key);
-    let name = one_line(key);
-    if shown_in_form(action, error) {
-        let detail = airflow_detail(error).unwrap_or_else(|| short_phrase(error));
-        let form = match &mut model.ui.dialog {
-            Some(Dialog::VariableEdit(d)) if open => Some(d),
-            _ => None,
-        };
-        if let Some(d) = form {
-            d.stage = EditStage::Editing;
-            d.error = Some(detail);
-            record_write_failure(model, instance, request, error);
-        } else {
-            let text = format!("Couldn't {} {name}: {detail}.", action.noun());
-            let text = placed(model, instance, text);
-            note_write_failure(model, instance, request, error, text);
-        }
-        return;
-    }
-    if open {
-        model.ui.dialog = None;
-    }
-    let text = placed(model, instance, failure_text(action, &name, error));
-    note_write_failure(model, instance, request, error, text);
-    if refresh_after(error) {
-        reload(model, instance);
-    }
-}
-
-fn end_write(model: &mut Model, instance: usize) {
-    if let Some(state) = model.instances.get_mut(instance) {
-        state.write_in_flight = false;
-    }
-}
-
-/// True when the open dialog sent this write. Only one write per instance is
-/// in flight, so the instance and key name it.
-fn sent_this(model: &Model, instance: usize, key: &str) -> bool {
-    match &model.ui.dialog {
-        Some(Dialog::VariableEdit(d)) => {
-            d.instance == instance && d.stage == EditStage::Sending && d.key.text() == key
-        }
-        Some(Dialog::VariableDelete(d)) => {
-            d.instance == instance && d.sending && d.opened.key == key
-        }
-        _ => false,
-    }
-}
-
-/// Only the selected instance's variables are held, so only its list reloads.
-/// The ask is fresh, so a list read before the write landed is not the last.
-fn reload(model: &mut Model, instance: usize) {
-    if instance == model.selected {
-        model.send_fresh(instance, Request::LoadVariables);
-    }
+    start_write(model, instance, request);
 }
 
 /// A key while the dialog is open. While sending only Esc works. In the
@@ -332,19 +201,15 @@ fn review_key(model: &mut Model, key: KeyEvent) {
     let Some(Dialog::VariableEdit(d)) = &mut model.ui.dialog else {
         return;
     };
-    let confirmed = confirms(key, d.production);
-    match key.code {
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            d.revealed = !d.revealed;
-        }
-        KeyCode::Down => d.scroll += 1,
-        KeyCode::PageDown => d.scroll += 10,
-        KeyCode::Up => d.scroll = d.scroll.saturating_sub(1),
-        KeyCode::PageUp => d.scroll = d.scroll.saturating_sub(10),
-        _ if confirmed => send(model),
-        KeyCode::Esc => d.stage = EditStage::Editing,
-        _ if d.production => d.stage = EditStage::Editing,
-        _ => {}
+    match review_action(key, d.production) {
+        ReviewAction::Reveal => d.revealed = !d.revealed,
+        ReviewAction::Down => d.scroll += 1,
+        ReviewAction::PageDown => d.scroll += 10,
+        ReviewAction::Up => d.scroll = d.scroll.saturating_sub(1),
+        ReviewAction::PageUp => d.scroll = d.scroll.saturating_sub(10),
+        ReviewAction::Send => send(model),
+        ReviewAction::Back => d.stage = EditStage::Editing,
+        ReviewAction::Ignore => {}
     }
 }
 
@@ -526,10 +391,7 @@ fn send(model: &mut Model) {
     d.stage = EditStage::Sending;
     d.error = None;
     let instance = d.instance;
-    if let Some(state) = model.instances.get_mut(instance) {
-        state.write_in_flight = true;
-    }
-    model.send_to(instance, request);
+    start_write(model, instance, request);
 }
 
 #[cfg(test)]
@@ -786,11 +648,10 @@ mod tests {
     }
 
     #[test]
-    fn a_and_e_do_nothing_on_the_connections_screen() {
+    fn e_with_no_connection_listed_does_nothing() {
         let mut m = model_with(false, false);
         m.open_tab(Tab::Connections);
         m.outbox.clear();
-        press(&mut m, KeyCode::Char('a'));
         press(&mut m, KeyCode::Char('e'));
         assert_eq!(m.ui.dialog, None);
         assert!(m.outbox.is_empty());

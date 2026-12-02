@@ -69,6 +69,14 @@ fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             variable_edit::delete_key(model, key);
             return KeyOutcome::Continue;
         }
+        Some(Dialog::ConnectionEdit(_)) => {
+            crate::handlers::connection_edit::connection_key(model, key);
+            return KeyOutcome::Continue;
+        }
+        Some(Dialog::ConnectionDelete(_)) => {
+            crate::handlers::connection_edit::delete_key(model, key);
+            return KeyOutcome::Continue;
+        }
         _ => {}
     }
     // An open search box goes first: the Ctrl mapping and `second_g`
@@ -463,7 +471,9 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
             | Dialog::Trigger(_)
             | Dialog::Clear(_)
             | Dialog::VariableEdit(_)
-            | Dialog::VariableDelete(_),
+            | Dialog::VariableDelete(_)
+            | Dialog::ConnectionEdit(_)
+            | Dialog::ConnectionDelete(_),
         )
         | None => {}
     }

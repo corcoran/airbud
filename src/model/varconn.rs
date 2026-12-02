@@ -78,6 +78,8 @@ pub struct VarConnState {
     pub detail: Option<Detail>,
     /// The key the variables cursor goes to when the list next arrives.
     pub select_key: Option<String>,
+    /// The id the connections cursor goes to when the list next arrives.
+    pub select_connection: Option<String>,
     /// First row on screen. Drawing keeps the cursor inside the window.
     pub offset: Cell<usize>,
     /// Rows the last frame showed, for the page keys.
@@ -94,6 +96,7 @@ impl Default for VarConnState {
             revealed: false,
             detail: None,
             select_key: None,
+            select_connection: None,
             offset: Cell::new(0),
             height: Cell::new(0),
         }

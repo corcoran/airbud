@@ -3,34 +3,24 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Wrap},
 };
 
-use crate::logic::review::ReviewLine;
 use crate::logic::secrets::should_hide;
-use crate::logic::text_box::TextBox;
 use crate::logic::variable_edit::review;
 use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField};
-use crate::ui::dialogs::{around, centered, frame, scrolled};
+use crate::ui::dialogs::{around, centered, scrolled};
+use crate::ui::edit_form::{
+    FORM_HINT, HIDDEN, LABEL_WIDTH, boxed, field_rows, review_spans, shown_name,
+};
 use crate::ui::frame::fit_spans;
 use crate::ui::theme;
 
-const FORM_HINT: &str = " ⇥ next field  ^E editor  ^S review  Esc cancel ";
-const HIDDEN: &str = "••••••••  hidden · ^R shows";
-const LABEL_WIDTH: usize = 11;
 /// Value lines the form shows at once.
 const VALUE_ROWS: usize = 6;
 const DELETE_VALUE_ROWS: usize = 5;
-
-fn shown_name(production: bool, name: &str) -> String {
-    if production {
-        name.to_uppercase()
-    } else {
-        name.to_string()
-    }
-}
 
 /// The edit dialog's bottom hint for its stage. The keys box shows it too, trimmed.
 pub fn variable_hint(d: &VariableDialog) -> &'static str {
@@ -56,78 +46,6 @@ pub fn delete_hint(d: &VariableDelete) -> &'static str {
     }
 }
 
-fn boxed(title: &str, hint: &'static str, production: bool) -> ratatui::widgets::Block<'static> {
-    let mut block = frame(title, hint);
-    if production {
-        block = block
-            .border_style(theme::PRODUCTION)
-            .title_style(theme::PRODUCTION);
-    }
-    block
-}
-
-/// A line of `text` clipped to `room` chars, scrolled sideways so `cursor`
-/// (a char column) stays in view. The cursor cell is drawn reversed.
-fn text_line(text: &str, cursor: Option<usize>, room: usize) -> Vec<Span<'static>> {
-    let room = room.max(2);
-    let len = text.chars().count();
-    let start = cursor.map_or(0, |c| (c + 1).saturating_sub(room));
-    let visible: String = text.chars().skip(start).take(room).collect();
-    let Some(c) = cursor else {
-        return vec![Span::raw(visible)];
-    };
-    let at = c - start;
-    let before: String = visible.chars().take(at).collect();
-    let under = visible.chars().nth(at);
-    let after: String = visible.chars().skip(at + 1).collect();
-    debug_assert!(c <= len);
-    vec![
-        Span::raw(before),
-        Span::styled(
-            under.map_or(" ".to_string(), String::from),
-            Style::new().add_modifier(Modifier::REVERSED),
-        ),
-        Span::raw(after),
-    ]
-}
-
-fn field_rows(
-    label: &str,
-    focused: bool,
-    b: &TextBox,
-    masked: bool,
-    max_rows: usize,
-    room: usize,
-) -> Vec<Line<'static>> {
-    let mark = if focused { "▸" } else { " " };
-    let head = |label: &str| format!(" {mark} {label:<LABEL_WIDTH$}  ");
-    let indent = " ".repeat(LABEL_WIDTH + 6);
-    if masked {
-        return vec![Line::from(vec![
-            Span::raw(head(label)),
-            Span::styled(HIDDEN, theme::SECONDARY),
-        ])];
-    }
-    let (row, col) = b.cursor();
-    let lines = b.lines();
-    let first = (row + 1)
-        .saturating_sub(max_rows)
-        .min(lines.len().saturating_sub(max_rows));
-    let end = (first + max_rows).min(lines.len());
-    (first..end)
-        .map(|i| {
-            let mut spans = vec![Span::raw(if i == first {
-                head(label)
-            } else {
-                indent.clone()
-            })];
-            let cursor = (focused && i == row).then_some(col);
-            spans.extend(text_line(&lines[i], cursor, room));
-            Line::from(spans)
-        })
-        .collect()
-}
-
 fn review_lines(d: &VariableDialog) -> Vec<Line<'static>> {
     review(
         d.opened.as_ref(),
@@ -136,17 +54,8 @@ fn review_lines(d: &VariableDialog) -> Vec<Line<'static>> {
         &d.description.text(),
         d.hidden(),
     )
-    .into_iter()
-    .map(|l| match l {
-        ReviewLine::Key(k) => {
-            Line::styled(format!(" {k}"), Style::new().add_modifier(Modifier::BOLD))
-        }
-        ReviewLine::Label(s) => Line::styled(format!(" {s}"), theme::SECONDARY),
-        ReviewLine::Old(s) => Line::styled(format!("   - {s}"), theme::ERROR),
-        ReviewLine::New(s) => Line::styled(format!("   + {s}"), theme::OK),
-        ReviewLine::Change { label, new, .. } => Line::from(format!(" {label}  {new}")),
-        ReviewLine::Note(s) => Line::styled(format!(" {s}"), theme::SECONDARY),
-    })
+    .iter()
+    .map(review_spans)
     .collect()
 }
 

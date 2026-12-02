@@ -7,7 +7,7 @@ use crate::logic::traceback::sanitize;
 /// What stands in for a value the app hides.
 pub const HIDDEN: &str = "*** hidden · r reveals";
 
-/// The password column and field. Airflow's API never returns one.
+/// What the connection detail view says for the password. Airflow's API never returns one.
 pub const PASSWORD: &str = "can't be read";
 
 /// What stands in for a field with nothing in it.

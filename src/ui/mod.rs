@@ -1,9 +1,11 @@
 pub mod code_view;
+pub mod connection_dialogs;
 pub mod connections;
 pub mod dag_details;
 pub mod dag_list;
 pub mod details_panel;
 pub mod dialogs;
+pub mod edit_form;
 pub mod errors;
 pub mod frame;
 pub mod legend;

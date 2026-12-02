@@ -316,6 +316,9 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::Connections => vec![
             hint("⏎", "view", "open the connection"),
+            write_hint("a", "add", "add a connection"),
+            write_hint("e", "edit", "edit the selected connection"),
+            write_hint("d", "delete", "delete the selected connection"),
             WEB,
             hint(
                 up_down,
@@ -326,6 +329,8 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::ConnectionDetail => vec![
             hint(up_down, "scroll", "scroll the fields"),
+            write_hint("e", "edit", "edit this connection"),
+            write_hint("d", "delete", "delete this connection"),
             hint("r", "reveal", "reveal the hidden fields"),
         ],
         ScreenKind::Startup => vec![
@@ -605,8 +610,17 @@ mod tests {
                     "p" | "t" => matches!(kind, ScreenKind::DagList | ScreenKind::DagView),
                     "x" => kind == ScreenKind::DagView,
                     "a" | "e" | "d" => {
-                        matches!(kind, ScreenKind::Variables | ScreenKind::VariableDetail)
-                            && !(k.keys == "a" && kind == ScreenKind::VariableDetail)
+                        matches!(
+                            kind,
+                            ScreenKind::Variables
+                                | ScreenKind::VariableDetail
+                                | ScreenKind::Connections
+                                | ScreenKind::ConnectionDetail
+                        ) && !(k.keys == "a"
+                            && matches!(
+                                kind,
+                                ScreenKind::VariableDetail | ScreenKind::ConnectionDetail
+                            ))
                     }
                     _ => false,
                 };
@@ -626,6 +640,26 @@ mod tests {
         for k in ["a", "e", "d"] {
             assert!(all.contains(&k), "{k}");
         }
+    }
+
+    #[test]
+    fn connections_list_write_keys_only_when_writable() {
+        let keys = screen_keys(ScreenKind::Connections, false);
+        let hidden: Vec<_> = shown(keys.clone(), false).iter().map(|k| k.keys).collect();
+        for k in ["a", "e", "d"] {
+            assert!(!hidden.contains(&k), "{k}");
+        }
+        let all: Vec<_> = shown(keys.clone(), true).iter().map(|k| k.keys).collect();
+        for k in ["a", "e", "d"] {
+            assert!(all.contains(&k), "{k}");
+        }
+        assert!(keys.contains(&write_hint("a", "add", "add a connection")));
+        assert!(keys.contains(&write_hint("e", "edit", "edit the selected connection")));
+        assert!(keys.contains(&write_hint("d", "delete", "delete the selected connection")));
+        let detail = screen_keys(ScreenKind::ConnectionDetail, false);
+        assert!(detail.contains(&write_hint("e", "edit", "edit this connection")));
+        assert!(detail.contains(&write_hint("d", "delete", "delete this connection")));
+        assert!(!detail.iter().any(|k| k.keys == "a"));
     }
 
     #[test]

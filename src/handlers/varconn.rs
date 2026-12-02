@@ -10,7 +10,7 @@ use crossterm::event::KeyCode;
 use crate::airflow::client::ClientError;
 use crate::airflow::types::{Connection, Variable};
 use crate::handlers::keyboard::list_step;
-use crate::handlers::variable_edit;
+use crate::handlers::{connection_edit, variable_edit};
 use crate::logic::banner::{Target, panel_banner};
 use crate::logic::cursor::{self, Step};
 use crate::logic::secrets::should_hide;
@@ -58,6 +58,9 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Char('a') if variables => variable_edit::open_add(model),
         KeyCode::Char('e') if variables => variable_edit::open_edit(model),
         KeyCode::Char('d') if variables => variable_edit::open_delete(model),
+        KeyCode::Char('a') => connection_edit::open_add(model),
+        KeyCode::Char('e') => connection_edit::open_edit(model),
+        KeyCode::Char('d') => connection_edit::open_delete(model),
         _ => {}
     }
     true
@@ -76,6 +79,26 @@ pub(crate) fn shown_variable(model: &Model) -> Option<&Variable> {
                 return None;
             };
             variables.get(selected(model))
+        }
+    }
+}
+
+/// The id of the connection the detail view shows, or of the selected row of
+/// the Connections list.
+pub(crate) fn shown_connection(model: &Model) -> Option<String> {
+    match &model.varconn.detail {
+        Some(Detail::Connection { id, .. }) => Some(id.clone()),
+        Some(Detail::Variable { .. }) => None,
+        None => {
+            if !matches!(model.nav.base(), Screen::Connections { .. }) {
+                return None;
+            }
+            let Loaded::Ready(connections) = &model.varconn.connections else {
+                return None;
+            };
+            connections
+                .get(selected(model))
+                .map(|c| c.connection_id.clone())
         }
     }
 }
@@ -245,9 +268,21 @@ fn cursor_key(model: &Model) -> Option<String> {
     variables.get(*selected).map(|v| v.key.clone())
 }
 
+/// The cursor goes to `select_connection` when a write set it, and otherwise
+/// keeps its row number, as `apply_variables` does. An open detail view
+/// closes when its connection is gone.
 pub fn apply_connections(model: &mut Model, connections: Vec<Connection>) {
+    let select = model.varconn.select_connection.take();
     if let Some(Screen::Connections { selected }) = model.nav.root_mut(Tab::Connections) {
-        *selected = (*selected).min(connections.len().saturating_sub(1));
+        let found = select.and_then(|id| connections.iter().position(|c| c.connection_id == id));
+        *selected = found
+            .unwrap_or(*selected)
+            .min(connections.len().saturating_sub(1));
+    }
+    if let Some(Detail::Connection { id, .. }) = &model.varconn.detail
+        && !connections.iter().any(|c| c.connection_id == *id)
+    {
+        model.varconn.detail = None;
     }
     model.varconn.connections_at = Some(model.now);
     model.varconn.connections = Loaded::Ready(connections);

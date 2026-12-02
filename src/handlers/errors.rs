@@ -28,6 +28,8 @@ pub fn note_failure(
     crate::debug_log(&format!("failed: {name}: {}: {why}", what.text));
     let now = model.now;
     let text = what.text.clone();
+    let dialog_load = matches!(request, RequestKey::Connection(id)
+        if crate::handlers::connection_edit::is_loading(model, instance, id));
     let entry = model
         .errors
         .record(now, instance, what, why.clone(), transient(error));
@@ -41,6 +43,7 @@ pub fn note_failure(
         | RequestKey::WebLogin
         | RequestKey::Run { .. }
         | RequestKey::Variable(_) => return,
+        RequestKey::Connection(_) if dialog_load => return,
         RequestKey::RefreshDagList => {
             let starts_failing = model
                 .instances

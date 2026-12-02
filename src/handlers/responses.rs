@@ -7,7 +7,7 @@ use crate::logic::grid::{task_order, window_start};
 use crate::logic::runs::{merge_recent, merge_runs};
 use crate::model::week::FirstRun;
 use crate::model::{Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId};
-use crate::services::instance::{Item, RequestKey, Response, ResponseBody};
+use crate::services::instance::{RequestKey, Response, ResponseBody};
 
 const RUNS_KEPT: usize = 10;
 
@@ -68,24 +68,19 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
-        ResponseBody::ItemWritten {
-            item: Item::Variable,
-            key,
-            write,
-        } => {
-            crate::handlers::variable_edit::written(model, r.instance, &key, write);
+        ResponseBody::ItemWritten { item, key, write } => {
+            crate::handlers::item_writes::written(model, r.instance, item, &key, write);
             return;
         }
         ResponseBody::ItemStopped {
-            item: Item::Variable,
+            item,
             key,
             write,
             stop,
         } => {
-            crate::handlers::variable_edit::stopped(model, r.instance, &key, write, stop);
+            crate::handlers::item_writes::stopped(model, r.instance, item, &key, write, stop);
             return;
         }
-        ResponseBody::ItemWritten { .. } | ResponseBody::ItemStopped { .. } => return,
         body => Response {
             instance: r.instance,
             body,
@@ -108,10 +103,8 @@ pub fn apply(model: &mut Model, r: Response) {
     {
         if action == crate::logic::actions::Action::Trigger {
             crate::handlers::trigger::trigger_failed(model, r.instance, request, error);
-        } else if action.item() == Some(Item::Variable) {
-            crate::handlers::variable_edit::write_failed(model, r.instance, request, error);
-        } else if action.item() == Some(Item::Connection) {
-            // No connection dialog sends a write yet
+        } else if action.item().is_some() {
+            crate::handlers::item_writes::write_failed(model, r.instance, request, error);
         } else {
             crate::handlers::actions::write_failed(model, r.instance, request, error);
         }
@@ -246,6 +239,7 @@ pub fn apply(model: &mut Model, r: Response) {
             return;
         }
         ResponseBody::Connection(connection) => {
+            crate::handlers::connection_edit::loaded(model, r.instance, (**connection).clone());
             if selected {
                 crate::handlers::varconn::apply_connection(model, (**connection).clone());
             }
@@ -256,6 +250,9 @@ pub fn apply(model: &mut Model, r: Response) {
                 request @ (RequestKey::Variables | RequestKey::Connections | RequestKey::Connection(_)),
             error,
         } => {
+            if let RequestKey::Connection(id) = request {
+                crate::handlers::connection_edit::load_failed(model, r.instance, id, error);
+            }
             if selected {
                 crate::handlers::varconn::apply_error(model, request, error);
             }

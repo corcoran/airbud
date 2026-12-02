@@ -6,10 +6,10 @@ expression: "draw(&sample(), 100, 20)"
 │ 1 DAGs   2 Schedule   3 Variables   4 Connections              production   UTC · updated 0s ago │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Connections · 3 ─────────────────────────────────────────────────────────────────────────────────┐
-│ conn id      type      host                                              login     password      │
-│ warehouse    postgres  warehouse.demo.example:5432                       etl_user  can't be read │
-│ notify_http  http      https://hooks.demo.example                        —         can't be read │
-│ aws_default  aws       —                                                 —         can't be read │
+│ conn id      type      host                                                             login    │
+│ warehouse    postgres  warehouse.demo.example:5432                                      etl_user │
+│ notify_http  http      https://hooks.demo.example                                       —        │
+│ aws_default  aws       —                                                                —        │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -20,5 +20,5 @@ expression: "draw(&sample(), 100, 20)"
 │ Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here        │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
-│ ⏎ view  W web UI  ↑↓ move  Esc back  │  1-4 tabs  i instance  z time zone  ? help  q quit        │
+│ ⏎ view  a add  e edit  d delete  W web UI  │  1-4 tabs  i instance  z time zone  ? help  q quit  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

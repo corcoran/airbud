@@ -1,7 +1,7 @@
 //! Pausing and unpausing a DAG: the confirm dialog, the one-write-at-a-time
 //! lock per instance, and what Airflow's answer does.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::airflow::client::ClientError;
 use crate::airflow::types::{Dag, DagDetails};
@@ -102,6 +102,53 @@ pub(crate) fn confirms(key: KeyEvent, production: bool) -> bool {
             KeyCode::Enter => !production,
             _ => false,
         }
+}
+
+/// What a key does in the review stage of an edit dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewAction {
+    Reveal,
+    Down,
+    PageDown,
+    Up,
+    PageUp,
+    Send,
+    /// Back to the form with the edits kept.
+    Back,
+    Ignore,
+}
+
+/// The one rule for review keys. Only `confirms` sends. On production any
+/// key that is not a reveal or a scroll goes back to the form.
+pub(crate) fn review_action(key: KeyEvent, production: bool) -> ReviewAction {
+    match key.code {
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => ReviewAction::Reveal,
+        KeyCode::Down => ReviewAction::Down,
+        KeyCode::PageDown => ReviewAction::PageDown,
+        KeyCode::Up => ReviewAction::Up,
+        KeyCode::PageUp => ReviewAction::PageUp,
+        _ if confirms(key, production) => ReviewAction::Send,
+        KeyCode::Esc => ReviewAction::Back,
+        _ if production => ReviewAction::Back,
+        _ => ReviewAction::Ignore,
+    }
+}
+
+/// Marks the instance as writing and sends the write. One write per
+/// instance is in flight at a time.
+pub(crate) fn start_write(model: &mut Model, instance: usize, request: Request) {
+    if let Some(state) = model.instances.get_mut(instance) {
+        state.write_in_flight = true;
+    }
+    model.send_to(instance, request);
+}
+
+/// Only the selected instance's lists are held, so only its list reloads.
+/// The ask is fresh, so a list read before the write landed is not the last.
+pub(crate) fn reload_selected(model: &mut Model, instance: usize, request: Request) {
+    if instance == model.selected {
+        model.send_fresh(instance, request);
+    }
 }
 
 /// A key while the pause dialog is open. While sending only Esc works. Only a
@@ -247,6 +294,47 @@ pub(crate) mod tests {
     use crate::model::{Dialog, InstanceStatus, Model, ToastKind, WorkerCommand};
     use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
     use crossterm::event::{KeyCode, KeyModifiers};
+
+    #[test]
+    fn review_action_covers_every_branch_on_and_off_production() {
+        let key = |code, m| KeyEvent::new(code, m);
+        let none = KeyModifiers::NONE;
+        for production in [false, true] {
+            let act = |code, m| review_action(key(code, m), production);
+            assert_eq!(
+                act(KeyCode::Char('r'), KeyModifiers::CONTROL),
+                ReviewAction::Reveal
+            );
+            assert_eq!(act(KeyCode::Down, none), ReviewAction::Down);
+            assert_eq!(act(KeyCode::PageDown, none), ReviewAction::PageDown);
+            assert_eq!(act(KeyCode::Up, none), ReviewAction::Up);
+            assert_eq!(act(KeyCode::PageUp, none), ReviewAction::PageUp);
+            assert_eq!(act(KeyCode::Char('y'), none), ReviewAction::Send);
+            assert_eq!(
+                act(KeyCode::Char('y'), KeyModifiers::ALT),
+                if production {
+                    ReviewAction::Back
+                } else {
+                    ReviewAction::Ignore
+                }
+            );
+            assert_eq!(act(KeyCode::Esc, none), ReviewAction::Back);
+            let other = if production {
+                ReviewAction::Back
+            } else {
+                ReviewAction::Ignore
+            };
+            assert_eq!(act(KeyCode::Char('n'), none), other);
+        }
+        assert_eq!(
+            review_action(key(KeyCode::Enter, none), false),
+            ReviewAction::Send
+        );
+        assert_eq!(
+            review_action(key(KeyCode::Enter, none), true),
+            ReviewAction::Back
+        );
+    }
 
     /// A key with no modifier to the pause dialog.
     fn press(m: &mut Model, code: KeyCode) {

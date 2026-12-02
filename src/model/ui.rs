@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use crate::airflow::types::Variable;
+use crate::airflow::types::{Connection, Variable};
+use crate::logic::conn_types::ConnType;
+use crate::logic::connection_edit::ConnectionForm;
 use crate::logic::secrets::should_hide;
 use crate::logic::text_box::TextBox;
 use crate::model::GridMove;
@@ -49,6 +51,7 @@ impl Toast {
 
 /// A modal dialog.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Dialog {
     /// Plain lines, scrolled from `scroll`.
     Text {
@@ -80,6 +83,119 @@ pub enum Dialog {
     Clear(ClearDialog),
     VariableEdit(VariableDialog),
     VariableDelete(VariableDelete),
+    ConnectionEdit(ConnectionDialog),
+    ConnectionDelete(ConnectionDelete),
+}
+
+/// Asks before deleting one connection. It opens before Airflow's copy
+/// arrives, because the list rows leave out the extra.
+#[derive(Clone, PartialEq)]
+pub struct ConnectionDelete {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    pub id: String,
+    /// Airflow's copy, fixed once it arrives. `None` until then, and only Esc
+    /// works. The delete stops if Airflow's copy differs by the time it is sent.
+    pub opened: Option<Connection>,
+    /// The delete has gone out. Only Esc works, and it only hides the dialog.
+    pub sending: bool,
+}
+
+impl std::fmt::Debug for ConnectionDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionDelete")
+            .field("instance", &self.instance)
+            .field("id", &self.id)
+            .field("loaded", &self.opened.is_some())
+            .field("sending", &self.sending)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionField {
+    Id,
+    Type,
+    Host,
+    Schema,
+    Login,
+    Password,
+    Port,
+    Description,
+    Extra,
+}
+
+/// Adds one connection, or edits one. Every box is one line except the extra.
+#[derive(Clone, PartialEq)]
+pub struct ConnectionDialog {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    /// `None` for an add. While `loading`, a stand-in that holds only the id.
+    pub opened: Option<Connection>,
+    /// Airflow's copy hasn't arrived yet. Only Esc works.
+    pub loading: bool,
+    pub id: TextBox,
+    pub conn_type: TextBox,
+    pub host: TextBox,
+    pub schema: TextBox,
+    pub login: TextBox,
+    pub password: TextBox,
+    pub port: TextBox,
+    pub description: TextBox,
+    pub extra: TextBox,
+    /// The types the picker offers, sorted by name.
+    pub types: Vec<ConnType>,
+    /// The selected row of `types` while the picker is open.
+    pub picker: Option<usize>,
+    /// Rows the picker drew last frame. Written by the drawing code; 0 until
+    /// the picker has been drawn.
+    pub picker_rows: Cell<usize>,
+    pub focus: ConnectionField,
+    pub revealed: bool,
+    pub editor_warned: bool,
+    pub stage: EditStage,
+    /// A form error, an editor problem, or Airflow's refusal.
+    pub error: Option<String>,
+    /// How far the review is scrolled, in lines.
+    pub scroll: usize,
+}
+
+impl std::fmt::Debug for ConnectionDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionDialog")
+            .field("instance", &self.instance)
+            .field("id", &self.id.text())
+            .field("stage", &self.stage)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectionDialog {
+    pub fn form(&self) -> ConnectionForm {
+        ConnectionForm {
+            id: self.id.text(),
+            conn_type: self.conn_type.text(),
+            host: self.host.text(),
+            schema: self.schema.text(),
+            login: self.login.text(),
+            password: self.password.text(),
+            port: self.port.text(),
+            description: self.description.text(),
+            extra: self.extra.text(),
+        }
+    }
+
+    /// The opened extra held text and has not been revealed. It shows as
+    /// stars and takes no edits.
+    pub fn extra_hidden(&self) -> bool {
+        !self.revealed
+            && self
+                .opened
+                .as_ref()
+                .is_some_and(|c| c.extra.as_deref().is_some_and(|e| !e.is_empty()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

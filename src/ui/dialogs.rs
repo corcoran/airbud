@@ -59,6 +59,12 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
         Dialog::VariableDelete(d) => {
             crate::ui::variable_dialogs::render_variable_delete(f, area, d);
         }
+        Dialog::ConnectionEdit(d) => {
+            crate::ui::connection_dialogs::render_connection_edit(f, area, d);
+        }
+        Dialog::ConnectionDelete(d) => {
+            crate::ui::connection_dialogs::render_connection_delete(f, area, d);
+        }
     }
 }
 
@@ -85,7 +91,7 @@ pub(super) fn centered(area: Rect, width: u16, height: usize) -> Rect {
 }
 
 /// The window of `len` lines that keeps `selected` in view in `room` lines.
-fn window(len: usize, selected: usize, room: usize) -> std::ops::Range<usize> {
+pub(super) fn window(len: usize, selected: usize, room: usize) -> std::ops::Range<usize> {
     let start = (selected + 1)
         .saturating_sub(room.max(1))
         .min(len.saturating_sub(room));
