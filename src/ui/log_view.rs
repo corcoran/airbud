@@ -252,9 +252,9 @@ fn hint_text(model: &Model) -> String {
     let then = if tail {
         "Press t to tail it here."
     } else if model.log.follow {
-        "It shows here once it can."
+        "The log shows here once Airflow can read it."
     } else {
-        "Press f to show it once it can."
+        "Press f to show the log once Airflow can read it."
     };
     format!("Airflow cannot read the live log yet. {then}")
 }
@@ -756,7 +756,7 @@ mod tests {
         let line = bottom_line(&m);
         assert!(
             line.starts_with(
-                "Airflow cannot read the live log yet. Press f to show it once it can. "
+                "Airflow cannot read the live log yet. Press f to show the log once Airflow can read it. "
             ),
             "{line}"
         );
@@ -768,7 +768,7 @@ mod tests {
         m.log.follow = true;
         let line = bottom_line(&m);
         assert!(
-            line.starts_with("Airflow cannot read the live log yet. It shows here once it can. "),
+            line.starts_with("Airflow cannot read the live log yet. The log shows here once Airflow can read it. "),
             "{line}"
         );
     }

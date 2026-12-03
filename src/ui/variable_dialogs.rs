@@ -178,7 +178,7 @@ pub fn render_variable_delete(f: &mut Frame, area: Rect, d: &VariableDelete) {
     let pinned = [
         Line::default(),
         Line::from(" DAGs that read it will fail or use their default."),
-        Line::styled(" This can't be undone.", theme::WARNING),
+        Line::styled(" You can't undo this.", theme::WARNING),
     ];
     let mut budget = room.saturating_sub(pinned.iter().map(rows_of).sum());
     let mut lines: Vec<Line<'static>> = body
@@ -496,7 +496,7 @@ mod tests {
             "one",
             "two",
             "DAGs that read it will fail or use their default.",
-            "This can't be undone.",
+            "You can't undo this.",
             " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
@@ -516,7 +516,7 @@ mod tests {
         for s in [
             "Delete the variable write_a?",
             "DAGs that read it will fail or use their default.",
-            "This can't be undone.",
+            "You can't undo this.",
             " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
@@ -534,7 +534,7 @@ mod tests {
         for s in [
             "Delete the variable write_a?",
             "the value",
-            "This can't be undone.",
+            "You can't undo this.",
             " y delete  any other key cancels ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
@@ -551,7 +551,7 @@ mod tests {
         });
         for s in [
             "DAGs that read it will fail or use their default.",
-            "This can't be undone.",
+            "You can't undo this.",
             " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");

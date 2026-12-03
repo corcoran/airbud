@@ -580,7 +580,7 @@ fn render_pause(f: &mut Frame, area: Rect, d: &PauseDialog) {
     ];
     if d.pause {
         lines.push(Line::from(" No new runs start while it is paused."));
-        lines.push(Line::from(" Runs already going will finish."));
+        lines.push(Line::from(" Runs that already started will finish."));
     } else {
         lines.push(Line::from(" Airflow starts scheduling it again."));
         if d.catchup == Some(true) {
@@ -1175,7 +1175,10 @@ mod tests {
             out.contains("No new runs start while it is paused."),
             "{out}"
         );
-        assert!(out.contains("Runs already going will finish."), "{out}");
+        assert!(
+            out.contains("Runs that already started will finish."),
+            "{out}"
+        );
         assert!(out.contains("y pause  any other key cancels"), "{out}");
         let (x, y) = find(&b, "┌");
         assert_eq!(b[(x, y)].fg, Color::Red);

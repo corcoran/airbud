@@ -19,7 +19,7 @@ expression: "draw(&sample(), 100, 22)"
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│ Values come in plain text. Anything in a secrets backend doesn't show up here.                   │
+│ Airflow sends the values as plain text. Variables in a secrets backend don't appear here.        │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ⏎ view  a add  e edit  d delete  W web UI  │  1-4 tabs  i instance  z time zone  ? help  q quit  │

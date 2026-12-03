@@ -320,8 +320,11 @@ fn slash_filters_and_ranks_dags() {
     tui.wait_gone("reports_ingest", WAIT).unwrap();
     tui.send("/ backup").unwrap();
     tui.wait_for("No DAG matches \"backup\".", WAIT).unwrap();
-    tui.wait_for("1 hidden DAG matches. Tab to \"all\" or press P.", WAIT)
-        .unwrap();
+    tui.wait_for(
+        "1 hidden DAG matches. Press Tab to go to \"all\", or press P.",
+        WAIT,
+    )
+    .unwrap();
 }
 
 /// Needs the demo Airflow to read `demo/dags` from this checkout.

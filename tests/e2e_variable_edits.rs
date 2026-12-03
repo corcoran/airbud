@@ -140,6 +140,11 @@ fn add_edit_and_delete_a_variable_on_demo() {
     tui.send("d").unwrap();
     tui.wait_for("Delete the variable write_e2e_var?", WAIT)
         .unwrap();
+    assert!(
+        tui.screen().contains("You can't undo this."),
+        "{}",
+        tui.screen()
+    );
     tui.send("Enter").unwrap();
     tui.wait_for("Deleted write_e2e_var.", WAIT).unwrap();
     tui.wait_gone("Delete the variable", WAIT).unwrap();

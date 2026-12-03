@@ -16,7 +16,7 @@ use crate::ui::theme;
 
 /// Said under the list: what Airflow's API sends, and what it can't see.
 const LIMITS_NOTE: &str =
-    "Values come in plain text. Anything in a secrets backend doesn't show up here.";
+    "Airflow sends the values as plain text. Variables in a secrets backend don't appear here.";
 
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     let Screen::Variables { selected } = *model.nav.base() else {
@@ -434,7 +434,7 @@ pub(crate) mod tests {
     }
 
     const NOTE: &str =
-        "Values come in plain text. Anything in a secrets backend doesn't show up here.";
+        "Airflow sends the values as plain text. Variables in a secrets backend don't appear here.";
 
     #[test]
     fn the_list_states_its_limits_on_one_line() {
@@ -462,7 +462,7 @@ pub(crate) mod tests {
         for m in [sample(), model_with(vec![])] {
             for width in [80, 60, 45] {
                 let out = draw(&m, width, 22);
-                let (note, padded) = note_at(&out, "Values come");
+                let (note, padded) = note_at(&out, "Airflow sends the values");
                 assert!(padded, "{out}");
                 assert_eq!(note, NOTE, "{out}");
             }

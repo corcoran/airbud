@@ -409,7 +409,7 @@ pub fn render_connection_delete(f: &mut Frame, area: Rect, d: &ConnectionDelete)
         pinned = vec![
             Line::default(),
             Line::from(" Tasks that use it will fail."),
-            Line::styled(" This can't be undone.", theme::WARNING),
+            Line::styled(" You can't undo this.", theme::WARNING),
         ];
     } else {
         body.push(Line::styled(" Asking Airflow…", theme::SECONDARY));
@@ -974,7 +974,7 @@ mod tests {
             "host  a",
             "login  me",
             "Tasks that use it will fail.",
-            "This can't be undone.",
+            "You can't undo this.",
             " y or ⏎ delete  Esc cancel ",
         ] {
             assert!(out.contains(s), "{s}\n{out}");
@@ -1000,7 +1000,7 @@ mod tests {
         let d = delete(false, None);
         let out = draw_delete(&d);
         assert!(out.contains("Asking Airflow…"), "{out}");
-        assert!(!out.contains("This can't be undone."), "{out}");
+        assert!(!out.contains("You can't undo this."), "{out}");
         assert_eq!(connection_delete_hint(&d), " Esc cancel ");
     }
 }

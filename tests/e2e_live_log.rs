@@ -260,14 +260,17 @@ fn a_running_log_is_followed_until_the_task_ends() {
     let dir = test_dir("live-log");
     let mut tui = spawn(&server, &dir, "");
     open_log(&mut tui, "Could not read served logs");
-    let following = format!("{HINT} It shows here once it can.");
+    let following = format!("{HINT} The log shows here once Airflow can read it.");
     tui.wait_for(&following, WAIT).unwrap();
     tui.wait_for("running · following", WAIT).unwrap();
     tui.wait_for("line 5 of 5", WAIT).unwrap();
 
     tui.send("f").unwrap();
-    tui.wait_for(&format!("{HINT} Press f to show it once it can."), WAIT)
-        .unwrap();
+    tui.wait_for(
+        &format!("{HINT} Press f to show the log once Airflow can read it."),
+        WAIT,
+    )
+    .unwrap();
     tui.send("f").unwrap();
     tui.wait_for(&following, WAIT).unwrap();
     tui.send("t").unwrap();

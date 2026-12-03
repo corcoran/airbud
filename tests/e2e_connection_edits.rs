@@ -281,7 +281,7 @@ fn add_edit_and_delete_a_connection_on_demo() {
         .unwrap();
     tui.wait_for("type  http", WAIT).unwrap();
     assert!(
-        tui.screen().contains("This can't be undone."),
+        tui.screen().contains("You can't undo this."),
         "{}",
         tui.screen()
     );

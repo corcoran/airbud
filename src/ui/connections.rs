@@ -19,7 +19,7 @@ use crate::ui::variables::{
 
 /// Said under the list: Airflow's API only knows connections it stores itself.
 const BACKEND_NOTE: &str =
-    "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here";
+    "Connections kept in a secrets backend (e.g. AWS Secrets Manager) don't appear here.";
 
 /// Width of the label column in the detail view.
 const LABEL: usize = 12;
@@ -258,7 +258,7 @@ mod tests {
         let out = draw(&sample(), 100, 20);
         assert!(
             out.contains(
-                "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here"
+                "Connections kept in a secrets backend (e.g. AWS Secrets Manager) don't appear here."
             ),
             "{out}"
         );
@@ -271,7 +271,7 @@ mod tests {
         assert!(out.contains("Secrets Manager"), "{out}");
         assert!(
             out.lines()
-                .any(|l| l.contains("show up here") && !l.contains("Secrets")),
+                .any(|l| l.contains("appear here") && !l.contains("Secrets")),
             "{out}"
         );
     }
@@ -280,11 +280,11 @@ mod tests {
     fn the_backend_note_wraps_inside_the_padding_at_80_columns() {
         for width in [80, 60, 45] {
             let out = draw(&sample(), width, 22);
-            let (note, padded) = crate::ui::variables::tests::note_at(&out, "Anything kept");
+            let (note, padded) = crate::ui::variables::tests::note_at(&out, "Connections kept");
             assert!(padded, "{out}");
             assert_eq!(
                 note,
-                "Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here",
+                "Connections kept in a secrets backend (e.g. AWS Secrets Manager) don't appear here.",
                 "{out}"
             );
         }

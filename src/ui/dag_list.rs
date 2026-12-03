@@ -469,7 +469,7 @@ fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
     };
     if let Some(hidden) = hidden {
         lines.push(Line::styled(
-            format!("{hidden} Tab to \"all\" or press P."),
+            format!("{hidden} Press Tab to go to \"all\", or press P."),
             theme::SECONDARY,
         ));
     }
@@ -1919,7 +1919,7 @@ mod tests {
         let out = body(&m, 100, 24);
         assert!(out.contains("No DAG matches \"geocod\"."), "{out}");
         assert!(
-            out.contains("1 hidden DAG matches. Tab to \"all\" or press P."),
+            out.contains("1 hidden DAG matches. Press Tab to go to \"all\", or press P."),
             "{out}"
         );
         let mut m = loaded();
@@ -1927,7 +1927,7 @@ mod tests {
         let m = kept(m, "price");
         let out = body(&m, 100, 24);
         assert!(
-            out.contains("2 hidden DAGs match. Tab to \"all\" or press P."),
+            out.contains("2 hidden DAGs match. Press Tab to go to \"all\", or press P."),
             "{out}"
         );
         assert!(draw(&m, 100, 24).contains("DAGs · 0 of 2 match \"price\""));

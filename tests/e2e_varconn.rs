@@ -51,7 +51,7 @@ fn demo_api_key_is_hidden_until_r() {
     assert!(!screen.contains("demo-not-a-real-key"), "{screen}");
     assert!(screen.contains("#data-alerts"), "{screen}");
     assert!(
-        screen.contains("Values come in plain text. Anything in a secrets backend"),
+        screen.contains("Airflow sends the values as plain text. Variables in a secrets backend"),
         "{screen}"
     );
     select(&mut tui, "demo_api_key");
@@ -98,7 +98,12 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
     assert!(screen.contains("warehouse.demo.example:5432"), "{screen}");
     assert!(!screen.contains("can't be read"), "{screen}");
     assert!(!screen.contains("demo-password"), "{screen}");
-    assert!(screen.contains("secrets backend"), "{screen}");
+    assert!(
+        screen.contains(
+            "Connections kept in a secrets backend (e.g. AWS Secrets Manager) don't appear here."
+        ),
+        "{screen}"
+    );
     select(&mut tui, "warehouse");
     tui.send("Enter").unwrap();
     tui.wait_for("Connections ▸ warehouse", WAIT).unwrap();
@@ -160,8 +165,8 @@ fn the_notes_wrap_inside_the_box_at_80_by_24() {
     .unwrap();
     tui.wait_for("failing now", WAIT).unwrap();
     for (key, first, last) in [
-        ("3", "Values come", "here."),
-        ("4", "Anything kept", "here"),
+        ("3", "Airflow sends the values", "here."),
+        ("4", "Connections kept", "here."),
     ] {
         tui.send(key).unwrap();
         tui.wait_for(first, WAIT).unwrap();

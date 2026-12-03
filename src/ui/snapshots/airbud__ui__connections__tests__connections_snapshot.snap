@@ -17,7 +17,7 @@ expression: "draw(&sample(), 100, 20)"
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│ Anything kept in a secrets backend (for example AWS Secrets Manager) doesn't show up here        │
+│ Connections kept in a secrets backend (e.g. AWS Secrets Manager) don't appear here.              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ⏎ view  a add  e edit  d delete  W web UI  │  1-4 tabs  i instance  z time zone  ? help  q quit  │
