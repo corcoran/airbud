@@ -27,18 +27,39 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-names=()
-if [ -n "$ONLY" ]; then
-  IFS=, read -r -a names <<<"$ONLY"
-else
-  for f in "$TAPES"/*.tape; do
-    n=$(basename "$f" .tape)
-    names+=("$n")
+# Recording order. The stills and the hero GIF come first, before clear and
+# changes make write_* runs that would show up in the DAG list.
+ORDER=(dag-list details log today week variables code instances trigger connection-edit hero clear changes)
+
+in_list() {
+  local x=$1 y
+  shift
+  for y in "$@"; do
+    if [ "$x" = "$y" ]; then return 0; fi
   done
-fi
-for n in "${names[@]}"; do
+  return 1
+}
+
+for f in "$TAPES"/*.tape; do
+  n=$(basename "$f" .tape)
+  in_list "$n" "${ORDER[@]}" || die "tape $n is not in ORDER in demo/record.sh"
+done
+for n in "${ORDER[@]}"; do
   [ -f "$TAPES/$n.tape" ] || die "no tape $TAPES/$n.tape"
 done
+
+names=()
+if [ -n "$ONLY" ]; then
+  IFS=, read -r -a wanted <<<"$ONLY"
+  for n in "${wanted[@]}"; do
+    in_list "$n" "${ORDER[@]}" || die "no tape $TAPES/$n.tape"
+  done
+  for n in "${ORDER[@]}"; do
+    if in_list "$n" "${wanted[@]}"; then names+=("$n"); fi
+  done
+else
+  names=("${ORDER[@]}")
+fi
 
 missing=()
 for t in docker vhs ttyd ffmpeg jq curl; do
@@ -69,8 +90,37 @@ bin=${AIRBUD_BIN:-target/release/airbud}
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
 
 demo_up() { curl -fsu admin:admin "$URL/api/v1/health" >/dev/null 2>&1; }
+api() { curl -fsS -u admin:admin "$@"; }
+
+# The manual-only DAGs that tapes change. Their runs exist only while recording.
+WRITE_DAGS=(write_clear write_clear_wide write_trigger)
+
+delete_write_runs() {
+  local dag run
+  for dag in "${WRITE_DAGS[@]}"; do
+    for run in $(api "$URL/api/v1/dags/$dag/dagRuns?limit=100" | jq -r '.dag_runs[].dag_run_id | @uri'); do
+      api -X DELETE "$URL/api/v1/dags/$dag/dagRuns/$run" >/dev/null
+    done
+  done
+}
+
+# failed_run DAG_ID: starts a run of DAG_ID and waits until it has failed.
+failed_run() {
+  local dag=$1 run state deadline
+  run=$(api -X POST -H 'Content-Type: application/json' -d '{}' \
+    "$URL/api/v1/dags/$dag/dagRuns" | jq -r '.dag_run_id | @uri')
+  deadline=$((SECONDS + 180))
+  while :; do
+    state=$(api "$URL/api/v1/dags/$dag/dagRuns/$run" | jq -r '.state')
+    [ "$state" = failed ] && break
+    [ "$SECONDS" -lt "$deadline" ] || die "the run of $dag did not fail within 180 s (state: $state)"
+    sleep 2
+  done
+  log "$dag has a failed run"
+}
 
 cleanup() {
+  if demo_up; then delete_write_runs || true; fi
   if [ "$KEEP" -eq 1 ]; then
     log "kept the demo Airflow running; demo/down.sh stops it"
   else
@@ -85,9 +135,33 @@ else
   demo/up.sh
 fi
 
-mkdir -p "$ASSETS" demo/.run/cache
+mkdir -p "$ASSETS"
 work=$(mktemp -d "${TMPDIR:-/tmp}/airbud-record.XXXXXX")
+# A fresh cache for each run. The app keeps runs it has seen, so a shared cache
+# would still show the write_* runs that delete_write_runs removed.
+cache=$work/cache
+mkdir -p "$cache"
 trap 'rm -rf "$work"; cleanup' EXIT
+
+VHS_LIMIT=${VHS_LIMIT:-300}
+
+# run_vhs TAPE: runs vhs, and stops it and its children after VHS_LIMIT seconds.
+run_vhs() {
+  local pid waited=0
+  vhs "$1" >/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$VHS_LIMIT" ]; then
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid" 2>/dev/null || true
+}
 
 record_tape() {
   local name=$1 tape=$work/$1.tape
@@ -100,7 +174,7 @@ record_tape() {
     echo 'Set FontSize 16'
     echo "Set Theme $(tr -d '\n' < demo/theme.json)"
     echo 'Hide'
-    echo "Type \"'$bin' --config demo/airbud.yaml --cache-dir demo/.run/cache\""
+    echo "Type \"'$bin' --config demo/record.yaml --cache-dir '$cache'\""
     echo 'Enter'
     echo 'Show'
     echo 'Sleep 2s'
@@ -108,14 +182,15 @@ record_tape() {
   } > "$tape"
 
   # Every file the tape names must exist afterwards. vhs sometimes finishes
-  # without writing a screenshot and reports no error, so retry.
+  # without writing a screenshot and reports no error, and sometimes never
+  # finishes, so stop it after VHS_LIMIT seconds and retry.
   local expected=() f attempt ok
   while read -r f; do expected+=("$f"); done < <(
     sed -n "s#^Screenshot @OUT@/\(.*\)\$#$ASSETS/\1#p; s#^Output @OUT@/\(.*\)\$#$ASSETS/\1#p" "$TAPES/$name.tape"
   )
   for attempt in 1 2 3; do
     for f in "${expected[@]}"; do rm -f "$f"; done
-    vhs "$tape" >/dev/null || true
+    run_vhs "$tape" || echo "record.sh: vhs ran over $VHS_LIMIT s on $name and was stopped" >&2
     ok=1
     for f in "${expected[@]}"; do [ -f "$f" ] || ok=0; done
     [ "$ok" -eq 1 ] && break
@@ -125,7 +200,14 @@ record_tape() {
   log "recorded $name"
 }
 
-for n in "${names[@]}"; do record_tape "$n"; done
+delete_write_runs
+for n in "${names[@]}"; do
+  case $n in
+    clear) failed_run write_clear_wide ;;
+    changes) failed_run write_clear ;;
+  esac
+  record_tape "$n"
+done
 
 log "checking outputs"
 bad=0
@@ -142,13 +224,14 @@ for f in "$ASSETS"/*.png; do
     bad=1
   fi
 done
-if [ -f "$ASSETS/hero.gif" ]; then
-  if [ "$(uname)" = "Darwin" ]; then size=$(stat -f%z "$ASSETS/hero.gif"); else size=$(stat -c%s "$ASSETS/hero.gif"); fi
-  log "hero.gif is $size bytes"
+for f in "$ASSETS"/*.gif; do
+  [ -f "$f" ] || continue
+  if [ "$(uname)" = "Darwin" ]; then size=$(stat -f%z "$f"); else size=$(stat -c%s "$f"); fi
+  log "$(basename "$f") is $size bytes"
   if [ "$size" -ge "$GIF_MAX" ]; then
-    echo "  hero.gif is over 8 MiB; shorten demo/tapes/hero.tape or lower its size" >&2
+    echo "  $f is over 8 MiB; shorten demo/tapes/$(basename "$f" .gif).tape" >&2
     bad=1
   fi
-fi
+done
 [ "$bad" -eq 0 ] || die "output check failed"
 log "done: $ASSETS"

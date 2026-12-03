@@ -1,35 +1,41 @@
-# The hero GIF: list, DAG details, a failing task's log, the schedule tab, variables.
+# The hero GIF: failing DAGs first, a failing task's log at its first error, a search to the traceback line in a local helper, that file opened in vi at the line, then the Today and Daily schedule.
 Output @OUT@/hero.gif
-Sleep 1s
+Sleep 3s
 Down
-Sleep 500ms
+Sleep 400ms
 Down
-Sleep 1s
+Sleep 1200ms
 Enter
-Sleep 3s
+Sleep 2500ms
 Down
-Sleep 700ms
+Sleep 400ms
 Down
-Sleep 700ms
+Sleep 400ms
 Down
-Sleep 1500ms
+Sleep 1200ms
 Type "L"
-Sleep 3s
-Type "n"
+Sleep 2500ms
+Type "/"
+Sleep 300ms
+Type "db_helpers"
+Sleep 600ms
+Enter
+Sleep 1500ms
+Enter
 Sleep 2500ms
 Escape
-Sleep 1s
+Type ":q"
+Enter
+Sleep 1200ms
+Escape
+Sleep 600ms
+Escape
+Sleep 800ms
 Escape
 Sleep 1s
 Type "2"
-Sleep 3s
+Sleep 2s
+Type "-"
+Sleep 2500ms
 Tab
-Sleep 3s
-Type "3"
-Sleep 2s
-Down
-Sleep 500ms
-Down
-Sleep 1500ms
-Type "r"
-Sleep 2s
+Sleep 3500ms
