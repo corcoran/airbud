@@ -25,18 +25,28 @@ demo/record.sh             # starts the demo, records every tape, checks the out
 
 | Flag / env | Effect |
 |---|---|
-| `--only NAME[,NAME]` | Record just these tapes (`hero dag-list details log today week variables`) |
+| `--only NAME[,NAME]` | Record just these tapes: `dag-list details log today week variables code instances trigger connection-edit hero clear changes` |
 | `--keep` | Leave the demo running afterwards |
 | `--reuse` | Skip `up.sh` when the demo already answers (implies `--keep`) |
 | `AIRBUD_BIN=path` | Record a different binary |
+| `VHS_LIMIT=seconds` | Stop vhs after this long and try the tape again (default 300) |
 
 Without `--keep`, `record.sh` runs `down.sh` at the end. That deletes the seeded history, and seeding again takes about two minutes. Use `--reuse` while you iterate.
 
-`record.sh` checks that every PNG is 1440x900 and that `hero.gif` is under 8 MiB. If the GIF is too big, shorten `tapes/hero.tape`. A full run takes several minutes.
+`record.sh` checks that every PNG is 1440x900 and that every GIF is under 8 MiB. If a GIF is too big, shorten its tape. A full run takes about ten minutes.
 
-Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Daily. `record.sh` adds the size, font, theme and the line that starts the app (against `airbud.yaml`), and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
+Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Daily. `record.sh` adds the size, font, theme and the line that starts the app, and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
 
-vhs sometimes finishes without writing an image and reports no error. `record.sh` tries each tape up to three times.
+The app runs against `record.yaml`. It has two instances on the demo Airflow: `staging`, which opens first, and `production` with `production: true`. Its editor is `vi` with line numbers, for the hero GIF. `airbud.yaml` is for `run.sh` and the e2e tests. Each run of `record.sh` starts with an empty cache, because the app keeps runs it has seen, even ones that are gone from Airflow.
+
+`record.sh` records the tapes in a fixed order, the `ORDER` list in the script. A tape that is not in that list stops the script. The stills and the hero GIF come first. Then `clear` and `changes` change things on the demo:
+
+- Before the first tape, `record.sh` deletes every run of `write_clear`, `write_clear_wide` and `write_trigger`.
+- Before `clear`, it starts a `write_clear_wide` run and waits until it fails. The tape opens the clear dialog on `production` and doesn't confirm it.
+- Before `changes`, it does the same for `write_clear`. The tape clears `load` and its downstream task on `production`, then triggers `write_trigger`.
+- At the end, it deletes the `write_*` runs again.
+
+vhs sometimes finishes without writing an image and reports no error. Sometimes it never finishes. `record.sh` stops vhs after `VHS_LIMIT` seconds and tries each tape up to three times.
 
 ## Poking around by hand
 
@@ -119,7 +129,11 @@ Variables: `reports_sites`, `season_end`, `alert_channel`, and `demo_api_key`, w
 ## Gotchas
 
 - Run times are relative to the day you seed. The Daily tab's last column is today, so the `weather_hourly` gap moves left each day. Seed again after a few days.
-- Which DAG sits in which list group depends on the live runs. `broken_dag.py` is the first row under "failing now", so tapes press `Down` twice to reach `reports_ingest` (after `broken_dag.py` and `mapped_fanout`). If a tape lands on the wrong DAG, check the order on screen.
+- Which DAG sits in which list group depends on the live runs. `broken_dag.py` is the first row under "failing now", so tapes press `Down` twice to reach `reports_ingest` (after `broken_dag.py` and `mapped_fanout`). If a tape lands on the wrong DAG, check the order on screen. Tapes reach the `write_*` DAGs with `/`, the name and `Enter`, so the order doesn't matter there.
 - The first keys after the app starts can arrive before the DAG list is drawn. The tapes wait two seconds first.
+- The Today tab starts at midnight UTC. Just after midnight it shows almost no runs, so record `today` and `hero` during the UTC day.
+- The Daily tab needs a few seconds to load each DAG's time zone. Until then, `pacific_prices` shows "missed".
+- Don't run `record.sh` while someone runs the `#[ignore]` e2e tests. Both use the `write_*` DAGs, and `record.sh` deletes their runs.
+- The compose project mounts `dags/` and `.run/logs` from the folder you start it in. If you run `up.sh` from a git worktree, the demo then uses that worktree's folders, which have none of the seeded logs. Start the demo from the main checkout, and use `record.sh --reuse` in a worktree.
 - The Airflow image runs as uid 50000. `up.sh` makes `demo/.run/logs` world-writable so it can write logs there.
 - `AIRBUD_DEMO_PASSWORD=admin` must be set for every script that starts the app. `record.sh` sets it for you.

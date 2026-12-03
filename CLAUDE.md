@@ -41,7 +41,15 @@ Write the failing test first, run it and see it fail, write the minimum code to 
 ### Demo
 
 - The demo Airflow runs from `demo/` as compose project `airbud-demo` on `127.0.0.1:18080`. Its state lives in `demo/.run/` (gitignored).
+- Compose mounts `demo/dags` and `demo/.run/logs` from the folder that ran `demo/up.sh`. In a worktree, never run `demo/up.sh` (or `demo/record.sh` without `--reuse`): the demo would lose its seeded logs.
+- `demo/record.sh` makes the README images from `demo/tapes/` against `demo/record.yaml` (instances `staging` and `production`). `demo/airbud.yaml` is for `demo/run.sh` and the e2e tests.
 - Don't install system software without asking the author.
+
+### CI and releases
+
+- `.github/workflows/tests.yml` runs the four checks below, plus `scripts/test-release-lib.sh` and shellcheck, on pushes to `main` and on pull requests. The macOS test job runs only by hand or on a `v*` tag while the repo is private.
+- `.github/workflows/release.yml` builds four archives (Linux x86_64 and ARM64, macOS Intel and Apple Silicon) and a draft release when a `vX.Y.Z` tag is pushed. A manual run builds the archives and makes no release.
+- Only the author runs `scripts/release.sh`. It picks the version from the commit types, edits CHANGELOG.md, commits `chore: Release X.Y.Z`, tags and pushes.
 
 ### Seeing the app
 

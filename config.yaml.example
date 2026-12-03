@@ -8,7 +8,7 @@
 # When there is only one login, every MWAA instance uses it.
 # logins:
 #   work:
-#     command: "aws-login-op -K"
+#     command: "aws sso login --profile work"
 
 # The command `t` runs to tail a running task's log in your terminal, shaped your way.
 # Every MWAA instance uses it, unless the instance sets its own `tail_command`.

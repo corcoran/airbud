@@ -1,60 +1,115 @@
 # airbud
 
-A keyboard-driven terminal app for watching Apache Airflow. It connects to several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
+A keyboard-driven terminal app for Apache Airflow. It watches several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
 
-airbud can pause, clear and trigger DAGs. Every change asks first, and on a `production: true` instance only `y` confirms.
+airbud can also pause, clear and trigger DAGs, and edit variables and connections. Every change asks first. On a `production: true` instance, only `y` confirms.
 
-![airbud opening a DAG, reading a failing task's log, checking the schedule and looking at variables](docs/assets/hero.gif)
+![Tests](https://github.com/corcoran/airbud/actions/workflows/tests.yml/badge.svg)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
+
+![airbud listing failing DAGs, opening a failing task's log at its first error, searching to a traceback line and opening that file in vi, then showing the Today and Daily schedule](docs/assets/hero.gif)
+
+## Features
+
+### Failures first, then the cause
+
+Failing DAGs sit at the top of the list, each with its latest error on the line below. A DAG file that fails to import is a row there too, and `Enter` shows its traceback. A task log opens at its first error. Paths in a traceback point to your local DAG files, and `Enter` on one opens the file in your editor at that line.
+
+### Every DAG on one time axis
+
+The Schedule tab shows today for every DAG on one timeline: what ran, what failed and what is still expected. Its Daily view shows the last 7 to 28 days, as many as fit. For each DAG and day, it shows whether each scheduled run happened, was late, failed or never started.
+
+### Several instances, with production safety
+
+`i` moves to the next instance and keeps you on the same screen and DAG. `I` lists every instance with its status. An instance with `production: true` shows its name in red. Its dialogs are red, and only `y` confirms a change there.
+
+### Changes that ask first
+
+`p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run from a form built from the DAG's params. Clear shows the tasks from Airflow's dry run before you confirm. Variables and connections have add, edit and delete, each with a review of the change. See [Changing DAGs](#changing-dags).
+
+### Made for Amazon MWAA
+
+airbud logs in to MWAA with the web login token and never asks for or stores AWS credentials. `airbud discover` finds your MWAA environments and adds them to your config. `A` runs your login command when your AWS login expires.
+
+### And more
+
+- **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
+- **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
+- **Instances.** An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
+- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. A panel shows every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
+- **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command.
+- **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
+- **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
+- **Copy for an LLM.** `Y` copies a short Markdown summary of a DAG or a broken file, to paste into an LLM chat. See [Copy for an LLM](#copy-for-an-llm).
+- **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
+- **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/dag-list.png" alt="DAG list"><br>Broken DAG files and failing DAGs first, each with its latest error on a line below. Then DAGs that failed in the last 24 hours, then the rest</td>
-    <td width="50%"><img src="docs/assets/details.png" alt="DAG details"><br>One column per run, one row per task, with run durations above. The panel below shows the selected run or task. It sits beside the grid from 160 columns</td>
+    <td width="50%"><img src="docs/assets/dag-list.png" alt="DAG list"><br>Broken DAG files and failing DAGs first, each with its latest error on the line below. Then the DAGs that failed in the last 24 hours, then the rest</td>
+    <td width="50%"><img src="docs/assets/details.png" alt="DAG details"><br>One column per run and one row per task, with run durations above. The panel below shows the selected run or task. From 160 columns, it sits beside the grid</td>
   </tr>
   <tr>
-    <td><img src="docs/assets/log.png" alt="Task log"><br>Task log, opened at its first error. Paths into your DAG files are underlined when the file is on your machine</td>
-    <td><img src="docs/assets/today.png" alt="Schedule, Today tab"><br>Every DAG on one time axis: what ran, what failed and what is still expected today</td>
+    <td><img src="docs/assets/log.png" alt="Task log"><br>A task log, opened at its first error. Paths into your DAG files are underlined when the file is on your machine</td>
+    <td><img src="docs/assets/code.png" alt="DAG code"><br>The source that Airflow runs, a note on whether it matches your local copy, and the local modules it imports</td>
   </tr>
   <tr>
-    <td><img src="docs/assets/week.png" alt="Schedule, Daily tab"><br>The last 7 to 28 days, as many as fit: did every scheduled run happen, and on time?</td>
+    <td><img src="docs/assets/today.png" alt="Schedule, Today tab"><br>Every DAG on one time axis: what ran, what failed and what is still expected</td>
+    <td><img src="docs/assets/week.png" alt="Schedule, Daily tab"><br>The last 7 to 28 days, as many as fit. Did every scheduled run happen, and on time?</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/instances.png" alt="Instance list"><br>Every instance with its status. Production shows in red</td>
+    <td><img src="docs/assets/clear.png" alt="Clear dialog on production"><br>Clear on a production instance: a red dialog with the tasks from Airflow's dry run. Only <code>y</code> confirms</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/trigger.png" alt="Trigger form"><br>A trigger form built from the DAG's params</td>
+    <td><img src="docs/assets/connection-edit.png" alt="Add a connection"><br>Add a connection: pick its type from a list, with a sample extra for that type beside the form</td>
+  </tr>
+  <tr>
     <td><img src="docs/assets/variables.png" alt="Variables"><br>Variables. Values that look secret stay hidden until you press <code>r</code></td>
+    <td></td>
   </tr>
 </table>
 
-The images and the GIF come from [`demo/record.sh`](demo/README.md), which runs the app against a throwaway Airflow with fake data.
+![airbud switching to the production instance, clearing a failed task after Airflow's dry run, and triggering a run with its params](docs/assets/changes.gif)
 
-## Features
-
-- **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
-- **Several instances, one key to switch.** `i` moves to the next instance and `I` lists them all with their status. An instance with a problem shows as `⚠ name` next to the current one. Switching keeps you on the same screen and DAG. If the DAG is not on the other instance, you land on the nearest screen that exists, with a note saying why.
-- **DAG list.** Failing DAGs first. Each one has a line below it with the task that failed and its error. A DAG file that fails to import is a row at the top of "failing now", and `Enter` shows the full traceback. Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
-- **DAG details.** Run columns with duration bars, a grid of every task in every run, mapped tasks summarized in one cell, and a panel with every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
-- **DAG changes.** Pause a DAG, clear a task or run so it runs again, and trigger a run with its params. Every change asks first. See [Changing DAGs](#changing-dags).
-- **Task logs.** Jump to the first error. `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command. Paths in a traceback map to your local files and open in your editor.
-- **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
-- **Schedule tab.** Today puts every DAG on one time axis. Daily shows, per DAG and per day, for as many days as fit (7 to 28), whether each scheduled run happened, was late, failed or never started.
-- **Variables and connections.** Read them, copy values, and reveal the ones the app hides. Add, edit and delete variables and connections.
-- **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
-- **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
-
-## Requirements
-
-- Rust 1.85 or newer, to build it
-- Airflow 2.10 (older 2.x may work, with some fields missing). Airflow 3 is not supported
-- For MWAA: AWS credentials from your usual login tool
-- macOS first. Linux should work. Windows is untested
+[`demo/record.sh`](demo/README.md) makes these images. It runs airbud against a throwaway Airflow with fake data.
 
 ## Install
 
+### Homebrew (macOS and Linux)
+
 ```bash
-git clone <this repository>
-cd airbud
-cargo install --path .
+brew install corcoran/tap/airbud
 ```
 
-Or build it in place with `cargo build --release` and run `target/release/airbud`.
+After you install it, Homebrew shows where to copy the example config.
+
+### Prebuilt binaries
+
+The [releases page](https://github.com/corcoran/airbud/releases) has archives for Linux (x86_64, ARM64) and macOS (Intel, Apple Silicon). Each one holds the `airbud` binary, `config.yaml.example`, this README and the changelog. Extract it and copy `airbud` to a folder on your `PATH`, such as `/usr/local/bin`.
+
+### From source
+
+```bash
+git clone https://github.com/corcoran/airbud.git
+cd airbud
+cargo build --release
+sudo cp target/release/airbud /usr/local/bin/
+```
+
+`cargo install --path .` also works.
+
+### Requirements
+
+- Airflow 2.10. Older 2.x versions may work, with some fields missing. Airflow 3 is not supported
+- For MWAA: AWS credentials from your usual login tool
+- macOS first. Linux should work. Windows is not supported
+- Rust 1.89 or newer, only to build from source
+
+`airbud --version` shows the version, the commit and the build date.
 
 ## Configuration
 
@@ -68,7 +123,7 @@ Only `instances` is required. A small config:
 ```yaml
 logins:
   work:
-    command: "aws-login-op -K"
+    command: "aws sso login --profile work"
 instances:
   - name: production
     kind: mwaa
@@ -185,7 +240,7 @@ You cannot ssh into MWAA workers, so on MWAA use `aws logs tail`. Your AWS role 
 
 ### Tags
 
-Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local tags. They are saved in `tags.yaml` next to the config file, which you can also edit by hand. Matching ignores case. Tags under `all` apply to every instance; tags under an instance name apply only there.
+Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local tags. They are saved in `tags.yaml` next to the config file, which you can also edit by hand. Matching ignores case. Tags under `all` apply to every instance. Tags under an instance name apply only there.
 
 ## Changing DAGs
 
@@ -279,7 +334,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `t` | Tail a running task with the instance's `tail_command` |
 | `w` | Wrap long lines (on by default) |
 | `Enter` | Open the underlined file at that line |
-| `c` | Copy the selected line or block |
+| `c` | Copy the selected line |
 | `o` | Open the whole log in your pager |
 | `↑` `↓` | Scroll (`PgUp` `PgDn` page, `gg` `G` top or end) |
 
@@ -382,6 +437,19 @@ It never has the text of your DAG files or the modules they import. It names the
 
 Not planned: Airflow 3, backfills, marking runs success or failed.
 
-## Demo
+## Development
 
-[`demo/`](demo/README.md) runs a local Airflow with 14 days of fake history, and has the scripts that record the images above.
+Build with `cargo build`. CI runs these checks on every push to `main` and every pull request. Run them before you commit:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --features e2e -- -D warnings
+cargo test --features e2e
+cargo test
+```
+
+[`demo/`](demo/README.md) runs a local Airflow with 14 days of fake history. Its scripts record the images in this README and help you check changes to the screen.
+
+Every commit subject starts with a type, such as `feat:`, `fix:` or `docs:`. [`CLAUDE.md`](CLAUDE.md#commits) lists the types. The `feat` and `fix` commits since the last release decide the next version.
+
+`scripts/release.sh` makes a release. It suggests the next version and opens the new [CHANGELOG](CHANGELOG.md) section in your editor. Then it runs the checks, commits and tags, and it asks before each push. The tag starts the Release workflow. That workflow builds the four archives and makes a draft release, which you review and publish.
