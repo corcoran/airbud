@@ -12,6 +12,9 @@ env:
 permissions:
   contents: read
 
+# A cache belongs to the ref that saved it, and other refs can read only
+# main's, so only main saves one. A manual run on main warms the caches
+# that the next tag reads.
 jobs:
   check-version:
     name: Check the tag matches Cargo.toml and CHANGELOG.md
@@ -51,6 +54,7 @@ jobs:
         with:
           key: linux-x86_64-musl
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # musl-gcc compiles the C code in aws-lc-sys and the bundled SQLite.
       - name: Install musl tools
@@ -89,9 +93,12 @@ jobs:
         with:
           key: linux-aarch64-musl
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cross
-        run: cargo install cross --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
 
       # Cross.toml passes GITHUB_SHA into the build container for --version.
       - name: Build release binary
@@ -128,6 +135,7 @@ jobs:
         with:
           key: macos-intel
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binary
         run: cargo build --release --target x86_64-apple-darwin
@@ -160,6 +168,7 @@ jobs:
         with:
           key: macos-arm64
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binary
         run: cargo build --release

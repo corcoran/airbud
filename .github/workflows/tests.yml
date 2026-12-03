@@ -44,6 +44,8 @@ env:
 
 # Every job pins the same Rust as the local toolchain, so the local checks
 # predict CI. Clippy's lints change between versions. Raise both together.
+# A cache belongs to the ref that saved it, and other refs can read only
+# main's, so only main saves one. Branch caches would push main's out.
 jobs:
   fmt:
     name: Rustfmt
@@ -74,6 +76,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run clippy
         run: cargo clippy --all-targets --features e2e -- -D warnings
@@ -91,6 +94,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run tests with the e2e feature
         run: cargo test --features e2e
@@ -129,6 +133,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run tests with the e2e feature
         run: cargo test --features e2e
