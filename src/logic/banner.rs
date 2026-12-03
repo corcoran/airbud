@@ -29,11 +29,13 @@ pub fn refresh_banner(
         return login_message(error, target);
     }
     let short = short_phrase(error);
-    let time = match last_refreshed {
-        Some(t) => clock(t, tz),
-        None => "never".to_string(),
-    };
-    format!("Couldn't refresh: {short}. Showing data from {time}.")
+    match last_refreshed {
+        Some(t) => format!(
+            "Couldn't refresh: {short}. The data is from {}.",
+            clock(t, tz)
+        ),
+        None => format!("Couldn't refresh: {short}. Nothing has loaded yet."),
+    }
 }
 
 /// What the instance list says about one instance. A failed refresh (`stale_age`
@@ -99,7 +101,7 @@ pub fn short_phrase(error: &ClientError) -> String {
         ClientError::Network(_) | ClientError::Connect(_) => "can't reach Airflow".to_string(),
         ClientError::NotAllowed(_) => "airbud refused to send it".to_string(),
         ClientError::Decode(_) => "Airflow sent something unexpected".to_string(),
-        ClientError::Unbounded => "the app refused to send an unbounded request".to_string(),
+        ClientError::Unbounded => "airbud refused to send an unbounded request".to_string(),
         ClientError::Login(_) => "can't log in".to_string(),
     }
 }
@@ -218,20 +220,20 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Couldn't refresh: can't reach Airflow. Showing data from 10:42."
+            "Couldn't refresh: can't reach Airflow. The data is from 10:42."
         );
     }
 
     #[test]
     fn time_is_in_the_display_zone() {
         let text = refresh_banner(&ClientError::Unauthorized, &T, at(), Tz::Europe__Berlin);
-        assert!(text.ends_with("Showing data from 11:42."), "{text}");
+        assert!(text.ends_with("The data is from 11:42."), "{text}");
     }
 
     #[test]
     fn never_when_nothing_was_loaded() {
         let text = refresh_banner(&ClientError::Forbidden, &T, None, Tz::UTC);
-        assert!(text.ends_with("Showing data from never."), "{text}");
+        assert!(text.ends_with("Nothing has loaded yet."), "{text}");
     }
 
     #[test]
@@ -255,8 +257,20 @@ mod tests {
         assert_eq!(text, "Some details didn't refresh: Airflow refused access.");
         let text = partial_banner(&ClientError::Decode("SECRET".into()), &T);
         assert!(
-            !text.contains("SECRET") && !text.contains("Showing"),
+            !text.contains("SECRET") && !text.contains("The data is from"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn an_unbounded_request_names_airbud_as_the_refuser() {
+        assert_eq!(
+            short_phrase(&ClientError::Unbounded),
+            "airbud refused to send an unbounded request"
+        );
+        assert_eq!(
+            ClientError::Unbounded.to_string(),
+            "airbud refused to list task instances without bounds."
         );
     }
 

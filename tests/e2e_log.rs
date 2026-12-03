@@ -244,7 +244,7 @@ fn the_log_at_80_by_24_keeps_its_state_and_line_count() {
     };
     let seen = (0..100).any(|_| {
         let screen = tui.screen();
-        let ok = following(&screen) || screen.contains("Stopped following.");
+        let ok = following(&screen) || screen.contains("Follow is off.");
         if !ok {
             std::thread::sleep(Duration::from_millis(20));
         }

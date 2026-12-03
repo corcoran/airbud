@@ -165,10 +165,10 @@ pub fn failure_text(action: Action, dag_id: &str, error: &ClientError) -> String
         ClientError::Forbidden => ROLE.to_string(),
         ClientError::NotFound => "Airflow no longer has that DAG or run.".to_string(),
         e if unknown_outcome(e) => format!(
-            "Airflow did not answer. The {} may or may not have happened. Refreshing to check.",
+            "Airflow did not answer. The {} may or may not have happened. airbud will refresh to check.",
             action.noun()
         ),
-        ClientError::Connect(_) => "Could not reach Airflow. Nothing was changed.".to_string(),
+        ClientError::Connect(_) => "Could not reach Airflow. Nothing changed.".to_string(),
         _ => format!(
             "Couldn't {} {dag_id}: {}.",
             action.noun(),
@@ -182,9 +182,9 @@ fn item_failure_text(action: Action, key: &str, error: &ClientError) -> String {
         ClientError::Forbidden => EDIT_ROLE.to_string(),
         ClientError::NotFound => format!("{key} no longer exists."),
         e if unknown_outcome(e) => format!(
-            "Airflow did not answer. The change to {key} may or may not have happened. Reloading to check."
+            "Airflow did not answer. The change to {key} may or may not have happened. airbud will reload it to check."
         ),
-        ClientError::Connect(_) => "Could not reach Airflow. Nothing was changed.".to_string(),
+        ClientError::Connect(_) => "Could not reach Airflow. Nothing changed.".to_string(),
         _ => format!("Couldn't {} {key}: {}.", action.noun(), short_phrase(error)),
     }
 }
@@ -235,15 +235,15 @@ mod tests {
         );
         assert_eq!(
             f(Action::Pause, ClientError::Timeout),
-            "Airflow did not answer. The pause may or may not have happened. Refreshing to check."
+            "Airflow did not answer. The pause may or may not have happened. airbud will refresh to check."
         );
         assert_eq!(
             f(Action::Unpause, ClientError::Network("reset".into())),
-            "Airflow did not answer. The unpause may or may not have happened. Refreshing to check."
+            "Airflow did not answer. The unpause may or may not have happened. airbud will refresh to check."
         );
         assert_eq!(
             f(Action::Pause, ClientError::Connect("refused".into())),
-            "Could not reach Airflow. Nothing was changed."
+            "Could not reach Airflow. Nothing changed."
         );
     }
 
@@ -319,7 +319,7 @@ mod tests {
         );
         assert_eq!(
             failure_text(Action::Trigger, "d", &ClientError::Timeout),
-            "Airflow did not answer. The trigger may or may not have happened. Refreshing to check."
+            "Airflow did not answer. The trigger may or may not have happened. airbud will refresh to check."
         );
     }
 
@@ -335,7 +335,7 @@ mod tests {
                 assert_eq!(
                     failure_text(action, "d", &e),
                     format!(
-                        "Airflow did not answer. The {noun} may or may not have happened. Refreshing to check."
+                        "Airflow did not answer. The {noun} may or may not have happened. airbud will refresh to check."
                     ),
                     "{e:?}"
                 );
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(Action::Clear.noun(), "clear");
         assert_eq!(
             failure_text(Action::Clear, "d", &ClientError::Timeout),
-            "Airflow did not answer. The clear may or may not have happened. Refreshing to check."
+            "Airflow did not answer. The clear may or may not have happened. airbud will refresh to check."
         );
     }
 
@@ -465,11 +465,11 @@ mod tests {
             assert_eq!(f(ClientError::NotFound), "k no longer exists.");
             assert_eq!(
                 f(ClientError::Timeout),
-                "Airflow did not answer. The change to k may or may not have happened. Reloading to check."
+                "Airflow did not answer. The change to k may or may not have happened. airbud will reload it to check."
             );
             assert_eq!(
                 f(ClientError::Connect("x".into())),
-                "Could not reach Airflow. Nothing was changed."
+                "Could not reach Airflow. Nothing changed."
             );
             assert_eq!(
                 f(http(500, "")),

@@ -106,7 +106,7 @@ impl fmt::Display for ClientError {
             Self::NotAllowed(r) => write!(f, "airbud refused to send {r}."),
             Self::Decode(e) => write!(f, "Airflow sent something unexpected: {e}"),
             Self::Login(e) => write!(f, "Login failed: {e}"),
-            Self::Unbounded => write!(f, "Refused to list task instances without bounds."),
+            Self::Unbounded => write!(f, "airbud refused to list task instances without bounds."),
         }
     }
 }

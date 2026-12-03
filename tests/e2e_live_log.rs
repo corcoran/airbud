@@ -209,11 +209,7 @@ fn a_log_opened_before_the_task_starts_follows_it_and_t_gets_its_start() {
         "{}",
         tui.screen()
     );
-    assert!(
-        !tui.screen().contains("Stopped following"),
-        "{}",
-        tui.screen()
-    );
+    assert!(!tui.screen().contains("Follow is off"), "{}", tui.screen());
     assert!(
         !tui.screen().contains("ResourceNotFoundException"),
         "{}",
@@ -274,14 +270,40 @@ fn a_running_log_is_followed_until_the_task_ends() {
         .unwrap();
     tui.send("f").unwrap();
     tui.wait_for(&following, WAIT).unwrap();
+    tui.send("t").unwrap();
+    tui.wait_for(
+        "To tail a running task, set tail_command for this instance.",
+        WAIT,
+    )
+    .unwrap();
 
     runtime.block_on(server.reset());
     runtime.block_on(mount(&server, &started, "success", ENDED_LOG));
     tui.wait_for("Reading remote log from Cloudwatch", WAIT)
         .unwrap();
-    tui.wait_for("Stopped following.", WAIT).unwrap();
+    tui.wait_for("The task has finished. Follow is off.", WAIT)
+        .unwrap();
     tui.wait_for("line 3 of 3", WAIT).unwrap();
     assert!(!tui.screen().contains(HINT), "{}", tui.screen());
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_refresh_says_how_old_the_data_is() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(MockServer::start());
+    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
+    let dir = test_dir("stale-banner");
+    let mut tui = spawn(&server, &dir, "refresh_seconds: 1\n");
+    tui.wait_for("live_dag", WAIT).unwrap();
+    runtime.block_on(server.reset());
+    tui.wait_for(
+        "Couldn't refresh: Airflow doesn't have that page. The data is from ",
+        WAIT,
+    )
+    .unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -230,13 +230,13 @@ mod tests {
     fn stale_banner_is_drawn_under_the_bar() {
         let mut m = model(false);
         m.instances[0].banner =
-            Some("Couldn't refresh: can't reach Airflow. Showing data from 10:42.".into());
+            Some("Couldn't refresh: can't reach Airflow. The data is from 10:42.".into());
         let out = render_to_string(100, 20, |f| render(f, &m));
         assert!(
             out.lines()
                 .nth(2)
                 .unwrap()
-                .starts_with("│ Couldn't refresh: can't reach Airflow. Showing data from 10:42."),
+                .starts_with("│ Couldn't refresh: can't reach Airflow. The data is from 10:42."),
             "{out}"
         );
         m.selected = 1;

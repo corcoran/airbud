@@ -112,7 +112,10 @@ pub fn preview_error(error: &ClientError) -> String {
     match error {
         ClientError::Forbidden => ROLE.to_string(),
         ClientError::NotFound => "Airflow no longer has that DAG or run.".to_string(),
-        e => format!("Couldn't ask Airflow which tasks: {}.", short_phrase(e)),
+        e => format!(
+            "Couldn't get the tasks to clear from Airflow: {}.",
+            short_phrase(e)
+        ),
     }
 }
 
@@ -267,7 +270,7 @@ mod tests {
         );
         assert_eq!(
             preview_error(&ClientError::Timeout),
-            "Couldn't ask Airflow which tasks: timed out after 30 s."
+            "Couldn't get the tasks to clear from Airflow: timed out after 30 s."
         );
     }
 }

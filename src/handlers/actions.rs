@@ -942,7 +942,7 @@ pub(crate) mod tests {
         assert_eq!(
             toasts(&m),
             [(
-                "Airflow did not answer. The pause may or may not have happened. Refreshing to check."
+                "Airflow did not answer. The pause may or may not have happened. airbud will refresh to check."
                     .to_string(),
                 ToastKind::Error
             )]
@@ -1026,8 +1026,8 @@ pub(crate) mod tests {
         assert_eq!(
             toasts(&m),
             [
-                "Could not reach Airflow. Nothing was changed.",
-                "Could not reach Airflow. Nothing was changed on demo.",
+                "Could not reach Airflow. Nothing changed.",
+                "Could not reach Airflow. Nothing changed on demo.",
                 "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG on demo.",
             ]
             .map(|t| (t.to_string(), ToastKind::Error))

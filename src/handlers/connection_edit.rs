@@ -23,7 +23,7 @@ use crate::model::ui::{ConnectionDelete, ConnectionDialog, ConnectionField, Edit
 use crate::model::{Dialog, Loaded, Model, Toast};
 use crate::services::instance::Request;
 
-const SLASH: &str = "airbud can't change an id with / in it. Use W.";
+const SLASH: &str = "airbud can't change an id with / in it. Press W to change it in the web UI.";
 
 const ALL: [ConnectionField; 9] = [
     ConnectionField::Id,
@@ -1102,7 +1102,14 @@ mod tests {
         select(&mut m, 2);
         press(&mut m, KeyCode::Char('e'));
         assert!(m.ui.dialog.is_none());
-        assert_eq!(toasts(&m), vec![(SLASH.to_string(), ToastKind::Info)]);
+        assert_eq!(
+            toasts(&m),
+            vec![(
+                "airbud can't change an id with / in it. Press W to change it in the web UI."
+                    .to_string(),
+                ToastKind::Info
+            )]
+        );
     }
 
     #[test]
@@ -1473,12 +1480,12 @@ mod tests {
             (ClientError::NotFound, "write_c no longer exists.", true),
             (
                 ClientError::Timeout,
-                "Airflow did not answer. The change to write_c may or may not have happened. Reloading to check.",
+                "Airflow did not answer. The change to write_c may or may not have happened. airbud will reload it to check.",
                 true,
             ),
             (
                 ClientError::Connect("refused".into()),
-                "Could not reach Airflow. Nothing was changed.",
+                "Could not reach Airflow. Nothing changed.",
                 false,
             ),
         ];

@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(i.dags.len(), 1, "data is kept");
         assert_eq!(
             i.banner.as_deref(),
-            Some("Couldn't refresh: can't reach Airflow. Showing data from 10:42.")
+            Some("Couldn't refresh: can't reach Airflow. The data is from 10:42.")
         );
     }
 
@@ -1520,7 +1520,7 @@ mod tests {
             assert_eq!(m.instances[0].banner, None, "{request:?}");
         }
         m.instances[0].stale = true;
-        m.instances[0].banner = Some("Couldn't refresh. Showing data from 10:42".into());
+        m.instances[0].banner = Some("Couldn't refresh. The data is from 10:42".into());
         apply(
             &mut m,
             Response {
@@ -1533,7 +1533,7 @@ mod tests {
         );
         assert_eq!(
             m.instances[0].banner.as_deref(),
-            Some("Couldn't refresh. Showing data from 10:42")
+            Some("Couldn't refresh. The data is from 10:42")
         );
     }
 

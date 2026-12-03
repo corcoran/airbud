@@ -1088,10 +1088,12 @@ mod tests {
         assert!(draw(&clear_dialog(false, Preview::Asking)).contains("Asking Airflow…"));
         let failed = clear_dialog(
             false,
-            Preview::Failed("Couldn't ask Airflow which tasks: timed out after 30 s.".into()),
+            Preview::Failed(
+                "Couldn't get the tasks to clear from Airflow: timed out after 30 s.".into(),
+            ),
         );
         let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &failed));
-        let (x, y) = find(&b, "Couldn't ask Airflow which tasks");
+        let (x, y) = find(&b, "Couldn't get the tasks to clear from Airflow");
         assert_eq!(b[(x, y)].fg, Color::Red);
         let run = with_clear(clear_dialog(false, Preview::Rows(vec![])), |c| {
             c.task_id = None;

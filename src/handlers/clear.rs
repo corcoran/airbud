@@ -615,7 +615,9 @@ mod tests {
         );
         assert_eq!(
             dialog(&m).preview,
-            Preview::Failed("Couldn't ask Airflow which tasks: timed out after 30 s.".into())
+            Preview::Failed(
+                "Couldn't get the tasks to clear from Airflow: timed out after 30 s.".into()
+            )
         );
         assert!(toasts(&m).is_empty());
         assert_eq!(m.errors.entries().len(), 1);
@@ -693,7 +695,7 @@ mod tests {
         assert_eq!(
             toasts(&m),
             [(
-                "Airflow did not answer. The clear may or may not have happened. Refreshing to check.".to_string(),
+                "Airflow did not answer. The clear may or may not have happened. airbud will refresh to check.".to_string(),
                 ToastKind::Error
             )]
         );

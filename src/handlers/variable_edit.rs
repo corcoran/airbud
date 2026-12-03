@@ -20,7 +20,7 @@ use crate::model::ui::{EditStage, VariableDelete, VariableDialog, VariableField}
 use crate::model::{Dialog, Model, Toast};
 use crate::services::instance::Request;
 
-const SLASH: &str = "airbud can't change a key with / in it. Use W.";
+const SLASH: &str = "airbud can't change a key with / in it. Press W to change it in the web UI.";
 
 /// An edit opens with a stand-in for `opened` and waits for Airflow's copy.
 fn new_dialog(model: &Model, instance: usize, opened: Option<Variable>) -> VariableDialog {
@@ -715,7 +715,7 @@ mod tests {
         assert_eq!(m.ui.dialog, None);
         assert_eq!(
             toasts(&m),
-            info("airbud can't change a key with / in it. Use W.")
+            info("airbud can't change a key with / in it. Press W to change it in the web UI.")
         );
         assert!(m.outbox.is_empty());
     }
@@ -1184,12 +1184,12 @@ mod tests {
             (ClientError::NotFound, "write_a no longer exists.", true),
             (
                 ClientError::Timeout,
-                "Airflow did not answer. The change to write_a may or may not have happened. Reloading to check.",
+                "Airflow did not answer. The change to write_a may or may not have happened. airbud will reload it to check.",
                 true,
             ),
             (
                 ClientError::Connect("refused".into()),
-                "Could not reach Airflow. Nothing was changed.",
+                "Could not reach Airflow. Nothing changed.",
                 false,
             ),
         ];
@@ -1303,7 +1303,7 @@ mod tests {
         assert_eq!(m.ui.dialog, None);
         assert_eq!(
             toasts(&m),
-            info("airbud can't change a key with / in it. Use W.")
+            info("airbud can't change a key with / in it. Press W to change it in the web UI.")
         );
 
         let mut m = on_variables(false, true);
@@ -1460,11 +1460,11 @@ mod tests {
         let mut m = editing(false, 0);
         edited(
             &mut m,
-            Err("vim exited with an error. Nothing was changed.".into()),
+            Err("vim exited with an error. Nothing changed.".into()),
         );
         assert_eq!(
             dialog(&m).error.as_deref(),
-            Some("vim exited with an error. Nothing was changed.")
+            Some("vim exited with an error. Nothing changed.")
         );
         assert_eq!(dialog(&m).value.text(), "1");
     }

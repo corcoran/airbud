@@ -968,7 +968,7 @@ mod tests {
         assert_eq!(
             toasts(&m),
             vec![(
-                "Airflow did not answer. The trigger may or may not have happened. Refreshing to check."
+                "Airflow did not answer. The trigger may or may not have happened. airbud will refresh to check."
                     .to_string(),
                 ToastKind::Error
             )]

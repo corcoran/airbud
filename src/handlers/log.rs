@@ -287,7 +287,7 @@ fn toggle_follow(model: &mut Model) {
         model
             .ui
             .toasts
-            .push(Toast::info("Only the newest try can be followed."));
+            .push(Toast::info("You can follow only the newest try."));
         return;
     }
     model.log.follow = !model.log.follow;
@@ -317,7 +317,7 @@ fn tail(model: &mut Model) {
     };
     let Some(template) = instance.tail_command.clone() else {
         model.ui.toasts.push(Toast::info(
-            "Set tail_command for this instance to tail a running task.",
+            "To tail a running task, set tail_command for this instance.",
         ));
         return;
     };
@@ -329,7 +329,7 @@ fn tail(model: &mut Model) {
         model
             .ui
             .toasts
-            .push(Toast::info("Only the newest try can be tailed."));
+            .push(Toast::info("You can tail only the newest try."));
         return;
     }
     if !matches!(
@@ -339,7 +339,7 @@ fn tail(model: &mut Model) {
         model
             .ui
             .toasts
-            .push(Toast::info("Only a running task can be tailed."));
+            .push(Toast::info("You can tail only a running task."));
         return;
     }
     let known = model.log.ti.as_ref().or_else(|| {
@@ -465,7 +465,7 @@ pub fn open_in_editor(model: &mut Model, path: &Path, lineno: u32) {
             .terminal_requests
             .push(TerminalRequest::RunInTerminal { program, args }),
         None => model.ui.toasts.push(Toast::error(
-            "The editor setting could not be read. Check `editor` in the config.",
+            "Couldn't read the editor setting. Check `editor` in the config.",
         )),
     }
 }
@@ -491,7 +491,7 @@ pub fn apply_text(model: &mut Model, key: &TiKey, try_number: u32, text: &str) {
         model
             .ui
             .toasts
-            .push(Toast::info("The task has finished. Stopped following."));
+            .push(Toast::info("The task has finished. Follow is off."));
     }
 }
 
@@ -825,6 +825,7 @@ mod tests {
         m.outbox.clear();
         ch(&mut m, 'f');
         assert!(!m.log.follow);
+        assert_eq!(toast(&m), "You can follow only the newest try.");
         m.now += Duration::seconds(10);
         m.tick();
         assert!(m.outbox.is_empty());
@@ -1021,6 +1022,21 @@ mod tests {
         assert_eq!(
             toast(&m),
             "No local copy of /opt/airflow/dags/lib/db_helpers.py"
+        );
+    }
+
+    #[test]
+    fn an_editor_setting_that_cannot_be_split_says_where_to_fix_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+        std::fs::write(dir.path().join("lib/db_helpers.py"), "x").unwrap();
+        let mut m = opened_with_source(dir.path(), "code '");
+        m.log.cursor = 3;
+        press(&mut m, KeyCode::Enter);
+        assert!(m.ui.terminal_requests.is_empty());
+        assert_eq!(
+            toast(&m),
+            "Couldn't read the editor setting. Check `editor` in the config."
         );
     }
 
@@ -1312,6 +1328,7 @@ mod tests {
         assert!(m.log.follow, "the finished task still wrote a line");
         feed(&mut m, "a\nb\nc\nd\n");
         assert!(!m.log.follow);
+        assert_eq!(toast(&m), "The task has finished. Follow is off.");
         m.outbox.clear();
         m.now += Duration::seconds(10);
         m.tick();
@@ -1733,7 +1750,7 @@ mod tests {
         ch(&mut m, 't');
         assert_eq!(
             toast(&m),
-            "Set tail_command for this instance to tail a running task."
+            "To tail a running task, set tail_command for this instance."
         );
         assert!(m.ui.terminal_requests.is_empty());
     }
@@ -1743,7 +1760,7 @@ mod tests {
         let mut m = tailing("tail {log_path}", SERVED);
         set_state(&mut m, TiState::Failed);
         ch(&mut m, 't');
-        assert_eq!(toast(&m), "Only a running task can be tailed.");
+        assert_eq!(toast(&m), "You can tail only a running task.");
         assert!(m.ui.terminal_requests.is_empty());
     }
 
@@ -1752,7 +1769,7 @@ mod tests {
         let mut m = tailing("tail {log_path}", SERVED);
         feed_body(&mut m, ResponseBody::Ti(Box::new(plain_try(2, "running"))));
         ch(&mut m, 't');
-        assert_eq!(toast(&m), "Only the newest try can be tailed.");
+        assert_eq!(toast(&m), "You can tail only the newest try.");
         assert!(m.ui.terminal_requests.is_empty());
     }
 

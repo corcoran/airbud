@@ -137,9 +137,9 @@ fn read_back(
 ) -> Result<String, String> {
     let text = match result {
         Err(err) => Err(format!("Couldn't start {program}: {err}.")),
-        Ok(status) if !status.success() => Err(format!(
-            "{program} exited with an error. Nothing was changed."
-        )),
+        Ok(status) if !status.success() => {
+            Err(format!("{program} exited with an error. Nothing changed."))
+        }
         Ok(_) => std::fs::read_to_string(path)
             .map_err(|err| format!("Couldn't read the edited file: {err}.")),
     };
@@ -680,7 +680,7 @@ mod tests {
         let status = Command::new("sh").args(["-c", "exit 1"]).status();
         assert_eq!(
             read_back(&path, "vim", status).unwrap_err(),
-            "vim exited with an error. Nothing was changed."
+            "vim exited with an error. Nothing changed."
         );
         assert!(!path.exists());
         std::fs::write(&path, "{}").unwrap();
