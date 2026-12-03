@@ -23,5 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A toast says what failed and why. `!` lists every error since airbud started
 - The last data is cached, so airbud opens at once and refreshes in the background
 - `airbud --version` shows the commit and the build date
+- When you move or zoom the Today view, a `Loading runs…` toast stays up until the runs for the new window arrive
+
+### 🐛 Bug Fixes
+
+- When you zoomed the Today view in to 5-minute cells, it showed only the last few runs of a DAG that runs every 5 or 10 minutes. The reload asked for every run since the earliest day you moved back to, which could take minutes on MWAA. airbud now loads only the window on screen, and it keeps the DAG's zoomed-out row until its runs arrive
 
 ---
