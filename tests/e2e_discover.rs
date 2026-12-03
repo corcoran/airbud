@@ -135,7 +135,7 @@ fn first_run_no_keeps_todays_message() {
     s.tui.wait_for(QUESTION, WAIT).unwrap();
     s.tui.send("n Enter").unwrap();
     s.tui
-        .wait_for("Copy config.yaml.example there", WAIT)
+        .wait_for_wrapped("Copy config.yaml.example there and edit it.", WAIT)
         .unwrap();
     assert_eq!(s.tui.wait_exit(WAIT).unwrap(), 1);
     assert!(!s.config().exists());
@@ -164,7 +164,7 @@ fn first_run_with_nothing_found_exits() {
     s.tui.send("Enter").unwrap();
     s.tui.wait_for("No new environments found.", WAIT).unwrap();
     s.tui
-        .wait_for("Copy config.yaml.example there", WAIT)
+        .wait_for_wrapped("Copy config.yaml.example there and edit it.", WAIT)
         .unwrap();
     assert_eq!(s.tui.wait_exit(WAIT).unwrap(), 1);
     assert!(!s.config().exists());

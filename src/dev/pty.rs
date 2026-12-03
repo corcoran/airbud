@@ -106,6 +106,23 @@ impl Tui {
             .map_err(|screen| anyhow!("timed out waiting for {needle:?}. Screen:\n{screen}"))
     }
 
+    /// Like `wait_for`, but also finds `needle` when the terminal wrapped it at the
+    /// right edge. Plain printed text wraps where the row ends, and how far a line
+    /// gets depends on things like the temp dir's path length.
+    pub fn wait_for_wrapped(&mut self, needle: &str, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let text = self.parser.lock().unwrap().screen().contents();
+            if text.contains(needle) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!("timed out waiting for {needle:?}. Screen:\n{text}");
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     /// Waits until the DAG list has its runs: a `■` is drawn on the `weather_hourly`
     /// row. Before that the list is in name order, and the runs reorder it.
     pub fn wait_for_runs(&mut self, timeout: Duration) -> Result<()> {
@@ -299,7 +316,26 @@ fn has_runs_in_run_row(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::has_runs_in_run_row;
+    use super::{Tui, has_runs_in_run_row};
+    use std::path::Path;
+    use std::time::Duration;
+
+    #[test]
+    fn wait_for_wrapped_finds_text_the_terminal_split_at_the_right_edge() {
+        // 17 columns: "th|ere" splits mid-word, and the space before "after" lands on column 17.
+        let script = "printf '123456789012345there\\n12345678901234567 after\\n'; sleep 5";
+        let mut tui = Tui::spawn(Path::new("/bin/sh"), &["-c", script], 17, 6, &[]).unwrap();
+        tui.wait_for_wrapped("5there", Duration::from_secs(5))
+            .unwrap();
+        tui.wait_for_wrapped("7 after", Duration::from_secs(5))
+            .unwrap();
+        assert!(!tui.screen().contains("5there"), "{}", tui.screen());
+        assert!(
+            tui.wait_for_wrapped("5there 1", Duration::from_millis(200))
+                .is_err(),
+            "rows the program ended itself stay apart"
+        );
+    }
 
     #[test]
     fn the_run_row_counts_only_with_runs_in_the_grid() {
