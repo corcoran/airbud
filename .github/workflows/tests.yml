@@ -94,6 +94,18 @@ jobs:
       - name: Run tests
         run: cargo test
 
+  scripts:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the release library
+        run: bash scripts/test-release-lib.sh
+
+      - name: Run shellcheck
+        run: shellcheck scripts/*.sh
+
   test-macos:
     name: Tests (macOS)
     # macOS minutes cost 10 times as much on a private repo. Until the repo is

@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to airbud will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### ✨ New Features
+
+- Watch several Airflow instances, such as production and staging on Amazon MWAA. `i` goes to the next instance and keeps you on the same screen and DAG. `I` lists every instance with its status
+- The DAG list shows broken DAG files and failing DAGs first, each with its latest error on the line below. `/` filters the list with a fuzzy search, and Tab steps through the tags
+- The DAG view has one column per run and one row per task, with the run durations above. A panel shows every field of the selected run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view
+- A task log opens at its first error. `/` searches it, `f` follows a running task, and `t` runs your own tail command. Paths in a traceback point to your local DAG files, and `Enter` opens one in your editor at that line
+- The code view shows the source that Airflow runs, with Python highlighting. It says whether that source matches your local copy, and it lists the local modules the DAG imports
+- The Schedule tab puts every DAG on one time axis for today. Its Daily view shows, for each DAG and day, whether each scheduled run happened, was late, failed or never started
+- `p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run. Every change opens a dialog first. Clear lists the tasks from Airflow's dry run, and trigger opens a form with the DAG's params
+- `a`, `e` and `d` add, edit and delete variables and connections. A review shows each change before airbud saves it. Values that look secret stay hidden until you press `r`
+- On an instance with `production: true`, the name is red and only `y` confirms a change. An instance with `read_only: true` hides every change
+- `Y` copies a Markdown summary of a DAG or a broken file to paste into an LLM chat. Passwords, tokens and keys that match common patterns are replaced
+- On MWAA, airbud logs in with the web login token. It never asks for or stores AWS credentials. `airbud discover` finds your MWAA environments and adds them to the config, and `A` runs your login command
+- A toast says what failed and why. `!` lists every error since airbud started
+- The last data is cached, so airbud opens at once and refreshes in the background
+- `airbud --version` shows the commit and the build date
+
+---

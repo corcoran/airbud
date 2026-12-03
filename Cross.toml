@@ -1,0 +1,4 @@
+# build.rs falls back to GITHUB_SHA for `airbud --version` when git can't
+# run inside the cross container.
+[build.env]
+passthrough = ["GITHUB_SHA"]
