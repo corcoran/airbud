@@ -6,8 +6,16 @@ use clap::{Parser, Subcommand};
 
 use airbud::{DEBUG, config, debug_log, default_debug_log_path, set_debug_log_path};
 
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("GIT_HASH"),
+    ") - ",
+    env!("BUILD_DATE")
+);
+
 #[derive(Parser, Debug)]
-#[command(version, about = "A terminal client for Apache Airflow")]
+#[command(version = VERSION, about = "A terminal client for Apache Airflow")]
 struct Args {
     /// Config file (default: airbud/config.yaml in your config directory)
     #[arg(long, global = true)]
