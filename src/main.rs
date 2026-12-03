@@ -49,7 +49,7 @@ struct Args {
 enum Command {
     /// Find your Amazon MWAA environments and add the ones you pick to the config file
     Discover {
-        /// Only scan this AWS profile (repeat for more; default: every profile)
+        /// Scan only this AWS profile (repeat for more). Default: every profile
         #[arg(long)]
         profile: Vec<String>,
         /// Also scan this region in every profile (repeat for more)

@@ -105,7 +105,10 @@ fn tag_filter_and_local_tag() {
     tui.wait_for("Saved local tags for", SHORT).unwrap();
     tui.wait_for("mine 1", SHORT).unwrap();
     let saved = std::fs::read_to_string(&tags).unwrap();
-    assert!(saved.starts_with("# Written by airbud."), "{saved}");
+    assert!(
+        saved.starts_with("# Written by airbud. airbud does not keep comments in this file.\n"),
+        "{saved}"
+    );
     assert!(saved.contains("[mine]"), "{saved}");
 
     // A second run reads the file back.

@@ -354,7 +354,7 @@ pub fn insert_instances(text: &str, chosen: &[&Candidate]) -> Option<String> {
 /// Comes last after a write, so the path stays on screen even when the config scrolled past.
 pub fn edit_note(path: &std::path::Path) -> String {
     format!(
-        "Your config is {}\nIt's a plain text file. Edit it any time to change a setting. config.yaml.example lists them all.",
+        "Your config is {}\nIt's a plain text file. Edit it any time to change a setting. config.yaml.example lists every setting.",
         path.display()
     )
 }
@@ -718,6 +718,14 @@ pub fn prompt(offered: usize, path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_edit_note_names_the_file_and_where_every_setting_is_listed() {
+        assert_eq!(
+            edit_note(std::path::Path::new("/c/config.yaml")),
+            "Your config is /c/config.yaml\nIt's a plain text file. Edit it any time to change a setting. config.yaml.example lists every setting."
+        );
+    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|p| p.to_string()).collect()

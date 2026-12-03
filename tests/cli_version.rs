@@ -15,3 +15,17 @@ fn version_names_the_commit_and_build_date() {
         "{text:?}"
     );
 }
+
+#[test]
+fn discover_help_says_how_to_pick_profiles() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_airbud"))
+        .args(["discover", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("Scan only this AWS profile (repeat for more). Default: every profile"),
+        "{text}"
+    );
+}

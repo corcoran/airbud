@@ -206,7 +206,7 @@ async fn log_section(
         .iter()
         .find(|r| r.state == crate::airflow::types::RunState::Failed)
     else {
-        out.push_str("No failed run in the last 14 days, so no log was read.\n");
+        out.push_str("No run failed in the last 14 days, so the probe read no log.\n");
         return;
     };
     let tis = match client
@@ -415,6 +415,16 @@ mod tests {
         WebLink::Mwaa(Ok(format!(
             "https://x.airflow.eu-west-1.on.aws/aws_mwaa/aws-console-sso?login=true#{FAKE_TOKEN}"
         )))
+    }
+
+    #[tokio::test]
+    async fn without_a_failed_run_the_probe_says_it_read_no_log() {
+        let mut out = String::new();
+        log_section(&mut out, &FakeClient::new(), &[]).await;
+        assert_eq!(
+            out,
+            "No run failed in the last 14 days, so the probe read no log.\n"
+        );
     }
 
     #[tokio::test]

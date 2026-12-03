@@ -214,7 +214,7 @@ impl Config {
             instances.push(instance);
         }
         if instances.is_empty() {
-            bail!("No instances are configured. Add at least one under 'instances:'.");
+            bail!("The config has no instances. Add at least one under 'instances:'.");
         }
 
         let mut logins = BTreeMap::new();
@@ -573,6 +573,14 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         assert!(
             text.contains("Instance 'production' uses login 'wrok', which isn't in logins."),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_config_without_instances_says_where_to_add_one() {
+        assert_eq!(
+            err_text("instances: []\n", &no_env),
+            "The config has no instances. Add at least one under 'instances:'."
         );
     }
 

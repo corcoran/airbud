@@ -108,6 +108,10 @@ fn first_run_asks_adds_and_starts() {
     let joined = s.tui.screen().replace('\n', "");
     let note = format!("Your config is {}", s.config().display());
     assert!(joined.contains(&note), "{joined}");
+    assert!(
+        joined.contains("config.yaml.example lists every setting."),
+        "{joined}"
+    );
     s.tui
         .wait_for("Press Enter to start airbud.", WAIT)
         .unwrap();
