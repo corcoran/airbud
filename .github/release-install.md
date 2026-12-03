@@ -26,6 +26,11 @@ tar -xzf airbud-macos-arm64.tar.gz
 sudo cp airbud/airbud /usr/local/bin/
 ```
 
+The macOS binaries have no Apple signature. If macOS says it can't open `airbud`, remove the quarantine flag that the browser added:
+```bash
+xattr -d com.apple.quarantine /usr/local/bin/airbud
+```
+
 `SHA256SUMS` holds the checksum of each archive. To check a download, run `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS or `sha256sum -c SHA256SUMS --ignore-missing` on Linux.
 
 ## Configuration

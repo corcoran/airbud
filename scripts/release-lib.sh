@@ -22,6 +22,13 @@ is_breaking_subject() {
     [[ $1 =~ $re ]]
 }
 
+# has_breaking_body < commit bodies: exit 0 when a line starts with
+# `BREAKING CHANGE:`. It reads all of stdin. `grep -q` stops at the first
+# match, and under pipefail the writer's SIGPIPE would then hide the match.
+has_breaking_body() {
+    awk '/^BREAKING CHANGE:/ { found = 1 } END { exit !found }'
+}
+
 # bump_level BODY_HAS_BREAKING < subjects: prints major, minor, patch or none.
 bump_level() {
     local breaking=$1 feat=0 fix=0 subject type

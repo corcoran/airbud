@@ -38,20 +38,48 @@ confirm() {
     done
 }
 
-restore_files() {
-    git checkout -- Cargo.toml Cargo.lock CHANGELOG.md
+new_version=""
+draft_file=""
+new_changelog=""
+# editing: Cargo.toml or CHANGELOG.md may differ from HEAD. On exit they go back.
+editing=false
+committed=false
+tag_created=false
+tag_pushed=false
+
+on_exit() {
+    local saved
+    rm -f "$draft_file" "$new_changelog"
+    if [ "$editing" = true ]; then
+        saved=$(mktemp "${TMPDIR:-/tmp}/airbud-CHANGELOG-$new_version.XXXXXX")
+        cp CHANGELOG.md "$saved"
+        git checkout -q HEAD -- Cargo.toml Cargo.lock CHANGELOG.md
+        echo
+        print_warning "Stopped. Cargo.toml, Cargo.lock and CHANGELOG.md are as they were."
+        echo "Your CHANGELOG edits are saved in $saved"
+    elif [ "$committed" = true ] && [ "$tag_created" = false ]; then
+        echo
+        print_warning "The release commit is there, but tag v$new_version is not."
+        echo "To finish, run scripts/release.sh again, or:"
+        echo "  git tag v$new_version && git push origin v$new_version"
+    elif [ "$tag_created" = true ] && [ "$tag_pushed" = false ]; then
+        echo
+        print_warning "Tag v$new_version exists only here. To push it:"
+        echo "  git push origin v$new_version"
+    fi
 }
+trap on_exit EXIT
 
 # Prints the status of the newest workflow run on the branch and asks whether
 # to rely on it. Commits that change only docs start no Tests run.
 use_latest_branch_run() {
     local run status name conclusion sha
-    echo "Looking for the newest workflow run on $branch..."
-    run=$(gh run list --repo "$repo" --branch "$branch" --limit 1 \
+    echo "Looking for the newest Tests run on $branch..."
+    run=$(gh run list --repo "$repo" --workflow tests.yml --branch "$branch" --limit 1 \
         --json status,conclusion,name,headSha \
         --jq '.[0] | {status, conclusion, name, headSha}' 2>/dev/null) || true
     if [ -z "$run" ] || [ "$run" = null ] || [ "$run" = "{}" ]; then
-        print_warning "No workflow runs on $branch."
+        print_warning "No Tests runs on $branch."
         confirm "Go on without CI results?" || exit 1
         return 0
     fi
@@ -135,7 +163,6 @@ run_checks() {
         echo "Running $check..."
         if ! bash -c "$check"; then
             print_error "$check failed."
-            restore_files
             exit 1
         fi
     done
@@ -175,7 +202,6 @@ current_version=$(cargo_version Cargo.toml)
 last_tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
 draft_file=$(mktemp "${TMPDIR:-/tmp}/airbud-release-draft.XXXXXX")
 new_changelog=$(mktemp "${TMPDIR:-/tmp}/airbud-release-changelog.XXXXXX")
-trap 'rm -f "$draft_file" "$new_changelog"' EXIT
 
 echo "Version in Cargo.toml: $current_version"
 if [ -z "$last_tag" ]; then
@@ -183,9 +209,9 @@ if [ -z "$last_tag" ]; then
     suggested=$current_version
 else
     echo "Last release tag: $last_tag"
-    subjects=$(git log --format=%s "$last_tag"..HEAD)
+    subjects=$(git log --no-merges --format=%s "$last_tag"..HEAD)
     breaking=0
-    if git log --format=%b "$last_tag"..HEAD | grep -q '^BREAKING CHANGE:'; then
+    if git log --format=%b "$last_tag"..HEAD | has_breaking_body; then
         breaking=1
     fi
     untyped=$(printf '%s\n' "$subjects" | untyped_subjects)
@@ -230,6 +256,7 @@ fi
 if [ "$is_rerelease" = false ]; then
     print_step "Step 2: Update Cargo.toml and CHANGELOG.md"
 
+    editing=true
     if [ "$new_version" != "$current_version" ]; then
         awk -v v="$new_version" '
             !done && /^version = / { print "version = \"" v "\""; done = 1; next }
@@ -238,30 +265,36 @@ if [ "$is_rerelease" = false ]; then
         print_success "Cargo.toml now says $new_version."
     fi
 
-    if ! release_changelog CHANGELOG.md "$new_version" "$(date +%Y-%m-%d)" "$draft_file" > "$new_changelog"; then
-        print_error "CHANGELOG.md has no '## [Unreleased]' heading."
-        restore_files
-        exit 1
+    if changelog_section CHANGELOG.md "$new_version" >/dev/null; then
+        print_warning "CHANGELOG.md already has a $new_version section. This run uses it as it is."
+    else
+        if ! release_changelog CHANGELOG.md "$new_version" "$(date +%Y-%m-%d)" "$draft_file" > "$new_changelog"; then
+            print_error "CHANGELOG.md has no '## [Unreleased]' heading."
+            exit 1
+        fi
+        cp "$new_changelog" CHANGELOG.md
     fi
-    cp "$new_changelog" CHANGELOG.md
     echo "Opening CHANGELOG.md. Edit the $new_version section, then save and close the editor."
-    "${VISUAL:-${EDITOR:-vi}}" CHANGELOG.md
+    # Like git, let the shell split the editor command, so "code --wait" works.
+    sh -c "${VISUAL:-${EDITOR:-vi}} \"\$1\"" sh CHANGELOG.md
     echo
     git --no-pager diff -- Cargo.toml CHANGELOG.md
     echo
-    if ! confirm "Go on with these changes?"; then
-        restore_files
-        print_warning "Stopped. Cargo.toml and CHANGELOG.md are as they were."
-        exit 1
-    fi
+    confirm "Go on with these changes?" || exit 1
 
     print_step "Step 3: Run the checks"
     run_checks
 
     print_step "Step 4: Commit"
     git add Cargo.toml Cargo.lock CHANGELOG.md
-    git commit -m "chore: Release $new_version"
-    print_success "Committed the release of $new_version."
+    if git diff --cached --quiet; then
+        print_success "Nothing new to commit. HEAD is already the release of $new_version."
+    else
+        git commit -m "chore: Release $new_version"
+        print_success "Committed the release of $new_version."
+    fi
+    editing=false
+    committed=true
 
     echo
     if confirm "Push $branch to origin?"; then
@@ -307,14 +340,13 @@ fi
 
 confirm "Create tag $tag_name?" || exit 1
 git tag "$tag_name"
+tag_created=true
 print_success "Created tag $tag_name."
 
 echo
-if ! confirm "Push the tag to origin? This starts the Release workflow."; then
-    print_warning "The tag exists only here. To push it later: git push origin $tag_name"
-    exit 0
-fi
+confirm "Push the tag to origin? This starts the Release workflow." || exit 0
 git push origin "$tag_name"
+tag_pushed=true
 print_success "Pushed tag $tag_name."
 
 print_step "Next steps"

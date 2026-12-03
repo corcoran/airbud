@@ -14,18 +14,23 @@ permissions:
 
 jobs:
   check-version:
-    name: Check the tag matches Cargo.toml
+    name: Check the tag matches Cargo.toml and CHANGELOG.md
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compare the tag with Cargo.toml
-        if: github.ref_type == 'tag'
+      # A manual run can pick a tag too. Only a pushed tag makes a release.
+      - name: Compare the tag with Cargo.toml and CHANGELOG.md
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           source scripts/release-lib.sh
           cargo=$(cargo_version Cargo.toml)
           if [ "${GITHUB_REF_NAME#v}" != "$cargo" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match version $cargo in Cargo.toml."
+            exit 1
+          fi
+          if ! changelog_section CHANGELOG.md "$cargo" > /dev/null; then
+            echo "::error::CHANGELOG.md has no section for $cargo."
             exit 1
           fi
 
@@ -174,7 +179,7 @@ jobs:
 
   release:
     name: Create draft release
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build-linux-x86, build-linux-arm, build-macos-intel, build-macos-arm]
     runs-on: ubuntu-latest
     permissions:
@@ -202,6 +207,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          fail_on_unmatched_files: true
           body_path: body.md
           files: |
             dist/airbud-linux-x86_64.tar.gz

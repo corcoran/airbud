@@ -91,6 +91,12 @@ After you install it, Homebrew shows where to copy the example config.
 
 The [releases page](https://github.com/corcoran/airbud/releases) has archives for Linux (x86_64, ARM64) and macOS (Intel, Apple Silicon). Each one holds the `airbud` binary, `config.yaml.example`, this README and the changelog. Extract it and copy `airbud` to a folder on your `PATH`, such as `/usr/local/bin`.
 
+The macOS binaries have no Apple signature. If macOS says it can't open `airbud`, remove the quarantine flag that the browser added:
+
+```bash
+xattr -d com.apple.quarantine /usr/local/bin/airbud
+```
+
 ### From source
 
 ```bash

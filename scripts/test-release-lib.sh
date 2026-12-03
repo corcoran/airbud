@@ -48,6 +48,25 @@ check "breaking body" major "$(printf 'fix: a\n' | bump_level 1)"
 check "unknown type" none "$(printf 'Feature: x\n' | bump_level 0)"
 check "no subjects" none "$(printf '' | bump_level 0)"
 
+# has_breaking_body: reads all of stdin, so a writer piping into it never
+# gets SIGPIPE, even with a long log after the match.
+filler=$(awk 'BEGIN { for (i = 0; i < 2000; i++) print "filler line number " i " of the commit bodies after the match" }')
+if printf 'body\nBREAKING CHANGE: drops x\n%s\n' "$filler" | has_breaking_body; then r=yes; else r=no; fi
+check "breaking body before 64 KB of text" yes "$r"
+if printf 'body\nnot a BREAKING CHANGE: here\n%s\n' "$filler" | has_breaking_body; then r=yes; else r=no; fi
+check "breaking text mid-line does not count" no "$r"
+if printf '' | has_breaking_body; then r=yes; else r=no; fi
+check "no bodies" no "$r"
+(
+    set -o pipefail
+    if { printf 'BREAKING CHANGE: x\n'; printf '%s\n' "$filler"; printf '%s\n' "$filler"; } | has_breaking_body; then
+        echo yes
+    else
+        echo no
+    fi
+) > "$tmp/pipefail-result"
+check "breaking body under pipefail" yes "$(cat "$tmp/pipefail-result")"
+
 # apply_bump
 check "0.x minor" 0.2.0 "$(apply_bump 0.1.0 minor)"
 check "0.x major" 0.2.0 "$(apply_bump 0.1.0 major)"
