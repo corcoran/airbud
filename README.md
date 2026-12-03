@@ -441,7 +441,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Roadmap
 
-Not planned: Airflow 3, backfills, marking runs success or failed.
+[PLAN.md](PLAN.md) lists the planned work. Not planned: backfills.
 
 ## Development
 
