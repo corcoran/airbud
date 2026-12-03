@@ -65,3 +65,24 @@ cargo test
 ```
 
 Commits are signed by the repo's git config. No `Co-Authored-By` lines. Never push.
+
+### Commits
+
+Every commit subject starts with a type, a colon and a space. A plain-English sentence follows, with a capital first letter: `feat: Add, edit and delete a connection with a, e and d`. `scripts/release.sh` reads these types to suggest the next version.
+
+| Type | Use | Version bump |
+|---|---|---|
+| `feat` | Something a user can now do or see | minor |
+| `fix` | A bug a user could hit | patch |
+| `perf` | Faster, same behavior | patch |
+| `docs` | README, demo docs, specs, comments | none on its own |
+| `test` | Tests only | none on its own |
+| `refactor` | A code change with the same behavior | none on its own |
+| `ci` | Workflows, release script | none on its own |
+| `chore` | Version bumps, dependencies, tooling | none on its own |
+
+`!` after the type (`feat!:`) or a `BREAKING CHANGE:` line in the body marks a breaking change. Below 1.0, a breaking change bumps the minor version. From 1.0 on, it bumps the major version.
+
+### Docs
+
+Write the README, `demo/README.md`, CHANGELOG.md and the release notes with the ste80-humanizer skill. Labels, headings, table cells and key names can stay short fragments. Code, commands, identifiers, config keys and quoted app text stay exactly as they are.
