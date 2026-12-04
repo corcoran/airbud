@@ -60,7 +60,7 @@ mod tests {
     fn web_paths_per_screen() {
         let list = Screen::DagList {
             selected: 0,
-            hide_paused: false,
+            filter: crate::logic::dag_list::ListFilter::default(),
         };
         assert_eq!(path_for(&list), "/home");
         let details = Screen::DagDetails {

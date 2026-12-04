@@ -1489,7 +1489,7 @@ mod tests {
             *m.nav.current(),
             Screen::DagList {
                 selected: 47,
-                hide_paused: false
+                filter: crate::logic::dag_list::ListFilter::default()
             }
         );
     }

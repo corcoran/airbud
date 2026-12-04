@@ -15,6 +15,13 @@ pub enum DagGroup {
     Matches,
 }
 
+/// The DAG list's `P` and `R` settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    pub hide_paused: bool,
+    pub only_running: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DagRow {
     pub dag_id: String,
@@ -102,8 +109,8 @@ pub fn broken_file_errors<'a>(
 
 /// Rows in display order. Empty groups are left out. `recent` holds each DAG's
 /// runs newest first. Paused DAGs are always in `Other`, and dropped from it
-/// when `hide_paused`. Broken files come first in `FailingNow`, and only when
-/// `show_broken_files`.
+/// when `filter.hide_paused`. Broken files come first in `FailingNow`, and only
+/// when `show_broken_files`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_rows(
     dags: &[Dag],
@@ -112,7 +119,7 @@ pub fn build_rows(
     import_errors: &[ImportError],
     remote_dags: Option<&str>,
     visible: &dyn Fn(&str) -> bool,
-    hide_paused: bool,
+    filter: ListFilter,
     show_broken_files: bool,
 ) -> Vec<(DagGroup, Vec<ListRow>)> {
     let files = import_files(import_errors);
@@ -122,7 +129,7 @@ pub fn build_rows(
         let failures = failures_24h.get(&dag.dag_id).copied().unwrap_or(0);
         let (group, slot) = if is_failing_now(dag, runs, &files) {
             (DagGroup::FailingNow, 0)
-        } else if dag.is_paused && hide_paused {
+        } else if dag.is_paused && filter.hide_paused {
             continue;
         } else if failures > 0 && !dag.is_paused {
             (DagGroup::RecoveredRecently, 1)
@@ -402,7 +409,10 @@ mod tests {
             errors,
             Some("/opt/airflow/dags"),
             &|_| true,
-            hide_paused,
+            ListFilter {
+                hide_paused,
+                ..ListFilter::default()
+            },
             show_broken_files,
         )
     }
@@ -642,7 +652,7 @@ mod tests {
             &[],
             None,
             &|id| id == "b",
-            false,
+            ListFilter::default(),
             true,
         );
         let groups: Vec<_> = groups

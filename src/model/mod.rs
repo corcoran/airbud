@@ -24,7 +24,7 @@ use crate::airflow::types::{
     XComEntry,
 };
 use crate::config::{Config, InstanceConfig, InstanceKind, SourceConfig};
-use crate::logic::dag_list::{DagGroup, ListRow, build_rows};
+use crate::logic::dag_list::{DagGroup, ListFilter, ListRow, build_rows};
 use crate::logic::dag_search::{RowMatch, rank};
 use crate::logic::failing::{broken_files, failing_dags};
 pub use crate::logic::failure::FailureLine;
@@ -693,7 +693,7 @@ impl Model {
             return 0;
         };
         let every = self
-            .rows_with(None, false, true)
+            .rows_with(None, ListFilter::default(), true)
             .into_iter()
             .flat_map(|(_, r)| r)
             .collect();
@@ -712,7 +712,7 @@ impl Model {
     fn rows_with(
         &self,
         tag: Option<&str>,
-        hide_paused: bool,
+        filter: ListFilter,
         show_broken: bool,
     ) -> Vec<(DagGroup, Vec<ListRow>)> {
         let Some(instance) = self.selected_instance() else {
@@ -726,7 +726,7 @@ impl Model {
             &instance.import_errors,
             instance.remote_dags.as_deref(),
             &|id| tag.is_none_or(|tag| index.has(id, tag)),
-            hide_paused,
+            filter,
             show_broken,
         );
         for row in groups.iter_mut().flat_map(|(_, rows)| rows) {
@@ -1499,7 +1499,7 @@ mod tests {
         assert_eq!(m.hidden_dag_matches(), 3);
 
         m.tags.filter = None;
-        *m.nav.list_mut().1 = true;
+        m.nav.list_mut().1.hide_paused = true;
         m.ui.dag_search.text = "sync".into();
         assert_eq!(m.dag_row_total(), 3);
         assert_eq!(m.dag_matches().map(|f| f.len()), Some(0));

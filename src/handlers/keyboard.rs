@@ -272,8 +272,8 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('T') if list_active => open_tag_editor(model),
         KeyCode::Char('P') if list_active => {
             model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
-            let (_, hide_paused) = model.nav.list_mut();
-            *hide_paused = !*hide_paused;
+            let (_, filter) = model.nav.list_mut();
+            filter.hide_paused = !filter.hide_paused;
         }
         KeyCode::Left if in_details => move_in_grid(model, GridMove::Older),
         KeyCode::Right if in_details => move_in_grid(model, GridMove::Newer),
@@ -745,6 +745,7 @@ fn toggle_time_zone(model: &mut Model) {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::logic::dag_list::ListFilter;
     use crate::model::{InstanceStatus, Screen, WorkerCommand};
     use crate::services::instance::Request;
     use crossterm::event::KeyModifiers;
@@ -759,7 +760,10 @@ mod tests {
     fn list_screen(selected: usize, hide_paused: bool) -> Screen {
         Screen::DagList {
             selected,
-            hide_paused,
+            filter: ListFilter {
+                hide_paused,
+                ..ListFilter::default()
+            },
         }
     }
 
@@ -1997,10 +2001,19 @@ mod tests {
         press(&mut m, KeyCode::Char('G'));
         assert_eq!(cursor(&m), (3, Some("p".to_string())));
         press(&mut m, KeyCode::Char('P'));
-        assert_eq!(m.nav.list(), (2, true));
+        assert_eq!(
+            m.nav.list(),
+            (
+                2,
+                ListFilter {
+                    hide_paused: true,
+                    only_running: false
+                }
+            )
+        );
         assert_eq!(m.selected_dag_id().as_deref(), Some("a3"));
         press(&mut m, KeyCode::Char('P'));
-        assert!(!m.nav.list().1);
+        assert!(!m.nav.list().1.hide_paused);
     }
 
     #[test]

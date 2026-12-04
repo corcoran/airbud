@@ -72,7 +72,7 @@ mod tests {
     fn list() -> Screen {
         Screen::DagList {
             selected: 0,
-            hide_paused: false,
+            filter: crate::logic::dag_list::ListFilter::default(),
         }
     }
 

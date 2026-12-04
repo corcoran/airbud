@@ -1,6 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::airflow::client::TiKey;
+use crate::logic::dag_list::ListFilter;
 
 /// A move of the details grid's cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +38,7 @@ impl GridCursor {
 pub enum Screen {
     DagList {
         selected: usize,
-        hide_paused: bool,
+        filter: ListFilter,
     },
     DagDetails {
         dag_id: String,
@@ -165,7 +166,7 @@ impl Nav {
             stacks: [
                 vec![Screen::DagList {
                     selected: 0,
-                    hide_paused: false,
+                    filter: ListFilter::default(),
                 }],
                 vec![Screen::Today {
                     start: DateTime::UNIX_EPOCH,
@@ -299,23 +300,17 @@ impl Nav {
             .expect("each stack holds its root screen")
     }
 
-    /// The DAG list's cursor and paused filter, whichever tab is active.
-    pub fn list(&self) -> (usize, bool) {
+    /// The DAG list's cursor and filter, whichever tab is active.
+    pub fn list(&self) -> (usize, ListFilter) {
         match self.stacks[Tab::Dags.index()].first() {
-            Some(Screen::DagList {
-                selected,
-                hide_paused,
-            }) => (*selected, *hide_paused),
+            Some(Screen::DagList { selected, filter }) => (*selected, *filter),
             _ => unreachable!("the DAGs root is the DAG list"),
         }
     }
 
-    pub fn list_mut(&mut self) -> (&mut usize, &mut bool) {
+    pub fn list_mut(&mut self) -> (&mut usize, &mut ListFilter) {
         match self.stacks[Tab::Dags.index()].first_mut() {
-            Some(Screen::DagList {
-                selected,
-                hide_paused,
-            }) => (selected, hide_paused),
+            Some(Screen::DagList { selected, filter }) => (selected, filter),
             _ => unreachable!("the DAGs root is the DAG list"),
         }
     }
@@ -393,14 +388,17 @@ mod tests {
         let mut nav = Nav::new();
         *nav.list_mut().0 = 3;
         nav.set_tab(Tab::Connections);
-        assert_eq!(nav.list(), (3, false));
-        *nav.list_mut().1 = true;
+        assert_eq!(nav.list(), (3, ListFilter::default()));
+        nav.list_mut().1.hide_paused = true;
         nav.set_tab(Tab::Dags);
         assert_eq!(
             *nav.base(),
             Screen::DagList {
                 selected: 3,
-                hide_paused: true
+                filter: ListFilter {
+                    hide_paused: true,
+                    only_running: false
+                }
             }
         );
     }
