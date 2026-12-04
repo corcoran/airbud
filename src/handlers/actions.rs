@@ -253,11 +253,12 @@ pub(crate) fn placed(model: &Model, instance: usize, text: String) -> String {
     }
 }
 
-/// Closes an open pause or clear dialog for this DAG on this instance.
+/// Closes an open pause, clear or mark dialog for this DAG on this instance.
 pub(crate) fn close_dialog(model: &mut Model, instance: usize, dag_id: &str) {
     let open = match &model.ui.dialog {
         Some(Dialog::Pause(d)) => d.instance == instance && d.dag_id == dag_id,
         Some(Dialog::Clear(d)) => d.instance == instance && d.dag_id == dag_id,
+        Some(Dialog::Mark(d)) => d.instance == instance && d.dag_id == dag_id,
         _ => false,
     };
     if open {

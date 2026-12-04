@@ -55,6 +55,7 @@ pub fn render_dialog(f: &mut Frame, area: Rect, dialog: &Dialog) {
         Dialog::Pause(d) => render_pause(f, area, d),
         Dialog::Trigger(t) => render_trigger(f, area, t),
         Dialog::Clear(d) => render_clear(f, area, d),
+        Dialog::Mark(d) => render_mark(f, area, d),
         Dialog::VariableEdit(d) => crate::ui::variable_dialogs::render_variable_edit(f, area, d),
         Dialog::VariableDelete(d) => {
             crate::ui::variable_dialogs::render_variable_delete(f, area, d);
@@ -284,6 +285,17 @@ pub fn clear_hint(d: &ClearDialog) -> &'static str {
     }
 }
 
+/// The mark dialog's bottom hint. The keys box shows it too, trimmed.
+pub fn mark_hint(d: &crate::model::ui::MarkDialog) -> &'static str {
+    if d.sending {
+        " Esc hides this "
+    } else if d.production {
+        " 1-2 choose   y mark   any other key cancels "
+    } else {
+        " 1-2 choose   y or ⏎ mark   Esc cancel "
+    }
+}
+
 /// The trigger form's bottom hint for its stage.
 pub fn trigger_hint(t: &TriggerForm) -> &'static str {
     match t.stage {
@@ -423,6 +435,20 @@ pub(super) fn around(
     out
 }
 
+/// `line`, or its start ending in `…` when it needs more than `room` rows. The
+/// cut text keeps the line's style, not its spans' own.
+fn cut_to(line: Line<'static>, room: usize, rows_of: &impl Fn(&Line) -> usize) -> Line<'static> {
+    if rows_of(&line) <= room {
+        return line;
+    }
+    let mut text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    while !text.is_empty() && rows_of(&Line::from(format!("{text}…"))) > room {
+        text.pop();
+    }
+    text.push('…');
+    Line::from(text).style(line.style)
+}
+
 /// `lines` from `scroll` on, as many as fit in `budget` rows, with a gray line
 /// that says how many are left and that ↑↓ scroll. The window never runs past
 /// the end.
@@ -436,6 +462,10 @@ pub(super) fn scrolled(
         return lines;
     }
     let room = budget.saturating_sub(1).max(1);
+    let lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .map(|l| cut_to(l, room, &rows_of))
+        .collect();
     let mut last_start = lines.len();
     let mut used = 0;
     while last_start > 0 && used + rows_of(&lines[last_start - 1]) <= room {
@@ -703,6 +733,219 @@ fn render_clear(f: &mut Frame, area: Rect, d: &ClearDialog) {
     let rows: usize = lines.iter().map(rows_of).sum();
     let rect = centered(area, width, rows.min(room) + 2);
     let mut block = frame(&format!("Clear on {name}"), clear_hint(d));
+    if d.production {
+        block = block
+            .border_style(theme::PRODUCTION)
+            .title_style(theme::PRODUCTION);
+    }
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        rect,
+    );
+}
+
+/// `line` cut at spaces into pieces at most `width` columns wide, each with
+/// the line's style. A word wider than `width` is cut anywhere.
+fn one_row_each(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let columns = |c: char| Span::raw(c.to_string()).width();
+    let mut rest: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    loop {
+        let mut used = 0;
+        let mut fit = 0;
+        while fit < rest.len() && (fit == 0 || used + columns(rest[fit]) <= width) {
+            used += columns(rest[fit]);
+            fit += 1;
+        }
+        if fit == rest.len() {
+            break;
+        }
+        let cut = if rest[fit] == ' ' {
+            fit
+        } else {
+            rest[..fit]
+                .iter()
+                .rposition(|c| *c == ' ')
+                .filter(|at| *at > 0)
+                .unwrap_or(fit)
+        };
+        let head: String = rest[..cut].iter().collect();
+        out.push(Line::from(head).style(line.style));
+        rest.drain(..cut);
+        while rest.first() == Some(&' ') {
+            rest.remove(0);
+        }
+    }
+    out.push(Line::from(rest.into_iter().collect::<String>()).style(line.style));
+    out
+}
+
+/// The mark dialog: what it marks, the two choices, then what changes. The
+/// rows scroll when they don't fit; the notes and the hint stay. On a terminal
+/// too short for that, everything under the header scrolls, notes included.
+fn render_mark(f: &mut Frame, area: Rect, d: &crate::model::ui::MarkDialog) {
+    use crate::logic::mark::{CHOICES, run_notes, task_notes};
+    use crate::model::ui::{MarkRows, MarkTarget};
+    let name = if d.production {
+        d.instance_name.to_uppercase()
+    } else {
+        d.instance_name.clone()
+    };
+    let choice = CHOICES[d.choice.min(CHOICES.len() - 1)];
+    let mut header = format!(" {} · run {}", d.dag_id, d.run_label);
+    match &d.target {
+        MarkTarget::Task {
+            task_id,
+            map_index,
+            state,
+        } => {
+            header.push_str(&format!(" · {task_id}"));
+            if let Some(i) = map_index {
+                header.push_str(&format!(" [{i}]"));
+            }
+            if let Some(s) = state.as_ref().and_then(|s| s.as_str()) {
+                header.push_str(&format!(" ({s})"));
+            }
+        }
+        MarkTarget::Run => header.push_str(&format!(" ({})", d.run_state.as_str())),
+    }
+    let mut top = vec![Line::from(header), Line::default()];
+    for (i, c) in CHOICES.iter().enumerate() {
+        let mark = if i == d.choice { "▸" } else { " " };
+        top.push(Line::from(format!(" {mark} {}  {}", i + 1, c.as_str())));
+    }
+    top.push(Line::default());
+    let mut list: Vec<Line<'static>> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let counted = |task: &str, count: usize| match count {
+        1 => task.to_string(),
+        n => format!("{task} ×{n}"),
+    };
+    match &d.rows {
+        MarkRows::Asking => top.push(Line::from(" Asking Airflow…")),
+        MarkRows::Failed(why) => top.push(Line::styled(format!(" {why}"), theme::ERROR)),
+        MarkRows::Task(reruns) => {
+            let state = match &d.target {
+                MarkTarget::Task { state, .. } => state.as_ref(),
+                MarkTarget::Run => None,
+            };
+            notes = task_notes(state, choice, &d.run_state, reruns).0;
+            if !reruns.here.is_empty() {
+                top.push(Line::from(" Airflow will run these again:"));
+                let name_w = reruns
+                    .here
+                    .iter()
+                    .map(|r| counted(&r.task_id, r.count).chars().count())
+                    .max()
+                    .unwrap_or(0);
+                for r in &reruns.here {
+                    let state = r.state.as_ref().and_then(|s| s.as_str()).unwrap_or("");
+                    list.push(Line::from(format!(
+                        "   {:<name_w$}  {state}",
+                        counted(&r.task_id, r.count)
+                    )));
+                }
+            }
+            if !reruns.other_dags.is_empty() {
+                if reruns.here.is_empty() {
+                    top.push(Line::from(" And these failed tasks in other DAGs:"));
+                } else {
+                    list.push(Line::default());
+                    list.push(Line::from(" And these failed tasks in other DAGs:"));
+                }
+                for o in &reruns.other_dags {
+                    list.push(Line::styled(
+                        format!("   {} · {} · {}", o.dag_id, o.task_id, o.run_label),
+                        theme::ERROR,
+                    ));
+                }
+            }
+        }
+        MarkRows::Run(change) => {
+            notes = run_notes(&d.run_state, choice, change).0;
+            if !change.rows.is_empty() && !notes.is_empty() {
+                top.push(Line::from(format!(" {}", notes.remove(0))));
+            }
+            let name_w = change
+                .rows
+                .iter()
+                .map(|r| counted(&r.task_id, r.count).chars().count())
+                .max()
+                .unwrap_or(0);
+            for r in &change.rows {
+                let stopped = if r.stopped { " (stopped)" } else { "" };
+                list.push(Line::from(format!(
+                    "   {:<name_w$}  {} → {}{stopped}",
+                    counted(&r.task_id, r.count),
+                    r.from,
+                    r.to.as_str().unwrap_or("")
+                )));
+            }
+        }
+    }
+    let mut bottom = Vec::new();
+    if !notes.is_empty() {
+        bottom.push(Line::default());
+        bottom.extend(notes.iter().map(|n| Line::from(format!(" {n}"))));
+    }
+    if d.sending {
+        bottom.push(Line::default());
+        bottom.push(Line::from(" Sending…"));
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 80).min(area.width);
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    // Each line is cut to the width first, so one line is one row.
+    let cut = |lines: Vec<Line<'static>>| -> Vec<Line<'static>> {
+        lines
+            .into_iter()
+            .flat_map(|l| one_row_each(l, inner))
+            .collect()
+    };
+    let (top, list, bottom) = (cut(top), cut(list), cut(bottom));
+    // `centered` keeps a dialog two rows short of the screen; two more are its borders
+    let room = usize::from(area.height.saturating_sub(4)).max(1);
+    let fixed = top.len() + bottom.len();
+    let list_budget = room.saturating_sub(fixed);
+    let mut lines;
+    let rect;
+    if fixed + list.len() <= room || (!list.is_empty() && list_budget >= 2) {
+        lines = top;
+        lines.extend(scrolled(list, d.scroll, list_budget, |_| 1));
+        lines.extend(bottom);
+        rect = centered(area, width, lines.len().min(room) + 2);
+    } else {
+        // Too short for the list to scroll on its own. The dialog takes the
+        // whole height. The header stays; the rest scrolls as one block.
+        let room = usize::from(area.height.saturating_sub(2)).max(1);
+        let mut top = top;
+        let head_len = top.iter().position(|l| l.width() == 0).unwrap_or(1);
+        let mut body = top.split_off(head_len);
+        body.extend(list);
+        body.extend(bottom);
+        let pinned = room >= head_len + 2;
+        if pinned {
+            lines = top;
+        } else {
+            lines = Vec::new();
+            body.splice(0..0, top);
+        }
+        let budget = room - lines.len();
+        lines.extend(scrolled(body, d.scroll, budget, |_| 1));
+        let height = u16::try_from(lines.len() + 2)
+            .unwrap_or(u16::MAX)
+            .min(area.height);
+        rect = Rect {
+            x: area.x + area.width.saturating_sub(width) / 2,
+            y: area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        };
+    }
+    let mut block = frame(&format!("Mark on {name}"), mark_hint(d));
     if d.production {
         block = block
             .border_style(theme::PRODUCTION)
@@ -1150,6 +1393,357 @@ mod tests {
         let end = with_clear(d, |c| c.scroll = 1000);
         let out = render_to_string(110, 20, |f| render_dialog(f, f.area(), &end));
         assert!(out.contains("task_29"), "{out}");
+    }
+
+    fn mark_dialog(production: bool, rows: crate::model::ui::MarkRows) -> Dialog {
+        use crate::airflow::types::{RunState, TiState};
+        use crate::model::ui::MarkTarget;
+        Dialog::Mark(crate::model::ui::MarkDialog {
+            instance: 0,
+            instance_name: if production { "demo-prod" } else { "demo" }.into(),
+            production,
+            dag_id: "write_mark".into(),
+            run_id: "r1".into(),
+            run_label: "12-01 06:00".into(),
+            run_state: RunState::Failed,
+            target: MarkTarget::Task {
+                task_id: "load".into(),
+                map_index: None,
+                state: Some(TiState::Failed),
+            },
+            choice: 0,
+            rows,
+            scroll: 0,
+            sending: false,
+        })
+    }
+
+    fn with_mark(mut d: Dialog, change: impl FnOnce(&mut crate::model::ui::MarkDialog)) -> Dialog {
+        if let Dialog::Mark(m) = &mut d {
+            change(m);
+        }
+        d
+    }
+
+    fn reruns() -> crate::logic::mark::Reruns {
+        use crate::airflow::types::TiState;
+        crate::logic::mark::Reruns {
+            here: vec![preview_row("publish", 1, Some(TiState::Queued), None)],
+            other_dags: vec![crate::logic::mark::OtherDagRow {
+                dag_id: "write_mark_linked".into(),
+                task_id: "wait".into(),
+                run_label: "12-01 06:00".into(),
+            }],
+            run_differs: false,
+        }
+    }
+
+    #[test]
+    fn the_task_mark_dialog_shows_reruns_other_dags_and_notes() {
+        use crate::model::ui::MarkRows;
+        let d = mark_dialog(false, MarkRows::Task(reruns()));
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "Mark on demo",
+            "write_mark · run 12-01 06:00 · load (failed)",
+            "▸ 1  success",
+            "  2  failed",
+            "Airflow will run these again:",
+            "publish",
+            "And these failed tasks in other DAGs:",
+            "write_mark_linked · wait · 12-01 06:00",
+            "Finished runs among these go back to queued.",
+            "1-2 choose   y or ⏎ mark   Esc cancel",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+        let (x, y) = find(&b, "write_mark_linked · wait");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let mapped = with_mark(d, |m| {
+            m.target = crate::model::ui::MarkTarget::Task {
+                task_id: "fan".into(),
+                map_index: Some(2),
+                state: None,
+            };
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &mapped));
+        assert!(
+            out.contains("write_mark · run 12-01 06:00 · fan [2]"),
+            "{out}"
+        );
+        assert!(!out.contains("fan [2] ("), "{out}");
+    }
+
+    #[test]
+    fn the_run_mark_dialog_shows_changes_and_no_state() {
+        use crate::airflow::types::TiState;
+        use crate::model::ui::{MarkRows, MarkTarget};
+        let change = crate::logic::mark::RunChange {
+            rows: vec![
+                crate::logic::mark::RunRow {
+                    task_id: "load".into(),
+                    count: 1,
+                    from: "running".into(),
+                    to: TiState::Failed,
+                    stopped: true,
+                },
+                crate::logic::mark::RunRow {
+                    task_id: "fan".into(),
+                    count: 3,
+                    from: "2 success, 1 running".into(),
+                    to: TiState::Failed,
+                    stopped: false,
+                },
+            ],
+            no_state: vec!["report".into()],
+        };
+        let d = with_mark(mark_dialog(false, MarkRows::Run(change)), |m| {
+            m.target = MarkTarget::Run;
+            m.choice = 1;
+        });
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "write_mark · run 12-01 06:00 (failed)",
+            "The run becomes failed. These tasks change:",
+            "running → failed (stopped)",
+            "fan ×3",
+            "2 success, 1 running → failed",
+            "report has no state and never runs.",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+        let heading = out.find("The run becomes").unwrap();
+        let first = out.find("running → failed").unwrap();
+        let note = out.find("report has no state").unwrap();
+        assert!(heading < first && first < note, "{out}");
+    }
+
+    #[test]
+    fn the_production_mark_dialog_is_red_and_names_the_instance_in_capitals() {
+        let d = mark_dialog(true, crate::model::ui::MarkRows::Asking);
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(110, 30, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("Mark on DEMO-PROD"), "{out}");
+        assert!(
+            out.contains("1-2 choose   y mark   any other key cancels"),
+            "{out}"
+        );
+        let (x, y) = find(&b, "┌");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let (x, y) = find(&b, "Mark on DEMO-PROD");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+    }
+
+    #[test]
+    fn a_mark_dialog_says_asking_failed_and_sending() {
+        use crate::model::ui::MarkRows;
+        let draw = |d: &Dialog| render_to_string(110, 30, |f| render_dialog(f, f.area(), d));
+        assert!(draw(&mark_dialog(false, MarkRows::Asking)).contains("Asking Airflow…"));
+        let failed = mark_dialog(
+            false,
+            MarkRows::Failed("Couldn't get the mark preview from Airflow: timed out.".into()),
+        );
+        let b = render_to_buffer(110, 30, |f| render_dialog(f, f.area(), &failed));
+        let (x, y) = find(&b, "Couldn't get the mark preview");
+        assert_eq!(b[(x, y)].fg, Color::Red);
+        let sending = with_mark(mark_dialog(false, MarkRows::Asking), |m| m.sending = true);
+        let out = draw(&sending);
+        assert!(
+            out.contains("Sending…") && out.contains("Esc hides this"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_long_mark_list_scrolls_and_keeps_the_notes() {
+        use crate::model::ui::MarkRows;
+        let mut r = reruns();
+        r.here = (0..30)
+            .map(|i| preview_row(&format!("task_{i:02}"), 1, None, None))
+            .collect();
+        let d = mark_dialog(false, MarkRows::Task(r));
+        let out = render_to_string(110, 20, |f| render_dialog(f, f.area(), &d));
+        assert!(out.contains("more lines · ↑↓ scroll"), "{out}");
+        assert!(out.contains("1-2 choose   y or ⏎ mark"), "{out}");
+        assert!(out.contains("Finished runs among these"), "{out}");
+        assert!(!out.contains("task_29"), "{out}");
+    }
+
+    #[test]
+    fn a_short_terminal_scrolls_every_line_of_the_mark_dialog_into_view() {
+        use crate::model::ui::MarkRows;
+        let mut r = reruns();
+        r.run_differs = true;
+        r.other_dags = (0..4)
+            .map(|i| crate::logic::mark::OtherDagRow {
+                dag_id: "other_dag".into(),
+                task_id: format!("wait_{i}"),
+                run_label: "12-01 06:00".into(),
+            })
+            .collect();
+        let mut d = mark_dialog(false, MarkRows::Task(r));
+        // 45x12 is the whole screen; 45x5 is the room the DAG view leaves at that size.
+        for height in [12, 5] {
+            let mut seen = String::new();
+            for step in 0..40 {
+                if let Dialog::Mark(m) = &mut d {
+                    m.scroll = step;
+                }
+                let out = render_to_string(45, 12, |f| {
+                    let area = Rect::new(0, 12 - height, 45, height);
+                    render_dialog(f, area, &d)
+                });
+                assert!(out.contains("1-2 choose"), "hint kept:\n{out}");
+                assert!(out.contains("more lines"), "no indicator:\n{out}");
+                if height == 12 {
+                    assert!(out.contains("write_mark · run"), "header pinned:\n{out}");
+                }
+                seen.push_str(&out);
+            }
+            for text in [
+                "write_mark · run",
+                "wait_0",
+                "wait_1",
+                "wait_2",
+                "wait_3",
+                "publish",
+                "Finished runs among",
+                "queued.",
+                "The DAG's tasks changed",
+                "match.",
+            ] {
+                assert!(
+                    seen.contains(text),
+                    "{text:?} never on screen at height {height}:\n{seen}"
+                );
+            }
+        }
+    }
+
+    /// Every word of `wanted` shows up on some frame while scrolling down.
+    fn sweep(d: &mut Dialog, wanted: &[String], what: &str) {
+        let mut missing = Vec::new();
+        for width in [45u16, 80] {
+            for height in 4..=40u16 {
+                let mut seen = String::new();
+                for step in 0..80 {
+                    if let Dialog::Mark(m) = d {
+                        m.scroll = step;
+                    }
+                    seen.push_str(&render_to_string(width, height, |f| {
+                        render_dialog(f, f.area(), d)
+                    }));
+                }
+                for line in wanted {
+                    for word in line.split_whitespace() {
+                        if !seen.contains(word) {
+                            missing.push(format!("{what} {width}x{height}: {word:?} of {line:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{:#?}",
+            &missing[..missing.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn every_row_and_note_of_the_task_dialog_scrolls_into_view_at_any_height() {
+        use crate::model::ui::MarkRows;
+        let mut r = reruns();
+        r.run_differs = true;
+        r.other_dags = (0..3)
+            .map(|i| crate::logic::mark::OtherDagRow {
+                dag_id: "write_mark_linked".into(),
+                task_id: format!("wait_{i}"),
+                run_label: if i == 2 {
+                    format!("manual__2026-12-0{i}T06:00:00+00:00")
+                } else {
+                    "12-01 06:00".into()
+                },
+            })
+            .collect();
+        let rows: Vec<String> = r
+            .other_dags
+            .iter()
+            .map(|o| format!("{} · {} · {}", o.dag_id, o.task_id, o.run_label))
+            .collect();
+        let mut wanted = rows;
+        wanted.push("And these failed tasks in other DAGs:".into());
+        wanted.push("Finished runs among these go back to queued.".into());
+        wanted.push(
+            "The DAG's tasks changed since this run. Airflow also adds or removes task instances in this run to match. Added ones run if the run goes back to queued."
+                .into(),
+        );
+        let mut d = mark_dialog(false, MarkRows::Task(r));
+        sweep(&mut d, &wanted, "task");
+    }
+
+    #[test]
+    fn every_row_of_the_run_dialog_scrolls_into_view_at_any_height() {
+        use crate::airflow::types::TiState;
+        use crate::model::ui::{MarkRows, MarkTarget};
+        let change = crate::logic::mark::RunChange {
+            rows: (0..4)
+                .map(|i| crate::logic::mark::RunRow {
+                    task_id: format!("a_long_task_name_{i}"),
+                    count: 12,
+                    from: "6 success, 3 running, 3 up_for_retry".into(),
+                    to: TiState::Failed,
+                    stopped: true,
+                })
+                .collect(),
+            no_state: vec!["report".into(), "notify".into()],
+        };
+        let wanted: Vec<String> = (0..4)
+            .map(|i| format!("a_long_task_name_{i} ×12 6 success, 3 running, 3 up_for_retry → failed (stopped)"))
+            .chain([
+                "The run becomes failed. These tasks change:".to_string(),
+                "report and notify have no state and never run.".to_string(),
+            ])
+            .collect();
+        let mut d = with_mark(mark_dialog(false, MarkRows::Run(change)), |m| {
+            m.target = MarkTarget::Run;
+            m.choice = 1;
+        });
+        sweep(&mut d, &wanted, "run");
+    }
+
+    #[test]
+    fn a_cut_line_ends_with_an_ellipsis() {
+        let line = Line::from("y".repeat(30));
+        let rows_of = |l: &Line| l.width().max(1).div_ceil(10);
+        let cut = cut_to(line, 2, &rows_of);
+        let text = cut.to_string();
+        assert!(text.ends_with('…') && rows_of(&cut) <= 2, "{text:?}");
+        let fits = cut_to(Line::from("short"), 2, &rows_of);
+        assert_eq!(fits.to_string(), "short");
+    }
+
+    #[test]
+    fn scrolled_shows_a_line_taller_than_the_room_cut_to_it() {
+        let lines: Vec<Line<'static>> = ["one", "two", "x".repeat(25).leak(), "four"]
+            .into_iter()
+            .map(Line::from)
+            .collect();
+        let rows_of = |l: &Line| l.width().max(1).div_ceil(10);
+        let seen = |scroll| {
+            scrolled(lines.clone(), scroll, 3, rows_of)
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+        };
+        let all: Vec<String> = (0..6).flat_map(seen).collect();
+        assert!(all.iter().any(|l| l.starts_with("xxxxx")), "{all:?}");
+        assert!(all.iter().any(|l| l == "four"), "{all:?}");
+        assert!(
+            all.iter().all(|l| !l.starts_with('x') || l.len() < 25),
+            "{all:?}"
+        );
     }
 
     #[test]

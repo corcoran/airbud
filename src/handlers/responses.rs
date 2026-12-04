@@ -68,9 +68,25 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
-        ResponseBody::MarkedTask { .. }
-        | ResponseBody::MarkedRun { .. }
-        | ResponseBody::MarkPreview { .. } => return,
+        ResponseBody::MarkedTask { dag_id, mark } => {
+            crate::handlers::mark::marked_task(model, r.instance, &dag_id, &mark);
+            return;
+        }
+        ResponseBody::MarkedRun { dag_id, run, state } => {
+            crate::handlers::mark::marked_run(model, r.instance, &dag_id, &run.dag_run_id, state);
+            return;
+        }
+        ResponseBody::MarkPreview {
+            dag_id,
+            run_id,
+            task_id,
+            tis,
+        } => {
+            crate::handlers::mark::preview_arrived(
+                model, r.instance, &dag_id, &run_id, &task_id, &tis,
+            );
+            return;
+        }
         ResponseBody::ItemWritten { item, key, write } => {
             crate::handlers::item_writes::written(model, r.instance, item, &key, write);
             return;
@@ -98,6 +114,12 @@ pub fn apply(model: &mut Model, r: Response) {
         && matches!(request, RequestKey::ClearPreview { .. })
     {
         crate::handlers::clear::preview_failed(model, r.instance, request, error);
+        return;
+    }
+    if let ResponseBody::Error { request, error } = &r.body
+        && matches!(request, RequestKey::MarkPreview { .. })
+    {
+        crate::handlers::mark::preview_failed(model, r.instance, request, error);
         return;
     }
     // A write's failure is its own toast. It never reaches the banner or `stale`.

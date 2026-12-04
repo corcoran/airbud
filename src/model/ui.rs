@@ -81,6 +81,7 @@ pub enum Dialog {
     Pause(PauseDialog),
     Trigger(TriggerForm),
     Clear(ClearDialog),
+    Mark(MarkDialog),
     VariableEdit(VariableDialog),
     VariableDelete(VariableDelete),
     ConnectionEdit(ConnectionDialog),
@@ -292,6 +293,54 @@ pub struct ClearDialog {
     /// How far the task list is scrolled, in lines.
     pub scroll: usize,
     /// The clear has gone out. Only Esc works, and it only hides the dialog.
+    pub sending: bool,
+}
+
+/// What a mark sets state on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkTarget {
+    /// One task, or one mapped instance when `map_index` is set. `state` is
+    /// its state in the grid, `None` when the run's task instances aren't loaded.
+    Task {
+        task_id: String,
+        map_index: Option<i64>,
+        state: Option<crate::airflow::types::TiState>,
+    },
+    Run,
+}
+
+/// What the mark dialog shows under its choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkRows {
+    /// The dry run is in flight.
+    Asking,
+    /// What a task mark would run again.
+    Task(crate::logic::mark::Reruns),
+    /// What a run mark would change, worked out from the grid.
+    Run(crate::logic::mark::RunChange),
+    /// Why there is no list.
+    Failed(String),
+}
+
+/// Sets a task, a mapped instance or a run to success or failed, after a
+/// preview of what changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkDialog {
+    pub instance: usize,
+    pub instance_name: String,
+    pub production: bool,
+    pub dag_id: String,
+    pub run_id: String,
+    /// The run's logical date as `MM-DD HH:MM` in the display zone, or its id.
+    pub run_label: String,
+    pub run_state: crate::airflow::types::RunState,
+    pub target: MarkTarget,
+    /// Index into `logic::mark::CHOICES`.
+    pub choice: usize,
+    pub rows: MarkRows,
+    /// How far the list is scrolled, in lines.
+    pub scroll: usize,
+    /// The mark has gone out. Only Esc works, and it only hides the dialog.
     pub sending: bool,
 }
 

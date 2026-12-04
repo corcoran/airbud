@@ -481,6 +481,7 @@ fn confirm_step(model: &Model) -> Option<u8> {
     match &model.ui.dialog {
         Some(Dialog::Pause(d)) if !d.sending => Some(1),
         Some(Dialog::Clear(d)) if !d.sending => Some(4),
+        Some(Dialog::Mark(d)) if !d.sending => Some(11 + d.choice as u8),
         Some(Dialog::VariableDelete(d)) if !d.sending => Some(7),
         Some(Dialog::ConnectionDelete(d)) if d.opened.is_some() && !d.sending => Some(10),
         Some(Dialog::Trigger(f)) => match f.stage {
@@ -1130,6 +1131,112 @@ mod tests {
                     m.ui.dialog
                 );
                 assert_eq!(real_clears(&m), 0);
+            }
+        }
+
+        /// `on_a_run`, with the run's task instances loaded so `m` opens.
+        fn on_a_loaded_run(production: bool) -> Model {
+            on_a_run_whose_task_is(production, "failed")
+        }
+
+        fn on_a_run_whose_task_is(production: bool, task_state: &str) -> Model {
+            let mut m = on_a_run(production);
+            apply(
+                &mut m,
+                Response {
+                    instance: 0,
+                    body: ResponseBody::GridTis {
+                        dag_id: "d0".into(),
+                        tis: vec![
+                            serde_json::from_value(serde_json::json!({
+                                "dag_id": "d0", "dag_run_id": "r1", "task_id": "t",
+                                "map_index": -1, "state": task_state, "try_number": 1,
+                            }))
+                            .unwrap(),
+                        ],
+                    },
+                },
+            );
+            let state = m.instances[0].details.get_mut("d0").unwrap();
+            state.order = vec!["t".to_string()];
+            state.tasks = vec![
+                serde_json::from_value(serde_json::json!({
+                    "task_id": "t", "downstream_task_ids": [],
+                }))
+                .unwrap(),
+            ];
+            m.outbox.clear();
+            m
+        }
+
+        fn real_marks(m: &Model) -> usize {
+            m.outbox
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        WorkerCommand::Send {
+                            request: crate::services::instance::Request::MarkTask { .. }
+                                | crate::services::instance::Request::MarkRun { .. },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+
+        #[test]
+        fn keys_typed_ahead_of_the_mark_dialog_are_dropped() {
+            for production in [true, false] {
+                let mut m = on_a_loaded_run(production);
+                let mut rest = VecDeque::from([
+                    Event::Key(key(KeyCode::Char('y'))),
+                    Event::Key(key(KeyCode::Enter)),
+                ]);
+                run(&mut m, key(KeyCode::Char('m')), &mut rest);
+                assert!(
+                    matches!(&m.ui.dialog, Some(crate::model::Dialog::Mark(d)) if !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert!(rest.is_empty(), "the waiting events are dropped");
+                assert_eq!(real_marks(&m), 0);
+            }
+        }
+
+        #[test]
+        fn a_choice_key_typed_ahead_never_confirms_the_rows_it_brings_up() {
+            for production in [true, false] {
+                let mut m = on_a_run_whose_task_is(production, "queued");
+                handle_key(&mut m, key(KeyCode::Char('m')));
+                let Some(crate::model::Dialog::Mark(d)) = &m.ui.dialog else {
+                    panic!("{:?}", m.ui.dialog)
+                };
+                assert_eq!(d.choice, 0);
+                let mut rest = VecDeque::from([Event::Key(key(KeyCode::Char('y')))]);
+                run(&mut m, key(KeyCode::Char('2')), &mut rest);
+                assert!(
+                    matches!(&m.ui.dialog, Some(crate::model::Dialog::Mark(d)) if d.choice == 1 && !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert!(rest.is_empty(), "the y typed ahead is dropped");
+                assert_eq!(real_marks(&m), 0, "production {production}");
+            }
+        }
+
+        #[test]
+        fn a_paste_never_confirms_a_mark() {
+            for production in [true, false] {
+                let mut m = on_a_loaded_run(production);
+                handle_key(&mut m, key(KeyCode::Char('m')));
+                run_event(&mut m, Event::Paste("y\n".into()), &mut VecDeque::new());
+                assert!(
+                    matches!(&m.ui.dialog, Some(crate::model::Dialog::Mark(d)) if !d.sending),
+                    "production {production}: {:?}",
+                    m.ui.dialog
+                );
+                assert_eq!(real_marks(&m), 0);
             }
         }
 

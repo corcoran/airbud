@@ -93,20 +93,25 @@ fn one_dag(encoded: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
 }
 
+/// `one_dag`, and not `.` or `..`, which a URL turns into a different path.
+fn mark_id(encoded: &str) -> bool {
+    one_dag(encoded) && urlencoding::decode(encoded).is_ok_and(|id| id != "." && id != "..")
+}
+
 /// `/dags/{d}/dagRuns/{r}`, then optionally `/taskInstances/{t}` and a map
-/// index of ASCII digits. Each id passes `one_dag`.
+/// index of ASCII digits. Each id passes `mark_id`.
 fn mark_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/dags/") else {
         return false;
     };
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
-        [d, "dagRuns", r] => one_dag(d) && one_dag(r),
-        [d, "dagRuns", r, "taskInstances", t] => one_dag(d) && one_dag(r) && one_dag(t),
+        [d, "dagRuns", r] => mark_id(d) && mark_id(r),
+        [d, "dagRuns", r, "taskInstances", t] => mark_id(d) && mark_id(r) && mark_id(t),
         [d, "dagRuns", r, "taskInstances", t, i] => {
-            one_dag(d)
-                && one_dag(r)
-                && one_dag(t)
+            mark_id(d)
+                && mark_id(r)
+                && mark_id(t)
                 && !i.is_empty()
                 && i.bytes().all(|b| b.is_ascii_digit())
         }
@@ -265,6 +270,16 @@ mod tests {
             (Method::PATCH, "/dags/x/dagRuns/", None),
             (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/", None),
             (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/~", None),
+            (Method::PATCH, "/dags/./dagRuns/r", None),
+            (Method::PATCH, "/dags/..%2F/dagRuns/r", None),
+            (Method::PATCH, "/dags/x/dagRuns/../taskInstances/t", None),
+            (Method::PATCH, "/dags/x/dagRuns/%2E%2E", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/.", None),
+            (
+                Method::PATCH,
+                "/dags/x/dagRuns/r/taskInstances/%2E%2E/3",
+                None,
+            ),
             (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/-1", None),
             (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/a", None),
             (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/", None),

@@ -61,6 +61,10 @@ fn handle_press(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             crate::handlers::clear::clear_key(model, key);
             return KeyOutcome::Continue;
         }
+        Some(Dialog::Mark(_)) => {
+            crate::handlers::mark::mark_key(model, key);
+            return KeyOutcome::Continue;
+        }
         Some(Dialog::VariableEdit(_)) => {
             variable_edit::variable_key(model, key);
             return KeyOutcome::Continue;
@@ -257,6 +261,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('p') if list_active || in_details => actions::open_pause(model),
         KeyCode::Char('t') if list_active || in_details => trigger::open_trigger(model),
         KeyCode::Char('x') if in_details => crate::handlers::clear::open_clear(model),
+        KeyCode::Char('m') if in_details => crate::handlers::mark::open_mark(model),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -470,6 +475,7 @@ fn handle_dialog_key(model: &mut Model, code: KeyCode) {
             Dialog::Pause(_)
             | Dialog::Trigger(_)
             | Dialog::Clear(_)
+            | Dialog::Mark(_)
             | Dialog::VariableEdit(_)
             | Dialog::VariableDelete(_)
             | Dialog::ConnectionEdit(_)
@@ -2769,6 +2775,34 @@ mod tests {
             !matches!(m.ui.dialog, Some(Dialog::Clear(_))),
             "the log has no x"
         );
+    }
+
+    #[test]
+    fn m_on_the_dag_list_and_the_log_is_not_mark() {
+        let mut m = connected(false);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Char('m'));
+        assert!(
+            !matches!(m.ui.dialog, Some(Dialog::Mark(_))),
+            "the list has no m"
+        );
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
+        let mut m = connected(false);
+        m.nav.push(Screen::TaskLog {
+            key: crate::airflow::client::TiKey {
+                dag_id: "a2".into(),
+                run_id: "r".into(),
+                task_id: "t".into(),
+                map_index: None,
+            },
+            try_number: 1,
+        });
+        press(&mut m, KeyCode::Char('m'));
+        assert!(
+            !matches!(m.ui.dialog, Some(Dialog::Mark(_))),
+            "the log has no m"
+        );
+        assert!(m.outbox.is_empty());
     }
 
     #[test]

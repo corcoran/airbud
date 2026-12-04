@@ -46,7 +46,7 @@ impl AirflowWriter for V1Writer {
         clear: &Clear,
         dry_run: bool,
     ) -> Result<Vec<TiRef>, ClientError> {
-        let unbounded = |id: &str| id.is_empty() || id == "~";
+        let unbounded = |id: &str| id.is_empty() || id == "~" || dotty(id);
         if unbounded(&clear.run_id) || clear.task_id.as_deref() == Some("") {
             return Err(ClientError::NotAllowed(format!(
                 "a clear of {dag_id} without one run"
@@ -206,7 +206,7 @@ impl AirflowWriter for V1Writer {
 
     async fn mark_task(&self, dag_id: &str, mark: &MarkTask) -> Result<(), ClientError> {
         bounded_run(dag_id, &mark.run_id)?;
-        if mark.task_id.is_empty() || mark.map_index.is_some_and(|i| i < 0) {
+        if dotty(&mark.task_id) || mark.map_index.is_some_and(|i| i < 0) {
             return Err(ClientError::NotAllowed(format!(
                 "a mark in {dag_id} without one task"
             )));
@@ -253,7 +253,7 @@ impl AirflowWriter for V1Writer {
         task_id: &str,
     ) -> Result<Vec<TiRef>, ClientError> {
         bounded_run(dag_id, run_id)?;
-        if task_id.is_empty() {
+        if dotty(task_id) {
             return Err(ClientError::NotAllowed(format!(
                 "a mark preview in {dag_id} without one task"
             )));
@@ -284,9 +284,14 @@ impl AirflowWriter for V1Writer {
     }
 }
 
+/// Empty, `.` or `..`: ids a URL turns into a different path.
+fn dotty(id: &str) -> bool {
+    id.is_empty() || id == "." || id == ".."
+}
+
 /// A DAG id and a run id that each name one item, not every one.
 fn bounded_run(dag_id: &str, run_id: &str) -> Result<(), ClientError> {
-    let unbounded = |id: &str| id.is_empty() || id == "~";
+    let unbounded = |id: &str| id.is_empty() || id == "~" || dotty(id);
     if unbounded(dag_id) || unbounded(run_id) {
         Err(ClientError::NotAllowed(format!(
             "a mark of {dag_id} without one run"
@@ -664,6 +669,12 @@ mod tests {
             ("d", "~", "t", None),
             ("d", "r", "", None),
             ("d", "r", "t", Some(-1)),
+            (".", "r", "t", None),
+            ("..", "r", "t", None),
+            ("d", ".", "t", None),
+            ("d", "..", "t", None),
+            ("d", "r", ".", None),
+            ("d", "r", "..", None),
         ] {
             assert!(
                 refused(w.mark_task(dag, &task(run, t, i)).await),

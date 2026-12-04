@@ -24,6 +24,7 @@ pub mod keyboard;
 pub mod llm;
 pub mod log;
 pub mod login;
+pub mod mark;
 pub mod responses;
 pub mod search;
 pub mod switch;

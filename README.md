@@ -2,7 +2,7 @@
 
 A keyboard-driven terminal app for Apache Airflow. It watches several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
 
-airbud can also pause, clear and trigger DAGs, and edit variables and connections. Every change asks first. On a `production: true` instance, only `y` confirms.
+airbud can also pause, clear, trigger and mark DAGs, and edit variables and connections. Every change asks first. On a `production: true` instance, only `y` confirms.
 
 ![Tests](https://github.com/corcoran/airbud/actions/workflows/tests.yml/badge.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
@@ -25,7 +25,7 @@ The Schedule tab shows today for every DAG on one timeline: what ran, what faile
 
 ### Changes that ask first
 
-`p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run from a form built from the DAG's params. Clear shows the tasks from Airflow's dry run before you confirm. Variables and connections have add, edit and delete, each with a review of the change. See [Changing DAGs](#changing-dags).
+`p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run from a form built from the DAG's params. Clear shows the tasks from Airflow's dry run before you confirm. `m` marks a task or run as success or failed, and shows first which tasks Airflow will run again. Variables and connections have add, edit and delete, each with a review of the change. See [Changing DAGs](#changing-dags).
 
 ### Made for Amazon MWAA
 
@@ -254,6 +254,7 @@ Every change opens a dialog first. On a `production: true` instance the dialog i
 
 - **Pause.** `p` on the DAG list or the DAG view pauses or unpauses the DAG.
 - **Clear.** `x` on the DAG view clears the task or run under the cursor, so it runs again. On a task, `1` clears the task and `2` clears it and everything downstream. On the run row, `1` clears the failed tasks and `2` clears every task. Airflow's dry run lists the tasks before you confirm.
+- **Mark.** `m` on the DAG view marks the task or run under the cursor. `1` marks it success and `2` marks it failed. On a task, the preview lists the tasks Airflow will run again, and the failed tasks in other DAGs that a link leads to. On a mapped task, press `Tab` to pick an instance first. On the run row, the preview lists the tasks that change state. A task that links to another DAG opens nothing. Press `W` to use the web UI for it. On production, only `y` confirms.
 - **Trigger.** `t` on the DAG list or the DAG view opens a form with the DAG's params. Keys that no param declares go on the other conf line, as a JSON object. A DAG with no params gets one conf line. Leave the logical date empty for now, or type `YYYY-MM-DD HH:MM` in the time zone `z` shows. `^E` opens the whole conf as JSON in your editor (`editor` in the config, then `$VISUAL`, `$EDITOR`, `vi`). On production, ⏎ shows everything that will be sent, and `y` sends it.
 
 ## Keys
@@ -318,6 +319,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `L` | Log of the selected task |
 | `Enter` | Show the task, or pick a mapped task's instance |
 | `x` | Clear the task or run so it runs again |
+| `m` | Mark the task or run as success or failed |
 | `p` | Pause or unpause the DAG |
 | `t` | Trigger a run of the DAG |
 | `←` `→` | Move between runs |
@@ -423,7 +425,9 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run and `x` clears a task or run so it runs again. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run, and `x` clears a task or run so it runs again. `m` marks a task or run as success or failed. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **`m` knows tasks by operator name.** It refuses a task whose operator is named `ExternalTaskMarker` or `SubDagOperator`. It also refuses the run row of a DAG that has a `SubDagOperator` task. It does not detect a subclass or a custom operator name. Marking such a task can change tasks in other DAGs that the dialog did not list.
+- **A mark can change mapped instances it doesn't show.** Before it marks, Airflow can add or remove instances of a mapped task. The dialog doesn't show how many instances a mapped task has after that.
 - **Editing a value with `^E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
 - **A secrets backend wins.** A variable or connection kept in a secrets backend wins over one edited here.
 - **Connection passwords** are never shown, because Airflow's API does not return them. You can set a new one here, but not clear one. Use `W` to clear it.
