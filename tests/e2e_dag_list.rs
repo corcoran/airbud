@@ -376,3 +376,18 @@ fn slash_matches_a_dag_description() {
         "{screen}"
     );
 }
+
+#[test]
+#[ignore]
+fn capital_r_shows_only_running_dags() {
+    let mut tui = spawn("running", 120, 40);
+    tui.wait_for("everything else", WAIT).unwrap();
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for("paused_legacy", WAIT).unwrap();
+    tui.send("R").unwrap();
+    tui.wait_for(" · running only", WAIT).unwrap();
+    tui.wait_gone("paused_legacy", WAIT).unwrap();
+    tui.send("R").unwrap();
+    tui.wait_for("paused_legacy", WAIT).unwrap();
+    tui.wait_gone(" · running only", WAIT).unwrap();
+}

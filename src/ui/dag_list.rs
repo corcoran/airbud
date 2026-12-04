@@ -152,14 +152,20 @@ fn marked(text: &str, marks: &[usize], style: Style) -> Vec<Span<'static>> {
 }
 
 /// `DAGs · 17 · 3 failing · 1 broken file`, without the parts that are zero.
-/// `DAGs · 3 of 47 match "prce"` while the DAG filter is on.
+/// `DAGs · 3 of 47 match "prce"` while the DAG filter is on. Both end in
+/// ` · running only` while `R` is on.
 pub fn title(model: &Model) -> Line<'static> {
     let Some(instance) = model.selected_instance() else {
         return Line::raw("DAGs");
     };
+    let running_only = if model.nav.list().1.only_running {
+        " · running only"
+    } else {
+        ""
+    };
     if let Some(found) = model.dag_matches() {
         return Line::raw(format!(
-            "DAGs · {} of {} match \"{}\"",
+            "DAGs · {} of {} match \"{}\"{running_only}",
             found.len(),
             model.dag_row_total(),
             model.ui.dag_search.text
@@ -183,6 +189,7 @@ pub fn title(model: &Model) -> Line<'static> {
         1 => text += " · 1 broken file",
         n => text += &format!(" · {n} broken files"),
     }
+    text += running_only;
     Line::raw(text)
 }
 
@@ -229,6 +236,15 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             DagGroup::Matches,
             found.into_iter().map(|(row, m)| (row, Some(m))).collect(),
         )],
+        None if model.running_waits_for_runs() => {
+            let line = Line::styled("  Loading runs…", theme::SECONDARY);
+            f.render_widget(Paragraph::new(line), list);
+            return;
+        }
+        None if model.running_hides_every_row() => {
+            f.render_widget(Paragraph::new(nothing_running_line(model)), list);
+            return;
+        }
         None => model
             .dag_rows()
             .into_iter()
@@ -456,7 +472,17 @@ enum LineKind {
     Detail,
 }
 
-/// `No DAG matches "xyz".`, and how many DAGs the tag filter or `P` hides that would match.
+/// What the list says when `R` hides every row.
+fn nothing_running_line(model: &Model) -> Line<'static> {
+    let text = match model.tags.filter.as_deref() {
+        Some(tag) => format!("  No DAG tagged {tag} is running now. Press R to show all."),
+        None => "  No DAG is running now. Press R to show all.".to_string(),
+    };
+    Line::styled(text, theme::SECONDARY)
+}
+
+/// `No DAG matches "xyz".`, and how many DAGs the tag filter, `P` or `R` hides
+/// that would match.
 fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(
         format!("  No DAG matches \"{}\".", model.ui.dag_search.text),
@@ -468,8 +494,13 @@ fn no_match_lines(model: &Model) -> Vec<Line<'static>> {
         n => Some(format!("  {n} hidden DAGs match.")),
     };
     if let Some(hidden) = hidden {
+        let keys = if model.nav.list().1.only_running {
+            "press P, or press R"
+        } else {
+            "or press P"
+        };
         lines.push(Line::styled(
-            format!("{hidden} Press Tab to go to \"all\", or press P."),
+            format!("{hidden} Press Tab to go to \"all\", {keys}."),
             theme::SECONDARY,
         ));
     }
@@ -894,6 +925,7 @@ mod tests {
             .map(|r| serde_json::from_value(r).unwrap())
             .collect();
         crate::logic::runs::merge_recent(&mut m.instances[0].recent_runs, runs, 10);
+        m.instances[0].runs_loaded = true;
         m.instances[0]
             .failures_24h
             .insert("price_data_5_mins".into(), 2);
@@ -1935,6 +1967,82 @@ mod tests {
         let out = body(&m, 100, 24);
         assert!(out.contains("No DAG matches \"zzz\"."), "{out}");
         assert!(!out.contains("hidden"), "{out}");
+    }
+
+    fn running_only(mut m: Model) -> Model {
+        m.nav.list_mut().1.only_running = true;
+        m.sync_list_selection();
+        m
+    }
+
+    #[test]
+    fn running_only_shows_running_dags_and_says_so_in_the_title() {
+        let m = running_only(loaded());
+        let out = body(&m, 120, 30);
+        assert!(out.contains("price_projected"), "{out}");
+        for gone in ["daily_raw_ingestion", "broken_dag.py", "never_run"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+        assert!(draw(&m, 120, 30).contains(" · 1 broken file · running only ─"));
+        let m = kept(running_only(loaded()), "price");
+        assert!(draw(&m, 120, 30).contains("DAGs · 1 of 1 match \"price\" · running only ─"));
+    }
+
+    #[test]
+    fn running_only_with_nothing_running_says_why() {
+        let mut m = loaded();
+        m.instances[0].recent_runs.remove("price_projected");
+        let m = running_only(m);
+        assert!(m.running_hides_every_row());
+        assert!(body(&m, 120, 30).contains("No DAG is running now. Press R to show all."));
+        let mut m = loaded();
+        m.instances[0].recent_runs.remove("price_projected");
+        m.tags.pick("weather");
+        let m = running_only(m);
+        assert!(
+            body(&m, 120, 30)
+                .contains("No DAG tagged weather is running now. Press R to show all.")
+        );
+    }
+
+    #[test]
+    fn a_finished_run_drops_its_dag_from_the_running_list() {
+        let mut m = running_only(loaded());
+        assert_eq!(m.selected_dag_id().as_deref(), Some("price_projected"));
+        m.instances[0].recent_runs.remove("price_projected");
+        m.sync_list_selection();
+        assert_eq!(m.selected_dag_id(), None);
+        assert!(body(&m, 120, 30).contains("No DAG is running now."));
+    }
+
+    #[test]
+    fn running_only_waits_for_the_runs_before_saying_none_run() {
+        let mut m = loaded();
+        m.instances[0].recent_runs.clear();
+        m.instances[0].runs_loaded = false;
+        let m = running_only(m);
+        assert!(!m.running_hides_every_row());
+        let out = body(&m, 120, 30);
+        assert!(out.contains("Loading runs…"), "{out}");
+        assert!(!out.contains("No DAG is running now"), "{out}");
+    }
+
+    #[test]
+    fn no_running_line_before_the_dags_load() {
+        let mut m = model();
+        m.nav.list_mut().1.only_running = true;
+        assert!(!m.running_hides_every_row());
+    }
+
+    #[test]
+    fn hidden_matches_name_r_when_it_hides_them() {
+        let m = kept(running_only(loaded()), "geocod");
+        let out = body(&m, 100, 24);
+        assert!(out.contains("No DAG matches \"geocod\"."), "{out}");
+        assert!(
+            out.contains("1 hidden DAG matches. Press Tab to go to \"all\", press P, or press R."),
+            "{out}"
+        );
     }
 
     #[test]

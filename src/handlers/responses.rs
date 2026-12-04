@@ -482,6 +482,7 @@ pub fn apply_snapshot(model: &mut Model, index: usize, snapshot: Snapshot) {
     if let Some(instance) = model.instances.get_mut(index) {
         instance.dags = snapshot.dags;
         instance.recent_runs = snapshot.recent;
+        instance.runs_loaded = true;
         instance.import_errors = snapshot.import_errors;
         instance.stale = true;
         instance.cached = true;
@@ -538,6 +539,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         }
         ResponseBody::RecentRuns(runs) => {
             merge_recent(&mut instance.recent_runs, runs, RUNS_KEPT);
+            instance.runs_loaded = true;
         }
         ResponseBody::Failures24h(counts) => {
             instance.failures_24h = counts;
@@ -854,6 +856,17 @@ mod tests {
         assert!(m.instances[0].banner.is_none());
         let line = &m.instances[0].failure_lines[&("x".to_string(), "r".to_string())];
         assert!(line.settled);
+    }
+
+    #[test]
+    fn runs_count_as_loaded_once_recent_runs_or_a_snapshot_arrive() {
+        let mut m = model();
+        send(&mut m, 0, dag_list(&["x"]));
+        assert!(!m.instances[0].runs_loaded);
+        send(&mut m, 0, ResponseBody::RecentRuns(vec![]));
+        assert!(m.instances[0].runs_loaded);
+        apply_snapshot(&mut m, 1, snapshot());
+        assert!(m.instances[1].runs_loaded);
     }
 
     #[test]

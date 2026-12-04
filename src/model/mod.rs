@@ -183,6 +183,9 @@ pub struct InstanceState {
     pub status: InstanceStatus,
     pub dags: Vec<Dag>,
     pub recent_runs: HashMap<String, Vec<DagRun>>,
+    /// The recent runs have arrived at least once, live or from the cache.
+    /// Until then no DAG counts as running.
+    pub runs_loaded: bool,
     pub failures_24h: HashMap<String, u32>,
     pub import_errors: Vec<ImportError>,
     /// The last refresh failed; the data shown is older than it should be.
@@ -700,6 +703,31 @@ impl Model {
         rank(&self.ui.dag_search.text, every)
             .len()
             .saturating_sub(shown.len())
+    }
+
+    /// `R` is on, the selected instance has DAGs, and their runs have not
+    /// arrived yet, so it is not known which DAGs run.
+    pub fn running_waits_for_runs(&self) -> bool {
+        self.nav.list().1.only_running
+            && self
+                .selected_instance()
+                .is_some_and(|i| !i.runs_loaded && !i.dags.is_empty())
+    }
+
+    /// `R` is on and hides every row the tag and paused settings would show.
+    /// False while those settings show nothing, such as before the DAGs load,
+    /// and while the runs are still on their way.
+    pub fn running_hides_every_row(&self) -> bool {
+        let filter = self.nav.list().1;
+        if !filter.only_running || self.running_waits_for_runs() || !self.shown_rows().is_empty() {
+            return false;
+        }
+        let tag = self.tags.filter.as_deref();
+        let without = ListFilter {
+            only_running: false,
+            ..filter
+        };
+        !self.rows_with(tag, without, tag.is_none()).is_empty()
     }
 
     /// The rows the tag and paused settings show, grouped.
@@ -1350,6 +1378,7 @@ impl InstanceState {
             status: InstanceStatus::NotChecked,
             dags: Vec::new(),
             recent_runs: HashMap::new(),
+            runs_loaded: false,
             failures_24h: HashMap::new(),
             import_errors: Vec::new(),
             stale: false,
