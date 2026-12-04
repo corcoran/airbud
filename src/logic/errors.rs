@@ -111,6 +111,14 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::ClearPreview { dag_id: d, .. } => {
             of_dag(d, format!("the clear preview for {d}"))
         }
+        RequestKey::MarkTask { dag_id: d, mark } => match mark.map_index {
+            Some(i) => of_dag(d, format!("marking {} [{i}] in {d}", mark.task_id)),
+            None => of_dag(d, format!("marking {} in {d}", mark.task_id)),
+        },
+        RequestKey::MarkRun {
+            dag_id: d, run_id, ..
+        } => of_dag(d, format!("marking the run {run_id} of {d}")),
+        RequestKey::MarkPreview { dag_id: d, .. } => of_dag(d, format!("the mark preview for {d}")),
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("the run {run_id} of {d}")),
@@ -174,6 +182,15 @@ mod tests {
             port: None,
             description: None,
             extra: None,
+        }
+    }
+
+    fn mark(map_index: Option<i64>) -> crate::airflow::client::MarkTask {
+        crate::airflow::client::MarkTask {
+            run_id: "r".into(),
+            task_id: "t".into(),
+            map_index,
+            state: crate::airflow::client::MarkState::Failed,
         }
     }
 
@@ -313,6 +330,40 @@ mod tests {
                     clear: clear(None),
                 },
                 "the clear preview for d",
+                d(),
+            ),
+            (
+                RequestKey::MarkTask {
+                    dag_id: "d".into(),
+                    mark: mark(None),
+                },
+                "marking t in d",
+                d(),
+            ),
+            (
+                RequestKey::MarkTask {
+                    dag_id: "d".into(),
+                    mark: mark(Some(3)),
+                },
+                "marking t [3] in d",
+                d(),
+            ),
+            (
+                RequestKey::MarkRun {
+                    dag_id: "d".into(),
+                    run_id: "r".into(),
+                    state: crate::airflow::client::MarkState::Success,
+                },
+                "marking the run r of d",
+                d(),
+            ),
+            (
+                RequestKey::MarkPreview {
+                    dag_id: "d".into(),
+                    run_id: "r".into(),
+                    task_id: "t".into(),
+                },
+                "the mark preview for d",
                 d(),
             ),
             (

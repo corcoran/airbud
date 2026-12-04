@@ -264,7 +264,7 @@ mod tests {
     use crate::services::instance::{Request, RequestKey, ResponseBody};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
+    const ROLE: &str = "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG.";
 
     fn task(id: &str, downstream: &[&str]) -> Task {
         serde_json::from_value(serde_json::json!({
@@ -286,6 +286,7 @@ mod tests {
             dag_id: "a".into(),
             dag_run_id: "r1".into(),
             task_id: task.into(),
+            execution_date: None,
         }
     }
 

@@ -10,6 +10,7 @@ pub enum Action {
     Unpause,
     Trigger,
     Clear,
+    Mark,
     AddVariable,
     EditVariable,
     DeleteVariable,
@@ -19,7 +20,7 @@ pub enum Action {
 }
 
 /// What a 403 on a write means.
-pub const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
+pub const ROLE: &str = "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG.";
 
 /// What a 403 on a variable or connection write means.
 pub const EDIT_ROLE: &str = "Airflow says your role can't do this. Changing variables and connections needs the Op role or higher.";
@@ -31,6 +32,7 @@ impl Action {
             Action::Unpause => "unpause",
             Action::Trigger => "trigger",
             Action::Clear => "clear",
+            Action::Mark => "mark",
             Action::AddVariable | Action::AddConnection => "add",
             Action::EditVariable | Action::EditConnection => "save",
             Action::DeleteVariable | Action::DeleteConnection => "delete",
@@ -46,7 +48,9 @@ impl Action {
             Action::AddConnection | Action::EditConnection | Action::DeleteConnection => {
                 Some(Item::Connection)
             }
-            Action::Pause | Action::Unpause | Action::Trigger | Action::Clear => None,
+            Action::Pause | Action::Unpause | Action::Trigger | Action::Clear | Action::Mark => {
+                None
+            }
         }
     }
 }
@@ -66,6 +70,9 @@ pub fn write_action(key: &RequestKey) -> Option<(Action, &str)> {
         }
         RequestKey::Trigger { dag_id, .. } => Some((Action::Trigger, dag_id)),
         RequestKey::Clear { dag_id, .. } => Some((Action::Clear, dag_id)),
+        RequestKey::MarkTask { dag_id, .. } | RequestKey::MarkRun { dag_id, .. } => {
+            Some((Action::Mark, dag_id))
+        }
         RequestKey::AddVariable { variable } => Some((Action::AddVariable, &variable.key)),
         RequestKey::EditVariable { opened, .. } => Some((Action::EditVariable, &opened.key)),
         RequestKey::DeleteVariable { opened } => Some((Action::DeleteVariable, &opened.key)),
@@ -91,6 +98,7 @@ pub fn success_text(action: Action, dag_id: &str) -> String {
         Action::Unpause => format!("Unpaused {dag_id}."),
         Action::Trigger => format!("Triggered {dag_id}."),
         Action::Clear => format!("Cleared {dag_id}."),
+        Action::Mark => format!("Marked {dag_id}."),
     }
 }
 
@@ -223,7 +231,7 @@ mod tests {
     use super::*;
     use crate::logic::banner::short_phrase;
 
-    const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
+    const ROLE: &str = "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG.";
 
     #[test]
     fn each_failure_has_its_own_text() {
@@ -372,6 +380,7 @@ mod tests {
                 dag_id: "d".into(),
                 dag_run_id: "r".into(),
                 task_id: (*t).into(),
+                execution_date: None,
             })
             .collect()
     }
@@ -417,6 +426,43 @@ mod tests {
             failure_text(Action::Clear, "d", &ClientError::Timeout),
             "Airflow did not answer. The clear may or may not have happened. airbud will refresh to check."
         );
+    }
+
+    #[test]
+    fn a_mark_is_a_write_and_its_preview_is_not() {
+        use crate::airflow::client::{MarkState, MarkTask};
+        let task = RequestKey::MarkTask {
+            dag_id: "d".into(),
+            mark: MarkTask {
+                run_id: "r".into(),
+                task_id: "t".into(),
+                map_index: None,
+                state: MarkState::Success,
+            },
+        };
+        let run = RequestKey::MarkRun {
+            dag_id: "d".into(),
+            run_id: "r".into(),
+            state: MarkState::Failed,
+        };
+        assert_eq!(write_action(&task), Some((Action::Mark, "d")));
+        assert_eq!(write_action(&run), Some((Action::Mark, "d")));
+        assert_eq!(
+            write_action(&RequestKey::MarkPreview {
+                dag_id: "d".into(),
+                run_id: "r".into(),
+                task_id: "t".into(),
+            }),
+            None
+        );
+        assert_eq!(Action::Mark.noun(), "mark");
+        assert_eq!(Action::Mark.item(), None);
+        assert_eq!(success_text(Action::Mark, "d"), "Marked d.");
+        assert_eq!(
+            failure_text(Action::Mark, "d", &ClientError::Timeout),
+            "Airflow did not answer. The mark may or may not have happened. airbud will refresh to check."
+        );
+        assert!(failure_text(Action::Mark, "d", &ClientError::Forbidden).contains("and mark need"));
     }
 
     #[test]

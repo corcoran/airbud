@@ -68,6 +68,9 @@ pub fn apply(model: &mut Model, r: Response) {
             crate::handlers::clear::cleared(model, r.instance, &dag_id, &tis);
             return;
         }
+        ResponseBody::MarkedTask { .. }
+        | ResponseBody::MarkedRun { .. }
+        | ResponseBody::MarkPreview { .. } => return,
         ResponseBody::ItemWritten { item, key, write } => {
             crate::handlers::item_writes::written(model, r.instance, item, &key, write);
             return;
@@ -644,6 +647,9 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         | ResponseBody::Triggered { .. }
         | ResponseBody::ClearPreview { .. }
         | ResponseBody::Cleared { .. }
+        | ResponseBody::MarkedTask { .. }
+        | ResponseBody::MarkedRun { .. }
+        | ResponseBody::MarkPreview { .. }
         | ResponseBody::Run { .. }
         | ResponseBody::ForLlm(_)
         | ResponseBody::BrokenFileForLlm(_)

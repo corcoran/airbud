@@ -130,6 +130,7 @@ mod tests {
             dag_id: "d".into(),
             dag_run_id: "r".into(),
             task_id: task.into(),
+            execution_date: None,
         }
     }
 
@@ -262,7 +263,7 @@ mod tests {
     fn a_failed_preview_says_why() {
         assert_eq!(
             preview_error(&ClientError::Forbidden),
-            "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG."
+            "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG."
         );
         assert_eq!(
             preview_error(&ClientError::NotFound),

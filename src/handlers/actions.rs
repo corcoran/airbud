@@ -370,7 +370,7 @@ pub(crate) mod tests {
         }
     }
 
-    const ROLE: &str = "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG.";
+    const ROLE: &str = "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG.";
 
     pub(crate) fn yaml(production: bool, read_only: bool) -> String {
         format!(
@@ -1028,7 +1028,7 @@ pub(crate) mod tests {
             [
                 "Could not reach Airflow. Nothing changed.",
                 "Could not reach Airflow. Nothing changed on demo.",
-                "Airflow says your role can't do this. Pause, clear and trigger need the User role or higher, with access to this DAG on demo.",
+                "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG on demo.",
             ]
             .map(|t| (t.to_string(), ToastKind::Error))
         );

@@ -67,7 +67,8 @@
 //!   `Clear` one `ClearPreview` or `Cleared`. `AddVariable`, `EditVariable`,
 //!   `DeleteVariable`, `AddConnection`, `EditConnection` and
 //!   `DeleteConnection` read the item first and answer one `ItemWritten` or
-//!   `ItemStopped`. None is ever retried or run
+//!   `ItemStopped`. `MarkTask` answers one `MarkedTask`, `MarkRun` one
+//!   `MarkedRun`, and `MarkPreview` one `MarkPreview`. None is ever retried or run
 //!   again. A write sent in the background lane runs in the foreground. A
 //!   write's key holds everything it sends, so the same change asked twice is
 //!   sent once and two different changes never share a request. A worker with
@@ -91,8 +92,8 @@ use chrono_tz::Tz;
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::airflow::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, ConnectionEdit, NewConnection,
-    RunQuery, TiKey, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, ClientError, ConnectionEdit, MarkState, MarkTask,
+    NewConnection, RunQuery, TiKey, WebLogin,
 };
 use crate::airflow::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance,
@@ -271,6 +272,24 @@ pub enum Request {
         clear: crate::airflow::client::Clear,
         dry_run: bool,
     },
+    /// Sets one task instance's state. Needs the instance's writer.
+    MarkTask {
+        dag_id: String,
+        mark: MarkTask,
+    },
+    /// Sets a run's state. Needs the instance's writer.
+    MarkRun {
+        dag_id: String,
+        run_id: String,
+        state: MarkState,
+    },
+    /// Asks which task instances a mark of one task would touch. Changes
+    /// nothing, but needs the writer, because it uses the write endpoint.
+    MarkPreview {
+        dag_id: String,
+        run_id: String,
+        task_id: String,
+    },
     /// How many runs of one DAG have an interval ending on `day` in `zone`,
     /// and how many of those failed. `finished` says the day will not change
     /// any more; the answer carries it back.
@@ -417,6 +436,20 @@ pub enum RequestKey {
         dag_id: String,
         clear: crate::airflow::client::Clear,
     },
+    MarkTask {
+        dag_id: String,
+        mark: MarkTask,
+    },
+    MarkRun {
+        dag_id: String,
+        run_id: String,
+        state: MarkState,
+    },
+    MarkPreview {
+        dag_id: String,
+        run_id: String,
+        task_id: String,
+    },
     Run {
         dag_id: String,
         run_id: String,
@@ -445,6 +478,9 @@ impl Request {
             Request::SetPaused { .. }
                 | Request::Trigger { .. }
                 | Request::Clear { .. }
+                | Request::MarkTask { .. }
+                | Request::MarkRun { .. }
+                | Request::MarkPreview { .. }
                 | Request::AddVariable { .. }
                 | Request::EditVariable { .. }
                 | Request::DeleteVariable { .. }
@@ -551,6 +587,28 @@ impl Request {
             Request::Clear { dag_id, clear, .. } => RequestKey::Clear {
                 dag_id: dag_id.clone(),
                 clear: clear.clone(),
+            },
+            Request::MarkTask { dag_id, mark } => RequestKey::MarkTask {
+                dag_id: dag_id.clone(),
+                mark: mark.clone(),
+            },
+            Request::MarkRun {
+                dag_id,
+                run_id,
+                state,
+            } => RequestKey::MarkRun {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                state: *state,
+            },
+            Request::MarkPreview {
+                dag_id,
+                run_id,
+                task_id,
+            } => RequestKey::MarkPreview {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
             },
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
@@ -715,6 +773,24 @@ pub enum ResponseBody {
     Cleared {
         dag_id: String,
         clear: crate::airflow::client::Clear,
+        tis: Vec<crate::airflow::types::TiRef>,
+    },
+    /// Airflow set the task instance's state.
+    MarkedTask {
+        dag_id: String,
+        mark: MarkTask,
+    },
+    /// Airflow set the run's state. `run` is the run as Airflow now has it.
+    MarkedRun {
+        dag_id: String,
+        run: Box<DagRun>,
+        state: MarkState,
+    },
+    /// The task instances a mark of one task would touch. Nothing changed.
+    MarkPreview {
+        dag_id: String,
+        run_id: String,
+        task_id: String,
         tis: Vec<crate::airflow::types::TiRef>,
     },
     /// The run exists.
@@ -1524,6 +1600,50 @@ fn spawn_request(
                             } else {
                                 ResponseBody::Cleared { dag_id, clear, tis }
                             }
+                        }),
+                ),
+            },
+            Request::MarkTask { dag_id, mark } => match &ctx.writer {
+                None => no_writer(key),
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.mark_task(&dag_id, &mark))
+                        .await
+                        .map(|()| ResponseBody::MarkedTask { dag_id, mark }),
+                ),
+            },
+            Request::MarkRun {
+                dag_id,
+                run_id,
+                state,
+            } => match &ctx.writer {
+                None => no_writer(key),
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.mark_run(&dag_id, &run_id, state))
+                        .await
+                        .map(|run| ResponseBody::MarkedRun {
+                            dag_id,
+                            run: Box::new(run),
+                            state,
+                        }),
+                ),
+            },
+            Request::MarkPreview {
+                dag_id,
+                run_id,
+                task_id,
+            } => match &ctx.writer {
+                None => no_writer(key),
+                Some(writer) => or_error(
+                    key,
+                    ctx.gated(writer.mark_preview(&dag_id, &run_id, &task_id))
+                        .await
+                        .map(|tis| ResponseBody::MarkPreview {
+                            dag_id,
+                            run_id,
+                            task_id,
+                            tis,
                         }),
                 ),
             },
@@ -3019,6 +3139,7 @@ mod tests {
             dag_id: "a".into(),
             dag_run_id: "r".into(),
             task_id: task.into(),
+            execution_date: None,
         }
     }
 
@@ -3123,6 +3244,159 @@ mod tests {
                 body,
                 ResponseBody::Error {
                     request: RequestKey::Clear { .. },
+                    error: ClientError::Timeout,
+                }
+            ),
+            "{body:?}"
+        );
+        until_refresh_done(&mut rx).await;
+        assert_eq!(w.calls().len(), 1);
+    }
+
+    fn a_mark() -> crate::airflow::client::MarkTask {
+        crate::airflow::client::MarkTask {
+            run_id: "r".into(),
+            task_id: "load".into(),
+            map_index: None,
+            state: crate::airflow::client::MarkState::Failed,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn marks_go_through_the_writer() {
+        use crate::airflow::client::MarkState;
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_mark_task(Ok(()));
+        w.answer_mark_run(Ok(a_run("a", "r")));
+        w.answer_mark_preview(Ok(vec![tiref("load")]));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        let reads = f.calls().len();
+        h.send(Request::MarkPreview {
+            dag_id: "a".into(),
+            run_id: "r".into(),
+            task_id: "load".into(),
+        });
+        let ResponseBody::MarkPreview {
+            dag_id,
+            run_id,
+            task_id,
+            tis,
+        } = next(&mut rx).await.body
+        else {
+            panic!("no MarkPreview")
+        };
+        assert_eq!(
+            (dag_id.as_str(), run_id.as_str(), task_id.as_str(), tis),
+            ("a", "r", "load", vec![tiref("load")])
+        );
+        h.send(Request::MarkTask {
+            dag_id: "a".into(),
+            mark: a_mark(),
+        });
+        let ResponseBody::MarkedTask { dag_id, mark } = next(&mut rx).await.body else {
+            panic!("no MarkedTask")
+        };
+        assert_eq!((dag_id.as_str(), &mark), ("a", &a_mark()));
+        h.send(Request::MarkRun {
+            dag_id: "a".into(),
+            run_id: "r".into(),
+            state: MarkState::Success,
+        });
+        let ResponseBody::MarkedRun { dag_id, run, state } = next(&mut rx).await.body else {
+            panic!("no MarkedRun")
+        };
+        assert_eq!(
+            (dag_id.as_str(), run.dag_run_id.as_str(), state),
+            ("a", "r", MarkState::Success)
+        );
+        assert_eq!(
+            w.calls(),
+            vec![
+                "mark_preview dag_id=a run_id=r task_id=load",
+                "mark_task dag_id=a run_id=r task_id=load map_index=none state=failed",
+                "mark_run dag_id=a run_id=r state=success",
+            ]
+        );
+        assert_eq!(f.calls().len(), reads, "the read client was used");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_without_a_writer_refuses_marks() {
+        use crate::airflow::client::MarkState;
+        let f = fake(1);
+        let (h, mut rx) = start_with_writer(&f, None, Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        let requests = [
+            (
+                Request::MarkTask {
+                    dag_id: "a".into(),
+                    mark: a_mark(),
+                },
+                RequestKey::MarkTask {
+                    dag_id: "a".into(),
+                    mark: a_mark(),
+                },
+            ),
+            (
+                Request::MarkRun {
+                    dag_id: "a".into(),
+                    run_id: "r".into(),
+                    state: MarkState::Failed,
+                },
+                RequestKey::MarkRun {
+                    dag_id: "a".into(),
+                    run_id: "r".into(),
+                    state: MarkState::Failed,
+                },
+            ),
+            (
+                Request::MarkPreview {
+                    dag_id: "a".into(),
+                    run_id: "r".into(),
+                    task_id: "load".into(),
+                },
+                RequestKey::MarkPreview {
+                    dag_id: "a".into(),
+                    run_id: "r".into(),
+                    task_id: "load".into(),
+                },
+            ),
+        ];
+        for (request, key) in requests {
+            assert!(request.is_write());
+            assert_eq!(request.key(), key);
+            h.send(request);
+            let body = next(&mut rx).await.body;
+            let ResponseBody::Error {
+                request,
+                error: ClientError::NotAllowed(_),
+            } = &body
+            else {
+                panic!("{body:?}")
+            };
+            assert_eq!(request, &key);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_mark_answers_error() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_mark_task(Err(ClientError::Timeout));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(15));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::MarkTask {
+            dag_id: "a".into(),
+            mark: a_mark(),
+        });
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::Error {
+                    request: RequestKey::MarkTask { .. },
                     error: ClientError::Timeout,
                 }
             ),

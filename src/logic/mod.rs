@@ -20,6 +20,7 @@ pub mod keys;
 pub mod llm;
 pub mod log_search;
 pub mod mapped;
+pub mod mark;
 pub mod nav;
 pub mod paths;
 pub mod review;

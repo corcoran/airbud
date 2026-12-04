@@ -3,7 +3,8 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 use super::client::{
-    AirflowWriter, Clear, ClientError, ConnectionEdit, NewConnection, Trigger, VariableEdit,
+    AirflowWriter, Clear, ClientError, ConnectionEdit, MarkState, MarkTask, NewConnection, Trigger,
+    VariableEdit,
 };
 use super::types::{Dag, DagRun, TiRef, Variable};
 use super::v1::{V1Client, seg};
@@ -202,6 +203,97 @@ impl AirflowWriter for V1Writer {
             .await?;
         self.client.send(req).await.map(|_| ())
     }
+
+    async fn mark_task(&self, dag_id: &str, mark: &MarkTask) -> Result<(), ClientError> {
+        bounded_run(dag_id, &mark.run_id)?;
+        if mark.task_id.is_empty() || mark.map_index.is_some_and(|i| i < 0) {
+            return Err(ClientError::NotAllowed(format!(
+                "a mark in {dag_id} without one task"
+            )));
+        }
+        let mut path = format!(
+            "/dags/{}/dagRuns/{}/taskInstances/{}",
+            seg(dag_id),
+            seg(&mark.run_id),
+            seg(&mark.task_id)
+        );
+        if let Some(i) = mark.map_index {
+            path.push_str(&format!("/{i}"));
+        }
+        let req = self
+            .client
+            .request(Method::PATCH, &path)
+            .await?
+            .json(&json!({ "dry_run": false, "new_state": mark.state.as_str() }));
+        self.client.send(req).await.map(|_| ())
+    }
+
+    async fn mark_run(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        state: MarkState,
+    ) -> Result<DagRun, ClientError> {
+        bounded_run(dag_id, run_id)?;
+        let req = self
+            .client
+            .request(
+                Method::PATCH,
+                &format!("/dags/{}/dagRuns/{}", seg(dag_id), seg(run_id)),
+            )
+            .await?
+            .json(&json!({ "state": state.as_str() }));
+        self.client.json(req).await
+    }
+
+    async fn mark_preview(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<TiRef>, ClientError> {
+        bounded_run(dag_id, run_id)?;
+        if task_id.is_empty() {
+            return Err(ClientError::NotAllowed(format!(
+                "a mark preview in {dag_id} without one task"
+            )));
+        }
+        let req = self
+            .client
+            .request(
+                Method::POST,
+                &format!("/dags/{}/clearTaskInstances", seg(dag_id)),
+            )
+            .await?
+            .json(&json!({
+                "dry_run": true,
+                "dag_run_id": run_id,
+                "task_ids": [task_id],
+                "include_downstream": true,
+                "include_upstream": false,
+                "include_future": false,
+                "include_past": false,
+                "include_subdags": true,
+                "include_parentdag": true,
+                "only_failed": true,
+                "only_running": false,
+                "reset_dag_runs": true,
+            }));
+        let refs: TiRefs = self.client.json(req).await?;
+        Ok(refs.task_instances)
+    }
+}
+
+/// A DAG id and a run id that each name one item, not every one.
+fn bounded_run(dag_id: &str, run_id: &str) -> Result<(), ClientError> {
+    let unbounded = |id: &str| id.is_empty() || id == "~";
+    if unbounded(dag_id) || unbounded(run_id) {
+        Err(ClientError::NotAllowed(format!(
+            "a mark of {dag_id} without one run"
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 /// An id the allow-list will route to one item: not empty, no `/`, and not
@@ -237,8 +329,8 @@ mod tests {
 
     use crate::airflow::auth::Auth;
     use crate::airflow::client::{
-        AirflowWriter, Clear, ClientError, ConnChange, ConnectionEdit, NewConnection, Trigger,
-        VariableEdit,
+        AirflowWriter, Clear, ClientError, ConnChange, ConnectionEdit, MarkState, MarkTask,
+        NewConnection, Trigger, VariableEdit,
     };
     use crate::airflow::types::{TiRef, Variable};
     use crate::airflow::v1::V1Client;
@@ -393,6 +485,7 @@ mod tests {
                 dag_id: "a b".into(),
                 dag_run_id: "r".into(),
                 task_id: "load".into(),
+                execution_date: Some("2026-12-01T06:00:00Z".parse().unwrap()),
             }]
         );
     }
@@ -444,6 +537,150 @@ mod tests {
                 ),
                 "{dag:?} {c:?}"
             );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn mark(map_index: Option<i64>, state: MarkState) -> MarkTask {
+        MarkTask {
+            run_id: "r".into(),
+            task_id: "load".into(),
+            map_index,
+            state,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_mark_sends_dry_run_false_and_the_state() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/dags/a%20b/dagRuns/r/taskInstances/load"))
+            .and(body_json(json!({"dry_run": false, "new_state": "success"})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let w = V1Writer::sharing(&read(&server));
+        w.mark_task("a b", &mark(None, MarkState::Success))
+            .await
+            .unwrap();
+        server.reset().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        w.mark_task("a b", &mark(None, MarkState::Success))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_mapped_instance_mark_goes_to_its_map_index() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/dags/d/dagRuns/r/taskInstances/load/3"))
+            .and(body_json(json!({"dry_run": false, "new_state": "failed"})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        V1Writer::sharing(&read(&server))
+            .mark_task("d", &mark(Some(3), MarkState::Failed))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_mark_sends_only_the_state() {
+        let server = MockServer::start().await;
+        let run = r#"{"dag_id":"d","dag_run_id":"r","state":"failed","run_type":"manual"}"#;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/dags/d/dagRuns/r"))
+            .and(body_json(json!({"state": "failed"})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(run, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let got = V1Writer::sharing(&read(&server))
+            .mark_run("d", "r", MarkState::Failed)
+            .await
+            .unwrap();
+        assert_eq!(got.dag_run_id, "r");
+    }
+
+    #[tokio::test]
+    async fn the_mark_preview_is_always_a_dry_run_that_follows_other_dags() {
+        let server = MockServer::start().await;
+        let refs = r#"{"task_instances":[{"task_id":"wait","dag_id":"other","dag_run_id":"r2","execution_date":"2026-12-01T06:00:00+00:00"}]}"#;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/d/clearTaskInstances"))
+            .and(body_json(json!({
+                "dry_run": true,
+                "dag_run_id": "r",
+                "task_ids": ["load"],
+                "include_downstream": true,
+                "include_upstream": false,
+                "include_future": false,
+                "include_past": false,
+                "include_subdags": true,
+                "include_parentdag": true,
+                "only_failed": true,
+                "only_running": false,
+                "reset_dag_runs": true
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(refs, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let got = V1Writer::sharing(&read(&server))
+            .mark_preview("d", "r", "load")
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].dag_id, "other");
+        assert_eq!(
+            got[0].execution_date,
+            Some("2026-12-01T06:00:00Z".parse().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mark_without_a_bounded_target_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let w = V1Writer::sharing(&read(&server));
+        let refused = |r: Result<(), ClientError>| matches!(r, Err(ClientError::NotAllowed(_)));
+        let task = |run: &str, task: &str, i: Option<i64>| MarkTask {
+            run_id: run.into(),
+            task_id: task.into(),
+            map_index: i,
+            state: MarkState::Success,
+        };
+        for (dag, run, t, i) in [
+            ("", "r", "t", None),
+            ("~", "r", "t", None),
+            ("d", "", "t", None),
+            ("d", "~", "t", None),
+            ("d", "r", "", None),
+            ("d", "r", "t", Some(-1)),
+        ] {
+            assert!(
+                refused(w.mark_task(dag, &task(run, t, i)).await),
+                "{dag:?} {run:?} {t:?} {i:?}"
+            );
+            if t == "t" && i.is_none() {
+                assert!(
+                    refused(w.mark_run(dag, run, MarkState::Failed).await.map(|_| ())),
+                    "run {dag:?} {run:?}"
+                );
+            }
+            if i.is_none() {
+                assert!(
+                    refused(w.mark_preview(dag, run, t).await.map(|_| ())),
+                    "preview {dag:?} {run:?} {t:?}"
+                );
+            }
         }
         assert!(server.received_requests().await.unwrap().is_empty());
     }

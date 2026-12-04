@@ -65,7 +65,9 @@ pub fn check(
                 && one_variable(connection_path);
             let connection_delete =
                 *method == Method::DELETE && query.is_none() && one_variable(connection_path);
+            let mark = *method == Method::PATCH && query.is_none() && mark_path(path);
             pause
+                || mark
                 || connection_add
                 || connection_edit
                 || connection_delete
@@ -89,6 +91,27 @@ fn one_dag(encoded: &str) -> bool {
     urlencoding::decode(encoded)
         .ok()
         .is_some_and(|id| !id.is_empty() && id != "~" && !id.contains('/'))
+}
+
+/// `/dags/{d}/dagRuns/{r}`, then optionally `/taskInstances/{t}` and a map
+/// index of ASCII digits. Each id passes `one_dag`.
+fn mark_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/dags/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        [d, "dagRuns", r] => one_dag(d) && one_dag(r),
+        [d, "dagRuns", r, "taskInstances", t] => one_dag(d) && one_dag(r) && one_dag(t),
+        [d, "dagRuns", r, "taskInstances", t, i] => {
+            one_dag(d)
+                && one_dag(r)
+                && one_dag(t)
+                && !i.is_empty()
+                && i.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
 }
 
 /// One variable key or connection id, as the server will decode it: not
@@ -218,6 +241,47 @@ mod tests {
             "/dags/x/clearTaskInstances",
             None
         )));
+    }
+
+    #[test]
+    fn the_write_lane_allows_marks() {
+        for p in [
+            "/dags/a%20b/dagRuns/r%2B1",
+            "/dags/a%20b/dagRuns/r%2B1/taskInstances/t.x",
+            "/dags/a%20b/dagRuns/r%2B1/taskInstances/t.x/12",
+        ] {
+            assert!(check(Lane::Write, &Method::PATCH, p, None).is_ok(), "{p}");
+            assert!(refused(check(Lane::Read, &Method::PATCH, p, None)), "{p}");
+        }
+        for (m, p, q) in [
+            (
+                Method::PATCH,
+                "/dags/x/dagRuns/r",
+                Some("update_mask=state"),
+            ),
+            (Method::PATCH, "/dags/~/dagRuns/r", None),
+            (Method::PATCH, "/dags//dagRuns/r", None),
+            (Method::PATCH, "/dags/x/dagRuns/~", None),
+            (Method::PATCH, "/dags/x/dagRuns/", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/~", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/-1", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/a", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances/t/3/x", None),
+            (
+                Method::PATCH,
+                "/dags/x/dagRuns/r/taskInstances/t",
+                Some("a=1"),
+            ),
+            (Method::PATCH, "/dags/x/dagRuns", None),
+            (Method::PATCH, "/dags/x/dagRuns/r/taskInstances", None),
+            (Method::POST, "/dags/x/updateTaskInstancesState", None),
+            (Method::PUT, "/dags/x/dagRuns/r", None),
+            (Method::DELETE, "/dags/x/dagRuns/r", None),
+        ] {
+            assert!(refused(check(Lane::Write, &m, p, q)), "{m} {p} {q:?}");
+        }
     }
 
     #[test]

@@ -190,6 +190,51 @@ pub trait AirflowWriter: Send + Sync {
     /// changes nothing.
     async fn edit_connection(&self, id: &str, edit: &ConnectionEdit) -> Result<(), ClientError>;
     async fn delete_connection(&self, id: &str) -> Result<(), ClientError>;
+    /// Sets one task instance's state. Refused unsent when the DAG id or run
+    /// id is empty or `~`, the task id is empty, or the map index is negative.
+    async fn mark_task(&self, dag_id: &str, mark: &MarkTask) -> Result<(), ClientError>;
+    /// Sets a run's state. Refused unsent when the DAG id or run id is empty or `~`.
+    async fn mark_run(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        state: MarkState,
+    ) -> Result<DagRun, ClientError>;
+    /// A clear dry run with a fixed body: the task and everything downstream,
+    /// across DAGs through `ExternalTaskMarker` links. Changes nothing.
+    async fn mark_preview(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<TiRef>, ClientError>;
+}
+
+/// The state a mark sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkState {
+    Success,
+    Failed,
+}
+
+impl MarkState {
+    /// Airflow's name for the state, as in the request body.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One task instance to mark inside one run. `map_index` names one mapped
+/// instance; `None` marks the task itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MarkTask {
+    pub run_id: String,
+    pub task_id: String,
+    pub map_index: Option<i64>,
+    pub state: MarkState,
 }
 
 /// What a clear covers, always inside one run. No task means every task of

@@ -275,6 +275,8 @@ pub struct TiRef {
     pub dag_id: String,
     pub dag_run_id: String,
     pub task_id: String,
+    #[serde(default)]
+    pub execution_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

@@ -4,8 +4,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::client::{
-    AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, ConnectionEdit, NewConnection,
-    RunQuery, TiKey, Trigger, VariableEdit, WebLogin,
+    AirflowClient, AirflowWriter, BatchRunQuery, Clear, ClientError, ConnectionEdit, MarkState,
+    MarkTask, NewConnection, RunQuery, TiKey, Trigger, VariableEdit, WebLogin,
 };
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -376,9 +376,24 @@ pub struct FakeWriter {
     add_connection: Mutex<Option<Result<(), ClientError>>>,
     edit_connection: Mutex<Option<Result<(), ClientError>>>,
     delete_connection: Mutex<Option<Result<(), ClientError>>>,
+    mark_task: Mutex<Option<Result<(), ClientError>>>,
+    mark_run: Mutex<Option<Result<DagRun, ClientError>>>,
+    mark_preview: Mutex<Option<Result<Vec<TiRef>, ClientError>>>,
 }
 
 impl FakeWriter {
+    pub fn answer_mark_task(&self, result: Result<(), ClientError>) {
+        *self.mark_task.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_mark_run(&self, result: Result<DagRun, ClientError>) {
+        *self.mark_run.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_mark_preview(&self, result: Result<Vec<TiRef>, ClientError>) {
+        *self.mark_preview.lock().unwrap() = Some(result);
+    }
+
     pub fn answer_clear(&self, result: Result<Vec<TiRef>, ClientError>) {
         *self.clear.lock().unwrap() = Some(result);
     }
@@ -554,6 +569,57 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for delete_connection".into(),
+            )),
+        }
+    }
+
+    async fn mark_task(&self, dag_id: &str, mark: &MarkTask) -> Result<(), ClientError> {
+        let index = mark.map_index.map_or("none".to_string(), |i| i.to_string());
+        self.calls.lock().unwrap().push(format!(
+            "mark_task dag_id={dag_id} run_id={} task_id={} map_index={index} state={}",
+            mark.run_id,
+            mark.task_id,
+            mark.state.as_str()
+        ));
+        match &*self.mark_task.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for mark_task".into(),
+            )),
+        }
+    }
+
+    async fn mark_run(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        state: MarkState,
+    ) -> Result<DagRun, ClientError> {
+        self.calls.lock().unwrap().push(format!(
+            "mark_run dag_id={dag_id} run_id={run_id} state={}",
+            state.as_str()
+        ));
+        match &*self.mark_run.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for mark_run".into(),
+            )),
+        }
+    }
+
+    async fn mark_preview(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<TiRef>, ClientError> {
+        self.calls.lock().unwrap().push(format!(
+            "mark_preview dag_id={dag_id} run_id={run_id} task_id={task_id}"
+        ));
+        match &*self.mark_preview.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for mark_preview".into(),
             )),
         }
     }
