@@ -29,7 +29,7 @@ done
 
 # Recording order. The stills and the hero GIF come first, before clear and
 # changes make write_* runs that would show up in the DAG list.
-ORDER=(dag-list details log today week variables code instances trigger connection-edit hero clear changes)
+ORDER=(dag-list details log today week variables code trigger connection-edit hero clear changes)
 
 in_list() {
   local x=$1 y
@@ -93,7 +93,7 @@ demo_up() { curl -fsu admin:admin "$URL/api/v1/health" >/dev/null 2>&1; }
 api() { curl -fsS -u admin:admin "$@"; }
 
 # The manual-only DAGs that tapes change. Their runs exist only while recording.
-WRITE_DAGS=(write_clear write_clear_wide write_trigger)
+WRITE_DAGS=(write_clear write_clear_wide write_mark write_trigger)
 
 delete_write_runs() {
   local dag run
@@ -204,7 +204,7 @@ delete_write_runs
 for n in "${names[@]}"; do
   case $n in
     clear) failed_run write_clear_wide ;;
-    changes) failed_run write_clear ;;
+    changes) failed_run write_clear; failed_run write_mark ;;
   esac
   record_tape "$n"
 done

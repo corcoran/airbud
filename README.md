@@ -7,7 +7,7 @@ airbud can also pause, clear, trigger and mark DAGs, and edit variables and conn
 ![Tests](https://github.com/corcoran/airbud/actions/workflows/tests.yml/badge.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
 
-![airbud listing failing DAGs, opening a failing task's log at its first error, searching to a traceback line and opening that file in vi, then showing the Today and Daily schedule](docs/assets/hero.gif)
+![airbud listing failing DAGs, opening a failing task's log at its first error, searching to a traceback line and opening that file in vi, showing a mapped DAG's task times as bars with one row per instance, then showing the Today and Daily schedule](docs/assets/hero.gif)
 
 ## Features
 
@@ -49,7 +49,7 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 <table>
   <tr>
     <td width="50%"><img src="docs/assets/dag-list.png" alt="DAG list"><br>Broken DAG files and failing DAGs first, each with its latest error on the line below. Then the DAGs that failed in the last 24 hours, then the rest</td>
-    <td width="50%"><img src="docs/assets/details.png" alt="DAG details"><br>One column per run and one row per task, with run durations above. The panel below shows the selected run or task. From 160 columns, it sits beside the grid</td>
+    <td width="50%"><img src="docs/assets/details.png" alt="DAG details with bars"><br>One column per run, with run durations above. <code>b</code> shows each task's queued and run time as a bar, with one row per mapped instance. The panel shows the picked instance and its full label. From 160 columns, it sits beside the grid</td>
   </tr>
   <tr>
     <td><img src="docs/assets/log.png" alt="Task log"><br>A task log, opened at its first error. Paths into your DAG files are underlined when the file is on your machine</td>
@@ -60,20 +60,16 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
     <td><img src="docs/assets/week.png" alt="Schedule, Daily tab"><br>The last 7 to 28 days, as many as fit. Did every scheduled run happen, and on time?</td>
   </tr>
   <tr>
-    <td><img src="docs/assets/instances.png" alt="Instance list"><br>Every instance with its status. Production shows in red</td>
     <td><img src="docs/assets/clear.png" alt="Clear dialog on production"><br>Clear on a production instance: a red dialog with the tasks from Airflow's dry run. Only <code>y</code> confirms</td>
-  </tr>
-  <tr>
     <td><img src="docs/assets/trigger.png" alt="Trigger form"><br>A trigger form built from the DAG's params</td>
-    <td><img src="docs/assets/connection-edit.png" alt="Add a connection"><br>Add a connection: pick its type from a list, with a sample extra for that type beside the form</td>
   </tr>
   <tr>
+    <td><img src="docs/assets/connection-edit.png" alt="Add a connection"><br>Add a connection: pick its type from a list, with a sample extra for that type beside the form</td>
     <td><img src="docs/assets/variables.png" alt="Variables"><br>Variables. Values that look secret stay hidden until you press <code>r</code></td>
-    <td></td>
   </tr>
 </table>
 
-![airbud switching to the production instance, clearing a failed task after Airflow's dry run, and triggering a run with its params](docs/assets/changes.gif)
+![airbud switching to the production instance, clearing a failed task after Airflow's dry run, marking a failed task success after a preview of what Airflow runs again, and triggering a run with its params](docs/assets/changes.gif)
 
 [`demo/record.sh`](demo/README.md) makes these images. It runs airbud against a throwaway Airflow with fake data.
 

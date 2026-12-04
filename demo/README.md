@@ -25,7 +25,7 @@ demo/record.sh             # starts the demo, records every tape, checks the out
 
 | Flag / env | Effect |
 |---|---|
-| `--only NAME[,NAME]` | Record just these tapes: `dag-list details log today week variables code instances trigger connection-edit hero clear changes` |
+| `--only NAME[,NAME]` | Record just these tapes: `dag-list details log today week variables code trigger connection-edit hero clear changes` |
 | `--keep` | Leave the demo running afterwards |
 | `--reuse` | Skip `up.sh` when the demo already answers (implies `--keep`) |
 | `AIRBUD_BIN=path` | Record a different binary |
@@ -41,9 +41,9 @@ The app runs against `record.yaml`. It has two instances on the demo Airflow: `s
 
 `record.sh` records the tapes in a fixed order, the `ORDER` list in the script. A tape that is not in that list stops the script. The stills and the hero GIF come first. Then `clear` and `changes` change things on the demo:
 
-- Before the first tape, `record.sh` deletes every run of `write_clear`, `write_clear_wide` and `write_trigger`.
+- Before the first tape, `record.sh` deletes every run of `write_clear`, `write_clear_wide`, `write_mark` and `write_trigger`.
 - Before `clear`, it starts a `write_clear_wide` run and waits until it fails. The tape opens the clear dialog on `production` and doesn't confirm it.
-- Before `changes`, it does the same for `write_clear`. The tape clears `load` and its downstream task on `production`, then triggers `write_trigger`.
+- Before `changes`, it does the same for `write_clear` and `write_mark`. The tape clears `write_clear`'s `load` and its downstream task on `production`. It marks `write_mark`'s `load` success, then triggers `write_trigger`.
 - At the end, it deletes the `write_*` runs again.
 
 vhs sometimes finishes without writing an image and reports no error. Sometimes it never finishes. `record.sh` stops vhs after `VHS_LIMIT` seconds and tries each tape up to three times.
@@ -117,6 +117,8 @@ The demo runs on Airflow 2.10.1 with 14 days of history written straight into Po
 | `write_pause` | Manual only, one task. For testing pause and unpause |
 | `write_clear` | Manual only. `extract`, then `load` (always fails), then `publish`. For testing clears |
 | `write_clear_wide` | Manual only. Eight tasks: `load_customers` and `report` always fail, and the other six succeed. `notify` is mapped over three channels. For testing the four clear choices and their warnings |
+| `write_mark` | Manual only. `extract`, then `load` (always fails), then `publish`, `notify` and the `ExternalTaskMarker` `link`. For testing mark |
+| `write_mark_linked` | Manual only. `wait` senses `write_mark`'s `link`, then `report` runs. For testing a mark that reaches another DAG |
 | `write_trigger` | Manual only, with a typed param, a plain param, and a task that reads one undeclared `conf` key. For testing trigger |
 | `broken_dag` | Not a DAG. It fails to import, which gives the `broken_dag.py` row at the top of "failing now" |
 
