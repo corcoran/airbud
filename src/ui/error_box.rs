@@ -733,6 +733,95 @@ mod tests {
         );
     }
 
+    fn ctrl(m: &mut Model, c: char) {
+        crate::handlers::keyboard::handle_key(
+            m,
+            crossterm::event::KeyEvent::new(
+                KeyCode::Char(c),
+                crossterm::event::KeyModifiers::CONTROL,
+            ),
+        );
+    }
+
+    #[test]
+    fn half_pages_scroll_the_focused_details() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        draw(&m, 100, 26);
+        let half = (m.ui.panel_view.get().rows - 1).div_ceil(2);
+        ctrl(&mut m, 'd');
+        assert_eq!(m.ui.panel_scroll.get(), half);
+        ctrl(&mut m, 'u');
+        assert_eq!(m.ui.panel_scroll.get(), 0);
+    }
+
+    #[test]
+    fn half_pages_scroll_the_focused_error_box() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        let lines = (0..60).map(|i| format!("line {i}")).collect();
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines,
+                },
+            ),
+        );
+        press(&mut m, KeyCode::BackTab);
+        draw(&m, 119, 40);
+        let half = (m.ui.error_view.get().rows - 1).div_ceil(2);
+        ctrl(&mut m, 'd');
+        assert_eq!(m.ui.error_scroll.get(), half);
+        ctrl(&mut m, 'u');
+        assert_eq!(m.ui.error_scroll.get(), 0);
+    }
+
+    #[test]
+    fn j_and_k_scroll_the_focused_details_only_in_vim_mode() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        draw(&m, 100, 24);
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(m.ui.panel_scroll.get(), 0);
+        m.ui.vim_mode = true;
+        press(&mut m, KeyCode::Char('j'));
+        assert_eq!(m.ui.panel_scroll.get(), 1);
+        press(&mut m, KeyCode::Char('k'));
+        assert_eq!(m.ui.panel_scroll.get(), 0);
+    }
+
+    #[test]
+    fn a_split_box_at_60_columns_wraps_and_stops_at_its_end() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines: vec!["x".repeat(200), "end".into()],
+                },
+            ),
+        );
+        let out = draw(&m, 60, 40);
+        assert!(
+            out.contains("┌ Run ") && out.contains("┌ Error"),
+            "split: {out}"
+        );
+        assert!(out.lines().all(|l| l.chars().count() <= 60), "{out}");
+        press(&mut m, KeyCode::BackTab);
+        draw(&m, 60, 40);
+        press(&mut m, KeyCode::End);
+        assert_eq!(m.ui.error_scroll.get(), m.ui.error_view.get().max);
+        assert!(draw(&m, 60, 40).contains(" end"));
+    }
+
     #[test]
     fn a_narrow_box_wraps_without_panicking() {
         let mut m = details_model();

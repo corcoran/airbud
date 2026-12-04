@@ -984,6 +984,36 @@ mod tests {
     }
 
     #[test]
+    fn q_from_the_details_gives_the_focus_back_to_the_grid() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('q'));
+        assert_eq!(m.focus(), BoxFocus::Grid);
+        assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
+    }
+
+    #[test]
+    fn shift_tab_from_the_list_gives_the_focus_back_to_the_grid() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!((m.focus(), m.ui.instance_list), (BoxFocus::Grid, None));
+    }
+
+    #[test]
+    fn esc_from_the_details_keeps_their_scroll() {
+        let mut m = model();
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.focus(), BoxFocus::Grid);
+        assert_eq!(m.ui.panel_scroll.get(), 2);
+    }
+
+    #[test]
     fn details_keys_do_nothing_while_the_details_have_focus() {
         let mut m = model();
         on_plain(&mut m);
