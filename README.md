@@ -36,7 +36,7 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 - **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
 - **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
 - **Instances.** An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
-- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. A panel shows every field Airflow shows for the DAG, run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view.
+- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log and earlier tries each have their own view.
 - **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
@@ -324,6 +324,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `t` | Trigger a run of the DAG |
 | `←` `→` | Move between runs |
 | `↑` `↓` | Move between tasks (the top row is the run itself) |
+| `b` | Show each task's queued and run time as a bar (`b` again for squares) |
 | `c` | Deployed source code |
 | `Y` | Copy a summary of this DAG for an LLM |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
@@ -428,6 +429,7 @@ It never has the text of your DAG files or the modules they import. It names the
 - **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run, and `x` clears a task or run so it runs again. `m` marks a task or run as success or failed. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **`m` knows tasks by operator name.** It refuses a task whose operator is named `ExternalTaskMarker` or `SubDagOperator`. It also refuses the run row of a DAG that has a `SubDagOperator` task. It does not detect a subclass or a custom operator name. Marking such a task can change tasks in other DAGs that the dialog did not list.
 - **A mark can change mapped instances it doesn't show.** Before it marks, Airflow can add or remove instances of a mapped task. The dialog doesn't show how many instances a mapped task has after that.
+- **Bars show the latest try.** A task that retried shows the time of its last try only. A task that you clear and then mark before it runs again keeps the times of its earlier try, and its bar shows that earlier time.
 - **Editing a value with `^E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
 - **A secrets backend wins.** A variable or connection kept in a secrets backend wins over one edited here.
 - **Connection passwords** are never shown, because Airflow's API does not return them. You can set a new one here, but not clear one. Use `W` to clear it.

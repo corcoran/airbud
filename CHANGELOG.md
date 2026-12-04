@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The code view shows the source that Airflow runs, with Python highlighting. It says whether that source matches your local copy, and it lists the local modules the DAG imports
 - The Schedule tab puts every DAG on one time axis for today. Its Daily view shows, for each DAG and day, whether each scheduled run happened, was late, failed or never started
 - `p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run. Every change opens a dialog first. Clear lists the tasks from Airflow's dry run, and trigger opens a form with the DAG's params
+- `b` on the DAG view shows each task's time as a bar in its state color. `░` is the time the task waited in the queue, and the solid part is the time it ran. Each mapped instance gets its own row, and the panel shows its full label
 - `m` marks a task, one mapped instance or a run as success or failed. A preview shows first which tasks Airflow will run again, and which failed tasks in other DAGs a link leads to
 - `a`, `e` and `d` add, edit and delete variables and connections. A review shows each change before airbud saves it. Values that look secret stay hidden until you press `r`
 - On an instance with `production: true`, the name is red and only `y` confirms a change. Another key cancels, and a toast says that only `y` confirms. An instance with `read_only: true` hides every change
