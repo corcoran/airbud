@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -6,10 +7,11 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::airflow::types::{DagRun, RunState};
+use crate::airflow::types::{DagRun, RunState, TaskInstance, TiState};
+use crate::logic::bars::{TaskTime, bar_text, longest_time, task_time};
 use crate::logic::format::{clock, next_run_label, short_duration};
 use crate::logic::grid::{
-    BAR_ROWS, COL_WIDTH, MAPPED_MARK, cell, duration_bars, label_width, run_duration,
+    BAR_ROWS, MAPPED_MARK, cell, duration_bars, label_width, mapped_summary, run_duration,
     visible_run_count, window_start,
 };
 use crate::logic::runs::run_time;
@@ -217,9 +219,9 @@ fn pad(text: &str, width: usize) -> String {
     }
 }
 
-/// A run column: the text in the first five cells, styled, then an unstyled gap.
-fn column(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
-    let width = usize::from(COL_WIDTH) - 1;
+/// A run column `width` wide: the text in all but the last cell, styled, then an unstyled gap.
+fn column(spans: &mut Vec<Span<'static>>, text: &str, style: Style, width: u16) {
+    let width = usize::from(width) - 1;
     let shown: String = text.chars().take(width).collect();
     spans.push(Span::styled(format!("{shown:<width$}"), style));
     spans.push(Span::raw(" "));
@@ -233,6 +235,10 @@ struct Grid<'a> {
     label_cols: usize,
     columns: Vec<(usize, &'a DagRun)>,
     durations: Vec<Option<f64>>,
+    /// Width of one run column.
+    col_width: u16,
+    /// The time a full bar stands for, when bars are on.
+    scale: Option<f64>,
 }
 
 fn grid(
@@ -244,7 +250,8 @@ fn grid(
     height: usize,
 ) -> Vec<Line<'static>> {
     let label = label_width(state.task_labels());
-    let visible = visible_run_count(width, label, COL_WIDTH).max(1);
+    let col_width = model.col_width();
+    let visible = visible_run_count(width, label, col_width).max(1);
     let start = window_start(scroll, cursor.run(), visible, state.runs.len());
     let columns: Vec<(usize, &DagRun)> = state
         .runs
@@ -258,6 +265,14 @@ fn grid(
         .iter()
         .map(|(_, run)| run_duration(run, model.now))
         .collect();
+    let scale = model.ui.bars.then(|| {
+        crate::logic::bars::scale(columns.iter().flat_map(|(_, run)| {
+            state.order.iter().filter_map(|task_id| {
+                let tis = state.task_tis(&run.dag_run_id, task_id);
+                cell_time(state.task_is_mapped(task_id), &tis, model.now)
+            })
+        }))
+    });
     let grid = Grid {
         model,
         state,
@@ -265,6 +280,8 @@ fn grid(
         label_cols: usize::from(label),
         columns,
         durations,
+        col_width,
+        scale,
     };
     let mut rows = vec![grid.dates_row()];
     rows.extend(grid.bar_rows());
@@ -275,7 +292,46 @@ fn grid(
     rows
 }
 
+/// The time a cell's bar shows: a plain task's own, or a mapped task's longest instance.
+fn cell_time(is_mapped: bool, tis: &[&TaskInstance], now: DateTime<Utc>) -> Option<TaskTime> {
+    if is_mapped || tis.iter().any(|t| t.map_index >= 0) {
+        longest_time(tis, now)
+    } else {
+        tis.first().and_then(|ti| task_time(ti, now))
+    }
+}
+
 impl Grid<'_> {
+    /// A task cell's text and the state that colors it: the square's mark,
+    /// or with bars on a bar when the task has a time.
+    fn cell_text(&self, is_mapped: bool, tis: &[&TaskInstance]) -> (String, TiState) {
+        let square = cell(is_mapped, tis);
+        let Some(scale) = self.scale else {
+            return (square.text, square.state);
+        };
+        let mapped = is_mapped || tis.iter().any(|t| t.map_index >= 0);
+        let state = if mapped {
+            mapped_summary(tis).overall
+        } else {
+            square.state
+        };
+        let text = match cell_time(is_mapped, tis, self.model.now) {
+            Some(time) => bar_text(time, scale, usize::from(self.col_width) - 1),
+            None if mapped => ti_symbol(&state).0.to_string(),
+            None => square.text,
+        };
+        (text, state)
+    }
+
+    /// How the cursor's cell stands out: reversed squares, underlined bars.
+    fn cursor_modifier(&self) -> Modifier {
+        if self.scale.is_some() {
+            Modifier::UNDERLINED
+        } else {
+            Modifier::REVERSED
+        }
+    }
+
     fn blank(&self) -> Span<'static> {
         Span::raw(" ".repeat(self.label_cols))
     }
@@ -321,7 +377,12 @@ impl Grid<'_> {
                 Some(t) => t.with_timezone(&model.tz).format("%m-%d").to_string(),
                 None => String::new(),
             };
-            column(&mut spans, &text, self.on_run_row(*i, theme::SECONDARY));
+            column(
+                &mut spans,
+                &text,
+                self.on_run_row(*i, theme::SECONDARY),
+                self.col_width,
+            );
         }
         Line::from(spans)
     }
@@ -355,7 +416,7 @@ impl Grid<'_> {
                         RunState::Running => Style::new().fg(Color::Yellow),
                         _ => BAR,
                     };
-                    column(&mut spans, &format!("{c}{c}"), color);
+                    column(&mut spans, &format!("{c}{c}"), color, self.col_width);
                 }
                 Line::from(spans)
             })
@@ -366,7 +427,7 @@ impl Grid<'_> {
         let mut spans = vec![self.blank()];
         for d in &self.durations {
             let text = d.map(short_duration).unwrap_or_default();
-            column(&mut spans, &text, theme::SECONDARY);
+            column(&mut spans, &text, theme::SECONDARY, self.col_width);
         }
         Line::from(spans)
     }
@@ -374,12 +435,17 @@ impl Grid<'_> {
     fn run_row(&self) -> Line<'static> {
         let mut spans = vec![Span::raw(pad(" run", self.label_cols))];
         if self.empty_and_loaded() {
-            column(&mut spans, "·", Style::new().fg(theme::GRAY));
+            column(
+                &mut spans,
+                "·",
+                Style::new().fg(theme::GRAY),
+                self.col_width,
+            );
         }
         for (i, run) in &self.columns {
             let (symbol, color) = run_symbol(&run.state);
             let style = self.on_run_row(*i, Style::new().fg(theme::color(color)));
-            column(&mut spans, &symbol.to_string(), style);
+            column(&mut spans, &symbol.to_string(), style, self.col_width);
         }
         Line::from(spans)
     }
@@ -428,16 +494,21 @@ impl Grid<'_> {
             };
             let mut spans = self.label(task_id, is_mapped, label_style);
             if self.empty_and_loaded() {
-                column(&mut spans, "·", Style::new().fg(theme::GRAY));
+                column(
+                    &mut spans,
+                    "·",
+                    Style::new().fg(theme::GRAY),
+                    self.col_width,
+                );
             }
             for (i, run) in &self.columns {
                 let tis = state.task_tis(&run.dag_run_id, task_id);
-                let c = cell(is_mapped, &tis);
-                let mut style = Style::new().fg(theme::color(ti_symbol(&c.state).1));
+                let (text, cell_state) = self.cell_text(is_mapped, &tis);
+                let mut style = Style::new().fg(theme::color(ti_symbol(&cell_state).1));
                 if self.cursor == (GridCursor::Cell { task: t, run: *i }) {
-                    style = style.add_modifier(Modifier::REVERSED);
+                    style = style.add_modifier(self.cursor_modifier());
                 }
-                column(&mut spans, &c.text, style);
+                column(&mut spans, &text, style, self.col_width);
             }
             rows.push(Line::from(spans));
         }
@@ -1092,6 +1163,172 @@ mod tests {
             body(&m, w, h);
         }
     }
+    /// Times for every task instance of `reports_ingest()`. On 11-28,
+    /// `load_rows` waits 9 minutes in the queue, then runs 22 and fails.
+    fn with_times(m: &mut Model) {
+        let at = |day: usize, clock: &str| format!("2026-11-{day}T06:{clock}Z");
+        let timed = |id: &str, task: &str, map_index: i64, state: &str, times: [String; 3]| {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "reports_ingest", "dag_run_id": id, "task_id": task,
+                "map_index": map_index, "state": state, "try_number": 1,
+                "queued_when": times[0], "start_date": times[1], "end_date": times[2],
+            }))
+            .unwrap()
+        };
+        let mut tis = Vec::new();
+        for day in 19..=28 {
+            let failed = day == 28;
+            let id = format!("scheduled__{day}");
+            let t = |q: &str, s: &str, e: &str| [at(day, q), at(day, s), at(day, e)];
+            tis.push(timed(
+                &id,
+                "extract_reports",
+                -1,
+                "success",
+                t("00:00", "00:10", "02:00"),
+            ));
+            tis.push(timed(
+                &id,
+                "validate_schema",
+                -1,
+                "success",
+                t("02:00", "02:05", "03:00"),
+            ));
+            for k in 0..12 {
+                let (state, end) = if failed && k == 6 {
+                    ("failed", "09:00")
+                } else {
+                    ("success", "05:00")
+                };
+                tis.push(timed(&id, "fan_out", k, state, t("03:00", "03:10", end)));
+            }
+            let load = if failed {
+                timed(&id, "load_rows", -1, "failed", t("10:00", "19:00", "41:00"))
+            } else {
+                timed(
+                    &id,
+                    "load_rows",
+                    -1,
+                    "success",
+                    t("05:00", "05:05", "12:00"),
+                )
+            };
+            tis.push(load);
+        }
+        feed(
+            m,
+            ResponseBody::GridTis {
+                dag_id: "reports_ingest".into(),
+                tis,
+            },
+        );
+    }
+
+    fn timed_bars() -> Model {
+        let mut m = reports_ingest();
+        with_times(&mut m);
+        m.ui.bars = true;
+        m
+    }
+
+    const BAR_GLYPHS: &str = "░█▏▎▍▌▋▊▉";
+
+    fn line_of<'a>(out: &'a str, needle: &str) -> &'a str {
+        out.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{out}"))
+    }
+
+    #[test]
+    fn bars_replace_the_squares() {
+        let out = draw(&timed_bars(), 120, 30);
+        let line = line_of(&out, "load_rows");
+        assert!(!line.contains('■') && !line.contains('✗'), "{line}");
+        assert!(line.chars().any(|c| BAR_GLYPHS.contains(c)), "{line}");
+    }
+
+    #[test]
+    fn a_mapped_task_bar_is_its_longest_instance() {
+        let mut m = crate::ui::testing::details_model();
+        let timed = |task: &str, map_index: i64, state: &str, end: &str| {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "dag_run_id": "r1", "task_id": task, "map_index": map_index,
+                "state": state, "try_number": 1,
+                "start_date": "2026-11-27T06:00:00Z", "end_date": format!("2026-11-27T06:{end}Z"),
+            }))
+            .unwrap()
+        };
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![
+                    timed("plain", -1, "success", "01:00"),
+                    timed("fan", 0, "success", "01:00"),
+                    timed("fan", 1, "failed", "05:00"),
+                    timed("fan", 2, "success", "02:00"),
+                ],
+            },
+        );
+        m.ui.bars = true;
+        let out = draw(&m, 120, 30);
+        let (row, _) = find(&out, "fan [ ]");
+        let line = out.lines().nth(row).unwrap();
+        assert!(line.contains("█████████"), "{line}");
+        assert!(!line.contains("✗/"), "{line}");
+        let col = line[..line.find('█').unwrap()].chars().count();
+        let b = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        assert_eq!(b[(col as u16, row as u16)].fg, Color::Red);
+    }
+
+    #[test]
+    fn the_bar_cursor_is_underlined() {
+        let mut m = timed_bars();
+        *m.nav.base_mut() = Screen::DagDetails {
+            dag_id: "reports_ingest".into(),
+            cursor: GridCursor::Cell { task: 3, run: 0 },
+            scroll: 0,
+        };
+        let buffer = render_to_buffer(119, 30, |f| crate::ui::render(f, &m));
+        let (row, _) = find(&draw(&m, 119, 30), "load_rows");
+        let count = |modifier: Modifier| {
+            (0..119)
+                .filter(|x| buffer[(*x, row as u16)].modifier.contains(modifier))
+                .count()
+        };
+        assert_eq!(count(Modifier::UNDERLINED), 9);
+        assert_eq!(count(Modifier::REVERSED), 0);
+    }
+
+    #[test]
+    fn bars_before_task_instances_arrive_draw_no_bars() {
+        let mut m = reports_ingest();
+        m.instances[0]
+            .details
+            .get_mut("reports_ingest")
+            .unwrap()
+            .tis
+            .clear();
+        m.ui.bars = true;
+        let out = draw(&m, 120, 30);
+        for task in ["extract_reports", "validate_schema", "load_rows"] {
+            let line = line_of(&out, task);
+            assert!(!line.chars().any(|c| BAR_GLYPHS.contains(c)), "{line}");
+        }
+    }
+
+    #[test]
+    fn bars_fit_one_run_in_a_narrow_terminal() {
+        let out = draw(&timed_bars(), 40, 30);
+        let dates = line_of(&out, "11-28");
+        assert!(!dates.contains("11-27"), "{dates}");
+    }
+
+    #[test]
+    fn bars_snapshot() {
+        insta::assert_snapshot!(draw(&timed_bars(), 120, 30));
+    }
+
     #[test]
     fn no_text_is_dark_gray() {
         let b = render_to_buffer(119, 30, |f| crate::ui::render(f, &model()));

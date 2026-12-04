@@ -773,7 +773,16 @@ impl Model {
         let label = self
             .details(dag_id)
             .map_or(grid::LABEL_MIN, |d| grid::label_width(d.task_labels()));
-        grid::visible_run_count(self.ui.width, label, COL_WIDTH).max(1)
+        grid::visible_run_count(self.ui.width, label, self.col_width()).max(1)
+    }
+
+    /// Width of one run column on the DAG view: wider while bars are on.
+    pub fn col_width(&self) -> u16 {
+        if self.ui.bars {
+            crate::logic::bars::BAR_COL_WIDTH
+        } else {
+            COL_WIDTH
+        }
     }
 
     /// Opens the details screen and asks for the DAG, its runs and, once they

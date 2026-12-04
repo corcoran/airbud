@@ -262,6 +262,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('t') if list_active || in_details => trigger::open_trigger(model),
         KeyCode::Char('x') if in_details => crate::handlers::clear::open_clear(model),
         KeyCode::Char('m') if in_details => crate::handlers::mark::open_mark(model),
+        KeyCode::Char('b') if in_details => toggle_bars(model),
         KeyCode::Enter if list_active => open_selected(model),
         KeyCode::Char('/') if list_active && top => dag_filter::open(model),
         KeyCode::Tab if list_active && top => cycle_tag(model, 1),
@@ -431,6 +432,15 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
     if next != cursor {
         model.ui.reset_panel();
         model.request_panel();
+    }
+}
+
+/// Turns the DAG view's bars on or off. Off fits more runs, so their task
+/// instances are asked for.
+fn toggle_bars(model: &mut Model) {
+    model.ui.bars = !model.ui.bars;
+    if !model.ui.bars {
+        model.request_visible_tis();
     }
 }
 
@@ -1605,6 +1615,54 @@ mod tests {
         };
         assert_eq!(dag_id, "a1");
         assert_eq!(run_ids, &["r26", "r25", "r24"]);
+    }
+
+    #[test]
+    fn b_turns_bars_on_and_off() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Char('b'));
+        assert!(m.ui.bars);
+        press(&mut m, KeyCode::Char('b'));
+        assert!(!m.ui.bars);
+    }
+
+    #[test]
+    fn b_off_asks_for_the_runs_now_on_screen() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Char('b'));
+        m.outbox.clear();
+        press(&mut m, KeyCode::Char('b'));
+        let requests = sent(&m);
+        let [Request::LoadGridTis { dag_id, run_ids }] = requests.as_slice() else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(dag_id, "a1");
+        assert_eq!(run_ids, &["r27", "r26", "r25"]);
+    }
+
+    #[test]
+    fn b_does_nothing_on_the_dag_list() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Char('b'));
+        assert!(!m.ui.bars);
+    }
+
+    #[test]
+    fn bars_stay_on_in_another_dag() {
+        let mut m = grid(false);
+        press(&mut m, KeyCode::Char('b'));
+        press(&mut m, KeyCode::Esc);
+        m.open_details("a2".into());
+        assert!(m.ui.bars);
+    }
+
+    #[test]
+    fn visible_runs_counts_wider_columns_with_bars() {
+        let mut m = grid(false);
+        m.ui.width = 22 + 10 * 3;
+        assert_eq!(m.visible_runs("a1"), 5);
+        m.ui.bars = true;
+        assert_eq!(m.visible_runs("a1"), 3);
     }
 
     #[test]

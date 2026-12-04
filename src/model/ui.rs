@@ -483,6 +483,8 @@ pub struct UiState {
     pub errors_scroll: Cell<usize>,
     /// Scroll of the details panel, clamped the same way.
     pub panel_scroll: Cell<usize>,
+    /// The DAG view draws each task's time as a bar instead of its state square.
+    pub bars: bool,
     /// The mapped instance picked from the list, for the selected mapped cell.
     pub mapped_pick: Option<i64>,
     /// The cursor of the panel's mapped-instance list while that list has
@@ -537,6 +539,7 @@ impl UiState {
             help_scroll: Cell::new(0),
             errors_scroll: Cell::new(0),
             panel_scroll: Cell::new(0),
+            bars: false,
             mapped_pick: None,
             instance_list: None,
             try_pick: None,

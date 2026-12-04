@@ -221,6 +221,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             write_hint("t", "trigger", "trigger a run of the DAG"),
             hint(left_right, "run", "move between runs"),
             hint(up_down, "task", "move between tasks"),
+            hint(
+                "b",
+                "bars",
+                "show each task's queued and run time as a bar (b again for squares)",
+            ),
             hint("c", "code", "show the DAG's source"),
             COPY_FOR_LLM,
             hint("R", "templates", "show the task's rendered templates"),
@@ -587,6 +592,17 @@ mod tests {
         let trigger = write_hint("t", "trigger", "trigger a run of the DAG");
         assert_eq!(screen_keys(ScreenKind::DagList, false)[2], trigger);
         assert_eq!(screen_keys(ScreenKind::DagView, false)[5], trigger);
+    }
+
+    #[test]
+    fn dag_view_lists_b_for_bars() {
+        let bars = KeyHint {
+            keys: "b",
+            label: "bars",
+            help: "show each task's queued and run time as a bar (b again for squares)",
+            writes: false,
+        };
+        assert!(screen_keys(ScreenKind::DagView, false).contains(&bars));
     }
 
     #[test]
