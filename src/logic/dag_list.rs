@@ -30,7 +30,7 @@ pub struct DagRow {
     pub description: Option<String>,
     pub group: DagGroup,
     pub paused: bool,
-    /// The newest run is running.
+    /// One of the 10 newest runs is running.
     pub running: bool,
     pub schedule: String,
     /// The newest run: its state, when it started and how long it took.
@@ -110,7 +110,8 @@ pub fn broken_file_errors<'a>(
 /// Rows in display order. Empty groups are left out. `recent` holds each DAG's
 /// runs newest first. Paused DAGs are always in `Other`, and dropped from it
 /// when `filter.hide_paused`. Broken files come first in `FailingNow`, and only
-/// when `show_broken_files`.
+/// when `show_broken_files`. With `filter.only_running`, only running DAGs are
+/// left, in their usual groups, and no broken files.
 #[allow(clippy::too_many_arguments)]
 pub fn build_rows(
     dags: &[Dag],
@@ -136,9 +137,13 @@ pub fn build_rows(
         } else {
             (DagGroup::Other, 2)
         };
-        groups[slot].push(row(dag, group, runs, failures, &files));
+        let row = row(dag, group, runs, failures, &files);
+        if filter.only_running && !row.running {
+            continue;
+        }
+        groups[slot].push(row);
     }
-    let mut broken: Vec<ListRow> = if show_broken_files {
+    let mut broken: Vec<ListRow> = if show_broken_files && !filter.only_running {
         broken_file_errors(dags, import_errors)
             .map(|error| {
                 let summary = import_summary(error, remote_dags);
@@ -218,7 +223,7 @@ fn row(
         description: dag.description.clone().filter(|d| !d.is_empty()),
         group,
         paused: dag.is_paused,
-        running: runs.first().is_some_and(|r| r.state == RunState::Running),
+        running: runs.iter().take(10).any(|r| r.state == RunState::Running),
         schedule: schedule_short(
             dag.schedule_interval.as_ref(),
             dag.timetable_description.as_deref(),
@@ -727,5 +732,106 @@ mod tests {
         let groups = list_rows(&dags, &HashMap::new(), &[], &errors, true, true);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].1[0].key(), "x.py");
+    }
+
+    const RUNNING: ListFilter = ListFilter {
+        hide_paused: false,
+        only_running: true,
+    };
+
+    fn filtered(
+        dags: &[Dag],
+        recent: &HashMap<String, Vec<DagRun>>,
+        errors: &[ImportError],
+        filter: ListFilter,
+    ) -> Vec<(DagGroup, Vec<String>)> {
+        build_rows(
+            dags,
+            recent,
+            &HashMap::new(),
+            errors,
+            Some("/opt/airflow/dags"),
+            &|_| true,
+            filter,
+            true,
+        )
+        .into_iter()
+        .map(|(g, rows)| (g, rows.iter().map(|r| r.key().to_string()).collect()))
+        .collect()
+    }
+
+    #[test]
+    fn an_older_running_run_counts_as_running() {
+        let dags = [dag("a", "/a.py"), dag("b", "/b.py")];
+        let runs = recent(vec![
+            run("a", "1", "running", 1),
+            run("a", "2", "success", 2),
+            run("b", "1", "queued", 1),
+        ]);
+        let groups = rows(&dags, &runs, &[], &[], false);
+        let row = |id: &str| {
+            groups
+                .iter()
+                .flat_map(|(_, r)| r)
+                .find(|r| r.dag_id == id)
+                .unwrap()
+                .clone()
+        };
+        assert!(row("a").running);
+        assert!(!row("b").running);
+    }
+
+    #[test]
+    fn only_running_keeps_running_dags_in_every_group() {
+        let dags = ["fail_run", "fail_idle", "ok_run", "ok_idle", "queued"]
+            .map(|id| dag(id, &format!("/{id}.py")));
+        let runs = recent(vec![
+            run("fail_run", "1", "failed", 1),
+            run("fail_run", "2", "running", 2),
+            run("fail_idle", "1", "failed", 1),
+            run("ok_run", "1", "success", 1),
+            run("ok_run", "2", "running", 2),
+            run("ok_idle", "1", "success", 1),
+            run("queued", "1", "success", 1),
+            run("queued", "2", "queued", 2),
+        ]);
+        assert_eq!(
+            filtered(&dags, &runs, &[], RUNNING),
+            [
+                (DagGroup::FailingNow, vec!["fail_run".to_string()]),
+                (DagGroup::Other, vec!["ok_run".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_running_hides_broken_files() {
+        let dags = [dag("a", "/opt/airflow/dags/a.py")];
+        let runs = recent(vec![run("a", "1", "running", 1)]);
+        let errors = [import_error("/opt/airflow/dags/broken.py")];
+        let all = filtered(&dags, &runs, &errors, ListFilter::default());
+        assert_eq!(
+            all[0],
+            (DagGroup::FailingNow, vec!["broken.py".to_string()])
+        );
+        assert_eq!(
+            filtered(&dags, &runs, &errors, RUNNING),
+            [(DagGroup::Other, vec!["a".to_string()])]
+        );
+    }
+
+    #[test]
+    fn a_running_paused_dag_shows_unless_paused_dags_are_hidden() {
+        let dags = [paused("p")];
+        let runs = recent(vec![run("p", "1", "running", 1)]);
+        assert_eq!(
+            filtered(&dags, &runs, &[], RUNNING),
+            [(DagGroup::Other, vec!["p".to_string()])]
+        );
+        let both = ListFilter {
+            hide_paused: true,
+            only_running: true,
+        };
+        assert!(filtered(&dags, &runs, &[], both).is_empty());
     }
 }
