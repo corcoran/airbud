@@ -6,7 +6,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::airflow::client::ClientError;
 use crate::airflow::types::{Dag, DagDetails};
 use crate::handlers::errors::note_write_failure;
-use crate::logic::actions::{Action, failure_text, refresh_after, success_text, write_action};
+use crate::logic::actions::{
+    Action, PRODUCTION_CANCELLED, failure_text, refresh_after, success_text, write_action,
+};
 use crate::logic::dag_list::ListRow;
 use crate::model::{Dialog, InstanceStatus, Model, PauseDialog, Screen, Toast};
 use crate::services::instance::{Request, RequestKey};
@@ -104,6 +106,19 @@ pub(crate) fn confirms(key: KeyEvent, production: bool) -> bool {
         }
 }
 
+/// On production a key other than `y` or Esc closes a write dialog, or sends a
+/// review back to its form, and nothing else on screen says why.
+pub(crate) fn note_wrong_key(
+    model: &mut Model,
+    production: bool,
+    key: KeyEvent,
+    text: &'static str,
+) {
+    if production && key.code != KeyCode::Esc {
+        model.ui.toasts.push(Toast::info(text));
+    }
+}
+
 /// What a key does in the review stage of an edit dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewAction {
@@ -166,9 +181,11 @@ pub fn pause_key(model: &mut Model, key: KeyEvent) {
         return;
     }
     if !confirms(key, dialog.production) {
-        if dialog.production || key.code == KeyCode::Esc {
+        let production = dialog.production;
+        if production || key.code == KeyCode::Esc {
             model.ui.dialog = None;
         }
+        note_wrong_key(model, production, key, PRODUCTION_CANCELLED);
         return;
     }
     dialog.sending = true;
@@ -683,6 +700,31 @@ pub(crate) mod tests {
         let m = pause_a_sent(true);
         assert!(m.instances[0].write_in_flight);
         assert!(dialog(&m).sending);
+    }
+
+    /// Whether the toasts hold `text` as an info toast.
+    pub(crate) fn says(m: &Model, text: &str) -> bool {
+        toasts(m).contains(&(text.to_string(), ToastKind::Info))
+    }
+
+    #[test]
+    fn a_wrong_key_on_production_says_only_y_confirms() {
+        use crate::logic::actions::PRODUCTION_CANCELLED;
+        for key in [KeyCode::Enter, KeyCode::Char('n'), KeyCode::Down] {
+            let mut m = model_with(true, false);
+            open_pause(&mut m);
+            press(&mut m, key);
+            assert_eq!(m.ui.dialog, None, "{key:?}");
+            assert!(says(&m, PRODUCTION_CANCELLED), "{key:?}");
+        }
+        let mut m = model_with(true, false);
+        open_pause(&mut m);
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_CANCELLED), "Esc is a plain cancel");
+        let mut m = model();
+        open_pause(&mut m);
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_CANCELLED), "not on other instances");
     }
 
     #[test]

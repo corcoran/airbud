@@ -250,7 +250,7 @@ Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local
 
 ## Changing DAGs
 
-Every change opens a dialog first. On a `production: true` instance the dialog is red and only `y` confirms. `read_only: true` hides every change.
+Every change opens a dialog first. On a `production: true` instance the dialog is red and only `y` confirms. Another key cancels. If that key isn't `Esc`, a toast says that only `y` confirms. `read_only: true` hides every change.
 
 - **Pause.** `p` on the DAG list or the DAG view pauses or unpauses the DAG.
 - **Clear.** `x` on the DAG view clears the task or run under the cursor, so it runs again. On a task, `1` clears the task and `2` clears it and everything downstream. On the run row, `1` clears the failed tasks and `2` clears every task. Airflow's dry run lists the tasks before you confirm.
@@ -400,9 +400,9 @@ In the add and edit dialog:
 
 A connection's type is picked from a list. The list holds the types Airflow 2.10.1 ships with, plus any type already used on the instance. From 110 columns a panel beside the form shows the sample extra. The sample holds the web UI's example values, and any key you leave in it is saved.
 
-The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. On other instances `y` or `Enter` saves and `Esc` goes back.
+The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. If that key isn't `Esc`, a toast says so. On other instances `y` or `Enter` saves and `Esc` goes back.
 
-The variable delete dialog shows the key, the description and the first lines of the value. The connection delete dialog shows the id, the type, the host and the login. On a `production: true` instance only `y` deletes, and any other key cancels. The exception is `^R` in a variable's dialog, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
+The variable delete dialog shows the key, the description and the first lines of the value. The connection delete dialog shows the id, the type, the host and the login. On a `production: true` instance only `y` deletes, and any other key cancels. If that key isn't `Esc`, a toast says so. The exception is `^R` in a variable's dialog, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
 
 `^D` and `^U` move half as far as `PgDn` and `PgUp`, wherever those work.
 

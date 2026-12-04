@@ -5,11 +5,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::airflow::client::{ClientError, Trigger};
 use crate::airflow::types::{DagDetails, DagRun};
-use crate::handlers::actions::{placed, refresh, write_target};
+use crate::handlers::actions::{note_wrong_key, placed, refresh, write_target};
 use crate::handlers::editor::edit_request;
 use crate::handlers::errors::{note_write_failure, record_write_failure};
 use crate::logic::actions::{
-    Action, airflow_detail, failure_text, refresh_after, shown_in_form, triggered_text,
+    Action, PRODUCTION_BACK, airflow_detail, failure_text, refresh_after, shown_in_form,
+    triggered_text,
 };
 use crate::logic::banner::short_phrase;
 use crate::logic::trigger::{
@@ -111,7 +112,11 @@ pub fn trigger_key(model: &mut Model, key: KeyEvent) {
             KeyCode::PageDown => form.scroll += 10,
             KeyCode::Up => form.scroll = form.scroll.saturating_sub(1),
             KeyCode::PageUp => form.scroll = form.scroll.saturating_sub(10),
-            _ => form.stage = TriggerStage::Editing,
+            _ => {
+                form.stage = TriggerStage::Editing;
+                let production = form.production;
+                note_wrong_key(model, production, key, PRODUCTION_BACK);
+            }
         },
         TriggerStage::Editing => editing_key(model, key),
     }
@@ -735,6 +740,24 @@ mod tests {
         assert_eq!(sent(&m).len(), 1);
         assert_eq!(sent(&m)[0].2.conf["batch_size"], json!(250));
         assert_eq!(form(&m).stage, TriggerStage::Sending);
+    }
+
+    #[test]
+    fn a_wrong_key_on_the_production_summary_says_only_y_confirms() {
+        use crate::handlers::actions::tests::says;
+        use crate::logic::actions::PRODUCTION_BACK;
+        let mut m = ready(true);
+        open_trigger(&mut m);
+        key(&mut m, KeyCode::Enter);
+        assert_eq!(form(&m).stage, TriggerStage::Summary);
+        key(&mut m, KeyCode::Enter);
+        assert_eq!(form(&m).stage, TriggerStage::Editing);
+        assert!(says(&m, PRODUCTION_BACK));
+        let mut m = ready(true);
+        open_trigger(&mut m);
+        key(&mut m, KeyCode::Enter);
+        key(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_BACK), "Esc is a plain way back");
     }
 
     #[test]

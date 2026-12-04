@@ -6,9 +6,12 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::airflow::client::{ClientError, MarkState, MarkTask};
 use crate::airflow::types::{DagRun, TaskInstance, TiRef, TiState};
-use crate::handlers::actions::{close_dialog, confirms, placed, refresh, write_target};
+use crate::handlers::actions::{
+    close_dialog, confirms, note_wrong_key, placed, refresh, write_target,
+};
 use crate::handlers::details::PICK_FIRST;
 use crate::handlers::errors::record_write_failure;
+use crate::logic::actions::PRODUCTION_CANCELLED;
 use crate::logic::mark::{
     CHOICES, LINK_TASK, MARKER_OPERATOR, SUBDAG_OPERATOR, SUBDAG_RUN, SUBDAG_TASK,
     default_run_choice, default_task_choice, marked_text, preview_error, reruns, run_change,
@@ -289,9 +292,11 @@ pub fn mark_key(model: &mut Model, key: KeyEvent) {
         };
     let confirms = confirms(key, dialog.production);
     if !own && !confirms {
-        if !dialog.production && key.code != KeyCode::Esc {
+        let production = dialog.production;
+        if !production && key.code != KeyCode::Esc {
             model.ui.dialog = Some(Dialog::Mark(dialog));
         }
+        note_wrong_key(model, production, key, PRODUCTION_CANCELLED);
         return;
     }
     if confirms && ready(&dialog) {
@@ -875,6 +880,25 @@ mod tests {
         assert_eq!(run_marks(&m), [MarkState::Success]);
         assert!(dialog(&m).sending);
         assert!(m.instances[0].write_in_flight);
+    }
+
+    #[test]
+    fn a_wrong_key_on_production_says_only_y_confirms() {
+        use crate::handlers::actions::tests::says;
+        use crate::logic::actions::PRODUCTION_CANCELLED;
+        let mut m = previewed(true);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.dialog, None);
+        assert!(says(&m, PRODUCTION_CANCELLED));
+        let mut m = previewed(true);
+        press(&mut m, KeyCode::Char('2'));
+        assert!(
+            !says(&m, PRODUCTION_CANCELLED),
+            "a choice key is the dialog's own"
+        );
+        let mut m = previewed(true);
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_CANCELLED), "Esc is a plain cancel");
     }
 
     #[test]

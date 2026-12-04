@@ -289,6 +289,8 @@ fn production_takes_only_y() {
     );
     tui.send("Enter").unwrap();
     tui.wait_gone("Pause on DEMO-PROD", WAIT).unwrap();
+    tui.wait_for("Cancelled. On production, only y confirms.", WAIT)
+        .unwrap();
     assert!(!is_paused());
     tui.send("p").unwrap();
     tui.wait_for("Pause on DEMO-PROD", WAIT).unwrap();
@@ -839,6 +841,8 @@ fn mark_on_production_takes_only_y() {
     tui.wait_for("Airflow will run these again:", WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_gone("Mark on DEMO-PROD", WAIT).unwrap();
+    tui.wait_for("Cancelled. On production, only y confirms.", WAIT)
+        .unwrap();
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(ti_state(MARK_DAG, &run, "load"), "Failed");
     tui.send("m").unwrap();

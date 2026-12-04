@@ -22,6 +22,13 @@ pub enum Action {
 /// What a 403 on a write means.
 pub const ROLE: &str = "Airflow says your role can't do this. Pause, clear, trigger and mark need the User role or higher, with access to this DAG.";
 
+/// What a production dialog says when a key other than `y` or Esc closes it.
+pub const PRODUCTION_CANCELLED: &str = "Cancelled. On production, only y confirms.";
+
+/// What a production review says when a key other than `y` or Esc sends it
+/// back to its form.
+pub const PRODUCTION_BACK: &str = "Back to the form. On production, only y confirms.";
+
 /// What a 403 on a variable or connection write means.
 pub const EDIT_ROLE: &str = "Airflow says your role can't do this. Changing variables and connections needs the Op role or higher.";
 

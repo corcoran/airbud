@@ -7,10 +7,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::airflow::client::ClientError;
 use crate::airflow::types::Variable;
 use crate::handlers::actions::{
-    ReviewAction, confirms, reload_selected, review_action, start_write, write_instance,
+    ReviewAction, confirms, note_wrong_key, reload_selected, review_action, start_write,
+    write_instance,
 };
 use crate::handlers::editor::edit_request;
 use crate::handlers::varconn::shown_variable;
+use crate::logic::actions::{PRODUCTION_BACK, PRODUCTION_CANCELLED};
 use crate::logic::banner::short_phrase;
 use crate::logic::secrets::should_hide;
 use crate::logic::text_box::TextBox;
@@ -166,9 +168,11 @@ pub fn delete_key(model: &mut Model, key: KeyEvent) {
         return;
     }
     if !confirms(key, d.production) {
-        if d.production || key.code == KeyCode::Esc {
+        let production = d.production;
+        if production || key.code == KeyCode::Esc {
             model.ui.dialog = None;
         }
+        note_wrong_key(model, production, key, PRODUCTION_CANCELLED);
         return;
     }
     d.sending = true;
@@ -208,7 +212,11 @@ fn review_key(model: &mut Model, key: KeyEvent) {
         ReviewAction::Up => d.scroll = d.scroll.saturating_sub(1),
         ReviewAction::PageUp => d.scroll = d.scroll.saturating_sub(10),
         ReviewAction::Send => send(model),
-        ReviewAction::Back => d.stage = EditStage::Editing,
+        ReviewAction::Back => {
+            d.stage = EditStage::Editing;
+            let production = d.production;
+            note_wrong_key(model, production, key, PRODUCTION_BACK);
+        }
         ReviewAction::Ignore => {}
     }
 }
@@ -860,6 +868,33 @@ mod tests {
         assert_eq!(dialog(&m).value.text(), "s3cretx");
         ctrl(&mut m, 'r');
         assert!(dialog(&m).hidden());
+    }
+
+    #[test]
+    fn a_wrong_key_on_production_says_only_y_confirms() {
+        use crate::handlers::actions::tests::says;
+        use crate::logic::actions::{PRODUCTION_BACK, PRODUCTION_CANCELLED};
+        let mut m = editing(true, 0);
+        typed(&mut m, "2");
+        ctrl(&mut m, 's');
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(dialog(&m).stage, EditStage::Editing);
+        assert!(says(&m, PRODUCTION_BACK));
+        let mut m = editing(true, 0);
+        typed(&mut m, "2");
+        ctrl(&mut m, 's');
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_BACK), "Esc is a plain way back");
+
+        let mut m = on_variables(true, false);
+        press(&mut m, KeyCode::Char('d'));
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.dialog, None);
+        assert!(says(&m, PRODUCTION_CANCELLED));
+        let mut m = on_variables(true, false);
+        press(&mut m, KeyCode::Char('d'));
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_CANCELLED), "Esc is a plain cancel");
     }
 
     #[test]

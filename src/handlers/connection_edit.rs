@@ -7,11 +7,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::airflow::client::ClientError;
 use crate::airflow::types::Connection;
 use crate::handlers::actions::{
-    ReviewAction, confirms, reload_selected, review_action, start_write, write_instance,
+    ReviewAction, confirms, note_wrong_key, reload_selected, review_action, start_write,
+    write_instance,
 };
 use crate::handlers::editor::edit_request;
 use crate::handlers::keyboard::list_step;
 use crate::handlers::varconn::shown_connection;
+use crate::logic::actions::{PRODUCTION_BACK, PRODUCTION_CANCELLED};
 use crate::logic::banner::short_phrase;
 use crate::logic::conn_types::{sample, type_list};
 use crate::logic::connection_edit::{check, edit, form_of, new_connection};
@@ -215,9 +217,11 @@ pub fn delete_key(model: &mut Model, key: KeyEvent) {
         return;
     };
     if !confirms(key, d.production) {
-        if d.production {
+        let production = d.production;
+        if production {
             model.ui.dialog = None;
         }
+        note_wrong_key(model, production, key, PRODUCTION_CANCELLED);
         return;
     }
     let request = Request::DeleteConnection {
@@ -257,7 +261,11 @@ fn review_key(model: &mut Model, key: KeyEvent) {
         ReviewAction::Up => d.scroll = d.scroll.saturating_sub(1),
         ReviewAction::PageUp => d.scroll = d.scroll.saturating_sub(10),
         ReviewAction::Send => send(model),
-        ReviewAction::Back => d.stage = EditStage::Editing,
+        ReviewAction::Back => {
+            d.stage = EditStage::Editing;
+            let production = d.production;
+            note_wrong_key(model, production, key, PRODUCTION_BACK);
+        }
         ReviewAction::Ignore => {}
     }
 }
@@ -1246,6 +1254,39 @@ mod tests {
                 .is_some_and(|e| e.starts_with("The extra still has hidden values (***)."))
         );
         assert_eq!(dialog(&m).stage, EditStage::Editing);
+    }
+
+    #[test]
+    fn a_wrong_key_on_production_says_only_y_confirms() {
+        use crate::handlers::actions::tests::says;
+        use crate::logic::actions::{PRODUCTION_BACK, PRODUCTION_CANCELLED};
+        let mut m = editing(true, 1);
+        focus_on(&mut m, ConnectionField::Host);
+        typed(&mut m, "2");
+        ctrl(&mut m, 's');
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(dialog(&m).stage, EditStage::Editing);
+        assert!(says(&m, PRODUCTION_BACK));
+        let mut m = editing(true, 1);
+        focus_on(&mut m, ConnectionField::Host);
+        typed(&mut m, "2");
+        ctrl(&mut m, 's');
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_BACK), "Esc is a plain way back");
+
+        let mut m = on_connections(true, false);
+        select(&mut m, 3);
+        press(&mut m, KeyCode::Char('d'));
+        answer(&mut m, listed()[3].clone());
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.dialog, None);
+        assert!(says(&m, PRODUCTION_CANCELLED));
+        let mut m = on_connections(true, false);
+        select(&mut m, 3);
+        press(&mut m, KeyCode::Char('d'));
+        answer(&mut m, listed()[3].clone());
+        press(&mut m, KeyCode::Esc);
+        assert!(!says(&m, PRODUCTION_CANCELLED), "Esc is a plain cancel");
     }
 
     #[test]
