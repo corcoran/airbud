@@ -34,7 +34,7 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 ### And more
 
 - **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
-- **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first.
+- **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first. `R` shows only the running DAGs.
 - **Instances.** An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
 - **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log and earlier tries each have their own view.
 - **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command.
@@ -305,6 +305,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `Y` | Copy a summary of the DAG, or the import error, for an LLM |
 | `T` | Edit this DAG's local tags |
 | `P` | Hide or show paused DAGs |
+| `R` | Show only running DAGs, or all of them |
 | `r` | Check the selected instance again |
 | `S` | Show or hide the startup check |
 

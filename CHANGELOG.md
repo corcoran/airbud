@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Watch several Airflow instances, such as production and staging on Amazon MWAA. `i` goes to the next instance and keeps you on the same screen and DAG. `I` lists every instance with its status
 - The DAG list shows broken DAG files and failing DAGs first, each with its latest error on the line below. `/` filters the list with a fuzzy search, and Tab steps through the tags
+- `R` on the DAG list shows only the running DAGs, and the title then ends in `running only`. A DAG counts as running when one of its last 10 runs is in the `running` state. When nothing runs, the list says so
 - The DAG view has one column per run and one row per task, with the run durations above. A panel shows every field of the selected run or task. Rendered templates, XCom values, the event log and earlier tries each have their own view
 - A task log opens at its first error. `/` searches it, `f` follows a running task, and `t` runs your own tail command. Paths in a traceback point to your local DAG files, and `Enter` opens one in your editor at that line
 - The code view shows the source that Airflow runs, with Python highlighting. It says whether that source matches your local copy, and it lists the local modules the DAG imports
