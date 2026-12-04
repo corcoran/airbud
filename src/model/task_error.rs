@@ -5,7 +5,7 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 
 use crate::airflow::client::TiKey;
-use crate::airflow::types::{RunState, TaskInstance};
+use crate::airflow::types::{RunState, TaskInstance, TiState};
 use crate::logic::failure::first_failed_task;
 use crate::logic::task_error::{ErrorText, has_error};
 use crate::model::{GridCursor, Model, Screen, TiId};
@@ -88,12 +88,20 @@ impl Model {
                 let mapped = sel.mapped_summary || sel.key.map_index.is_some();
                 if mapped && self.ui.instance_list.is_some() && self.instance_list_shown() {
                     let refs = self.mapped_refs();
-                    if !refs.iter().any(|t| has_error(&t.state)) {
+                    // The grid's rule: a mapped task gets a box once an instance failed
+                    if !refs.iter().any(|t| t.state == TiState::Failed) {
                         return None;
                     }
                     let at = self.ui.instance_list?.min(refs.len() - 1);
                     let ti = refs[at];
-                    return Some(ErrorTarget::of(ti, TargetLabel::Instance(ti.map_index)));
+                    let label = TargetLabel::Instance(ti.map_index);
+                    if Some(ti.map_index) == self.ui.mapped_pick
+                        && let Some((shown, _)) = self.panel_ti()
+                    {
+                        // The picked instance keeps the try `[` and `]` picked
+                        return Some(ErrorTarget::of(&shown, label));
+                    }
+                    return Some(ErrorTarget::of(ti, label));
                 }
                 if sel.mapped_summary {
                     let ti = first_failed_task(self.mapped_refs())?;
@@ -151,10 +159,11 @@ impl Model {
         if !due || !target.has_error {
             return;
         }
-        let dags_root = self.dag_file(&target.key.dag_id).and_then(|file| {
-            self.selected_instance()
-                .and_then(|instance| instance.dags_root(&file))
-        });
+        // Only the last fallback of `dags_root` needs the DAG's file
+        let file = self.dag_file(&target.key.dag_id).unwrap_or_default();
+        let dags_root = self
+            .selected_instance()
+            .and_then(|instance| instance.dags_root(&file));
         let Some(state) = self.selected_details_mut(&target.key.dag_id) else {
             return;
         };
@@ -517,6 +526,94 @@ mod tests {
         );
         assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
         assert_eq!(m.errors.entries().len(), 1, "the errors page still has it");
+    }
+
+    #[test]
+    fn a_mapped_task_whose_only_bad_instance_waits_to_retry_has_no_box() {
+        let mut m = details_model();
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![
+                    ti("plain", -1, "failed"),
+                    ti("fan", 0, "success"),
+                    ti("fan", 1, "up_for_retry"),
+                    ti("fan", 2, "success"),
+                ],
+            },
+        );
+        on_fan(&mut m);
+        assert_eq!(m.error_target(), None);
+        m.ui.instance_list = Some(1);
+        assert_eq!(m.error_target(), None, "the list follows the grid's rule");
+    }
+
+    #[test]
+    fn the_dags_folder_is_known_without_the_dags_file() {
+        let mut m = details_model();
+        m.instances[0].remote_dags = Some("/opt/airflow/dags".into());
+        if let Some(d) = m.instances[0]
+            .details
+            .get_mut("d")
+            .and_then(|s| s.details.as_mut())
+        {
+            d.dag.fileloc = String::new();
+        }
+        on_plain(&mut m);
+        rest(&mut m);
+        let asked_now = asked(&mut m);
+        let [Request::LoadTaskError { dags_root, .. }] = asked_now.as_slice() else {
+            panic!("{asked_now:?}")
+        };
+        assert_eq!(dags_root.as_deref(), Some("/opt/airflow/dags"));
+    }
+
+    #[test]
+    fn the_list_keeps_an_earlier_try_picked_on_its_instance() {
+        let mut m = details_model();
+        let mut retried = ti("fan", 1, "success");
+        retried.try_number = 2;
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![
+                    ti("plain", -1, "failed"),
+                    ti("fan", 0, "success"),
+                    retried.clone(),
+                    ti("fan", 2, "failed"),
+                ],
+            },
+        );
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.mapped_pick, Some(1));
+        press(&mut m, KeyCode::Esc);
+        press(&mut m, KeyCode::Char('['));
+        let first = ti("fan", 1, "failed");
+        feed(
+            &mut m,
+            ResponseBody::Tries {
+                key: crate::airflow::client::TiKey {
+                    map_index: Some(1),
+                    ..key("fan")
+                },
+                tries: vec![first, retried],
+            },
+        );
+        let t = m.error_target().unwrap();
+        assert_eq!(
+            (t.try_number, t.has_error),
+            (1, true),
+            "try 1 from the grid"
+        );
+        press(&mut m, KeyCode::Tab);
+        assert!(m.list_focused());
+        let t = m.error_target().unwrap();
+        assert_eq!((t.try_number, t.has_error), (1, true), "and from the list");
     }
 
     #[test]

@@ -64,14 +64,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, target: &ErrorTarget, fo
     model.ui.error_scroll.set(top);
     let more =
         (lines.len() > room && !focused).then(|| Line::styled("Tab to scroll", theme::SECONDARY));
-    let inner = render_box(
-        f,
-        area,
-        Line::raw(title(target)),
-        more,
-        focused,
-        Keep::Right,
-    );
+    // The title says whose error it is, so the hint gives way first
+    let inner = render_box(f, area, Line::raw(title(target)), more, focused, Keep::Left);
     let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
     f.render_widget(Paragraph::new(shown), inner);
 }
@@ -707,6 +701,36 @@ mod tests {
         press(&mut m, KeyCode::End);
         let out = draw(&m, 100, 24);
         assert!(out.contains("line 59"), "{out}");
+    }
+
+    #[test]
+    fn a_narrow_overflowing_box_keeps_its_title_over_the_hint() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        let lines = (0..60).map(|i| format!("line {i}")).collect();
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines,
+                },
+            ),
+        );
+        let target = ErrorTarget {
+            key: key("plain"),
+            try_number: 1,
+            label: TargetLabel::Task("load_customer_orders".into()),
+            has_error: true,
+        };
+        let out = render_to_string(40, 10, |f| render(f, f.area(), &m, &target, false));
+        let top = out.lines().next().unwrap();
+        assert!(
+            top.contains("Error · load_customer_orders · try 1"),
+            "{top}"
+        );
     }
 
     #[test]
