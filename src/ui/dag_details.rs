@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use ratatui::{
     Frame,
@@ -8,12 +10,13 @@ use ratatui::{
 };
 
 use crate::airflow::types::{DagRun, RunState, TaskInstance, TiState};
-use crate::logic::bars::{TaskTime, bar_text, longest_time, task_time};
+use crate::logic::bars::{GridRow, TaskTime, bar_text, cursor_row, longest_time, task_time};
 use crate::logic::format::{clock, next_run_label, short_duration};
 use crate::logic::grid::{
     BAR_ROWS, MAPPED_MARK, cell, duration_bars, label_width, mapped_summary, run_duration,
     visible_run_count, window_start,
 };
+use crate::logic::mapped::label_map;
 use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
@@ -80,12 +83,21 @@ fn boxes(area: Rect, head: usize, tasks: usize) -> (Rect, Option<Rect>) {
 /// Draws the grid box and the panel box into `area`, the whole main area.
 /// The grid box has the focus.
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
-    let tasks = model
-        .details(match model.nav.base() {
-            Screen::DagDetails { dag_id, .. } => dag_id,
-            _ => "",
-        })
-        .map_or(0, |d| d.order.len());
+    let tasks = match model.nav.base() {
+        Screen::DagDetails {
+            dag_id,
+            cursor,
+            scroll,
+        } => model.details(dag_id).map_or(0, |d| {
+            if model.ui.bars {
+                d.bar_rows(&model.shown_run_ids(dag_id, *cursor, *scroll))
+                    .len()
+            } else {
+                d.order.len()
+            }
+        }),
+        _ => 0,
+    };
     let (grid, panel) = boxes(area, head_rows(model), tasks);
     let list = model.list_focused();
     if list && panel.is_none() {
@@ -304,7 +316,7 @@ fn cell_time(is_mapped: bool, tis: &[&TaskInstance], now: DateTime<Utc>) -> Opti
 impl Grid<'_> {
     /// A task cell's text and the state that colors it: the square's mark,
     /// or with bars on a bar when the task has a time.
-    fn cell_text(&self, is_mapped: bool, tis: &[&TaskInstance]) -> (String, TiState) {
+    fn task_cell(&self, is_mapped: bool, tis: &[&TaskInstance]) -> (String, TiState) {
         let square = cell(is_mapped, tis);
         let Some(scale) = self.scale else {
             return (square.text, square.state);
@@ -323,12 +335,18 @@ impl Grid<'_> {
         (text, state)
     }
 
-    /// How the cursor's cell stands out: reversed squares, underlined bars.
-    fn cursor_modifier(&self) -> Modifier {
-        if self.scale.is_some() {
-            Modifier::UNDERLINED
+    /// How the cursor's cell stands out: a reversed square, or a gray
+    /// background behind a bar, which reversing would hollow out. Gray text
+    /// turns black there, or it would vanish into the background.
+    fn cursor_style(&self, style: Style) -> Style {
+        if self.scale.is_none() {
+            return style.add_modifier(Modifier::REVERSED);
+        }
+        let style = style.bg(theme::GRAY);
+        if style.fg == Some(theme::GRAY) {
+            style.fg(Color::Black)
         } else {
-            Modifier::REVERSED
+            style
         }
     }
 
@@ -476,43 +494,154 @@ impl Grid<'_> {
     fn task_rows(&self, height: usize) -> Vec<Line<'static>> {
         let state = self.state;
         let room = height.saturating_sub(FIXED_ROWS).max(1);
-        let top = match self.cursor {
-            GridCursor::Cell { task, .. } => (task + 1).saturating_sub(room),
-            _ => 0,
+        let grid_rows: Vec<GridRow> = if self.scale.is_some() {
+            let runs: Vec<String> = self
+                .columns
+                .iter()
+                .map(|(_, run)| run.dag_run_id.clone())
+                .collect();
+            state.bar_rows(&runs)
+        } else {
+            (0..state.order.len()).map(GridRow::Task).collect()
         };
+        let cursor_at = match self.cursor {
+            GridCursor::Cell { task, .. } if self.scale.is_some() => {
+                cursor_row(&grid_rows, task, self.model.ui.mapped_pick)
+            }
+            GridCursor::Cell { task, .. } => Some(task),
+            _ => None,
+        };
+        let top = cursor_at.map_or(0, |r| (r + 1).saturating_sub(room));
         let mut rows = Vec::new();
         if state.order.is_empty() && state.error.is_none() {
             rows.push(Line::styled(" loading…", theme::SECONDARY));
         }
-        for (t, task_id) in state.order.iter().enumerate().skip(top).take(room) {
-            let is_mapped = state.task_is_mapped(task_id);
-            let on_row = matches!(self.cursor, GridCursor::Cell { task, .. } if task == t);
-            let label_style = if on_row {
-                Style::new().add_modifier(Modifier::BOLD)
-            } else {
-                Style::new()
-            };
-            let mut spans = self.label(task_id, is_mapped, label_style);
-            if self.empty_and_loaded() {
-                column(
-                    &mut spans,
-                    "·",
-                    Style::new().fg(theme::GRAY),
-                    self.col_width,
-                );
-            }
-            for (i, run) in &self.columns {
-                let tis = state.task_tis(&run.dag_run_id, task_id);
-                let (text, cell_state) = self.cell_text(is_mapped, &tis);
-                let mut style = Style::new().fg(theme::color(ti_symbol(&cell_state).1));
-                if self.cursor == (GridCursor::Cell { task: t, run: *i }) {
-                    style = style.add_modifier(self.cursor_modifier());
+        let mut labels: Option<(usize, HashMap<i64, String>)> = None;
+        for (r, row) in grid_rows.iter().enumerate().skip(top).take(room) {
+            let on_row = cursor_at == Some(r);
+            let line = match *row {
+                GridRow::Task(t) => self.task_row(t, on_row),
+                GridRow::Instance { task, map_index } => {
+                    if labels.as_ref().is_none_or(|(t, _)| *t != task) {
+                        labels = Some((task, self.newest_labels(task)));
+                    }
+                    let label = labels.as_ref().and_then(|(_, l)| l.get(&map_index));
+                    self.instance_row(task, map_index, label, on_row)
                 }
-                column(&mut spans, &text, style, self.col_width);
-            }
-            rows.push(Line::from(spans));
+                GridRow::More { hidden, .. } => Line::styled(
+                    format!("   … {hidden} more · Tab lists them all"),
+                    theme::SECONDARY,
+                ),
+            };
+            rows.push(line);
         }
         rows
+    }
+
+    /// A bar under the cursor draws its full characters shaded, so the gray
+    /// cursor background shows even through a bar that fills the cell.
+    fn cell_text(&self, text: String, on_row: bool, run: usize) -> String {
+        if self.scale.is_some() && on_row && self.cursor.run() == Some(run) {
+            text.replace('█', "▓")
+        } else {
+            text
+        }
+    }
+
+    /// The style of a cell on the cursor's row, in run `run`.
+    fn cell_style(&self, state: &TiState, on_row: bool, run: usize) -> Style {
+        let style = Style::new().fg(theme::color(ti_symbol(state).1));
+        if on_row && self.cursor.run() == Some(run) {
+            self.cursor_style(style)
+        } else {
+            style
+        }
+    }
+
+    fn task_row(&self, t: usize, on_row: bool) -> Line<'static> {
+        let state = self.state;
+        let task_id = &state.order[t];
+        let is_mapped = state.task_is_mapped(task_id);
+        let label_style = if on_row {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let mut spans = self.label(task_id, is_mapped, label_style);
+        if self.empty_and_loaded() {
+            column(
+                &mut spans,
+                "·",
+                Style::new().fg(theme::GRAY),
+                self.col_width,
+            );
+        }
+        for (i, run) in &self.columns {
+            let tis = state.task_tis(&run.dag_run_id, task_id);
+            let (text, cell_state) = self.task_cell(is_mapped, &tis);
+            let text = self.cell_text(text, on_row, *i);
+            let style = self.cell_style(&cell_state, on_row, *i);
+            column(&mut spans, &text, style, self.col_width);
+        }
+        Line::from(spans)
+    }
+
+    /// The labels of task `t`'s instances, each from the newest run on screen that has one.
+    fn newest_labels(&self, t: usize) -> HashMap<i64, String> {
+        let task_id = &self.state.order[t];
+        let mut labels = HashMap::new();
+        // Oldest first, so a newer run's label wins
+        for (_, run) in &self.columns {
+            let tis: Vec<TaskInstance> = self
+                .state
+                .task_tis(&run.dag_run_id, task_id)
+                .into_iter()
+                .cloned()
+                .collect();
+            labels.extend(label_map(&tis));
+        }
+        labels
+    }
+
+    /// One mapped instance's row: its index and label, then its bar in each run.
+    fn instance_row(
+        &self,
+        t: usize,
+        map_index: i64,
+        label: Option<&String>,
+        on_row: bool,
+    ) -> Line<'static> {
+        let task_id = &self.state.order[t];
+        let name = match label {
+            Some(label) => format!("   {map_index} {label}"),
+            None => format!("   {map_index}"),
+        };
+        let label_style = if on_row {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let mut spans = vec![Span::styled(pad(&name, self.label_cols), label_style)];
+        for (i, run) in &self.columns {
+            let ti = self
+                .state
+                .task_tis(&run.dag_run_id, task_id)
+                .into_iter()
+                .find(|ti| ti.map_index == map_index);
+            let Some(ti) = ti else {
+                let style = self.cell_style(&TiState::NoStatus, on_row, *i);
+                column(&mut spans, "", style, self.col_width);
+                continue;
+            };
+            let text = match (task_time(ti, self.model.now), self.scale) {
+                (Some(time), Some(scale)) => bar_text(time, scale, usize::from(self.col_width) - 1),
+                _ => ti_symbol(&ti.state).0.to_string(),
+            };
+            let text = self.cell_text(text, on_row, *i);
+            let style = self.cell_style(&ti.state, on_row, *i);
+            column(&mut spans, &text, style, self.col_width);
+        }
+        Line::from(spans)
     }
 }
 
@@ -1241,7 +1370,8 @@ mod tests {
 
     #[test]
     fn bars_replace_the_squares() {
-        let out = draw(&timed_bars(), 120, 30);
+        // Tall enough for fan_out's 12 instance rows above load_rows
+        let out = draw(&timed_bars(), 120, 60);
         let line = line_of(&out, "load_rows");
         assert!(!line.contains('■') && !line.contains('✗'), "{line}");
         assert!(line.chars().any(|c| BAR_GLYPHS.contains(c)), "{line}");
@@ -1282,7 +1412,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_cursor_is_underlined() {
+    fn the_bar_cursor_has_a_gray_background() {
         let mut m = timed_bars();
         *m.nav.base_mut() = Screen::DagDetails {
             dag_id: "reports_ingest".into(),
@@ -1291,13 +1421,12 @@ mod tests {
         };
         let buffer = render_to_buffer(119, 30, |f| crate::ui::render(f, &m));
         let (row, _) = find(&draw(&m, 119, 30), "load_rows");
-        let count = |modifier: Modifier| {
-            (0..119)
-                .filter(|x| buffer[(*x, row as u16)].modifier.contains(modifier))
-                .count()
-        };
-        assert_eq!(count(Modifier::UNDERLINED), 9);
-        assert_eq!(count(Modifier::REVERSED), 0);
+        let row = |x: u16| &buffer[(x, row as u16)];
+        assert_eq!((0..119).filter(|x| row(*x).bg == theme::GRAY).count(), 9);
+        assert!(
+            (0..119).all(|x| !row(x).modifier.contains(Modifier::REVERSED)),
+            "bars are not reversed"
+        );
     }
 
     #[test]
@@ -1326,7 +1455,233 @@ mod tests {
 
     #[test]
     fn bars_snapshot() {
-        insta::assert_snapshot!(draw(&timed_bars(), 120, 30));
+        insta::assert_snapshot!(draw(&timed_bars(), 120, 50));
+    }
+
+    /// A dated task instance of DAG `d` in `run`, started 06:00 and run `minutes`.
+    fn timed_d(run: &str, task: &str, map_index: i64, minutes: u32) -> TaskInstance {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": run, "task_id": task, "map_index": map_index,
+            "state": "success", "try_number": 1,
+            "start_date": "2026-11-27T06:00:00Z",
+            "end_date": format!("2026-11-27T06:{minutes:02}:00Z"),
+        }))
+        .unwrap()
+    }
+
+    /// `details_model()` with bars on and `n` dated `fan` instances in run `r1`.
+    fn fan_bars(n: i64) -> Model {
+        let mut m = crate::ui::testing::details_model();
+        let mut tis = vec![timed_d("r1", "plain", -1, 1)];
+        tis.extend((0..n).map(|i| timed_d("r1", "fan", i, 1 + (i % 5) as u32)));
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis,
+            },
+        );
+        m.ui.bars = true;
+        m
+    }
+
+    fn set_cursor(m: &mut Model, cursor: GridCursor) {
+        if let Screen::DagDetails { cursor: c, .. } = m.nav.base_mut() {
+            *c = cursor;
+        }
+    }
+
+    #[test]
+    fn bars_list_instances_under_a_mapped_task() {
+        let mut m = fan_bars(3);
+        let out = draw(&m, 120, 40);
+        let (fan, _) = find(&out, "fan [ ]");
+        let lines: Vec<&str> = out.lines().collect();
+        for (i, index) in ["│   0 ", "│   1 ", "│   2 "].iter().enumerate() {
+            assert!(
+                lines[fan + 1 + i].starts_with(index),
+                "{}",
+                lines[fan + 1 + i]
+            );
+        }
+        m.ui.bars = false;
+        assert!(!draw(&m, 120, 40).contains("│   0 "));
+    }
+
+    #[test]
+    fn instance_rows_show_the_newest_label() {
+        let mut m = fan_bars(1);
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        let labelled = |run: &str, label: &str| {
+            let mut t = timed_d(run, "fan", 0, 2);
+            t.rendered_map_index = Some(label.into());
+            t
+        };
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![labelled("r1", "item=1"), labelled("r0", "item=9")],
+            },
+        );
+        let out = draw(&m, 120, 30);
+        assert!(out.contains("│   0 item=1 "), "{out}");
+    }
+
+    #[test]
+    fn instance_rows_stop_at_fifty() {
+        let out = draw(&fan_bars(60), 160, 80);
+        assert!(out.contains("… 10 more · Tab lists them all"), "{out}");
+        assert!(out.contains("│   49 "), "{out}");
+        assert!(!out.contains("│   50 "), "{out}");
+    }
+
+    #[test]
+    fn the_bar_cursor_follows_the_picked_instance() {
+        let mut m = fan_bars(3);
+        set_cursor(&mut m, GridCursor::Cell { task: 1, run: 0 });
+        m.ui.mapped_pick = Some(1);
+        let out = draw(&m, 120, 30);
+        let (row, _) = find(&out, "│   1 ");
+        let buffer = render_to_buffer(120, 30, |f| crate::ui::render(f, &m));
+        let gray = (0..120)
+            .filter(|x| buffer[(*x, row as u16)].bg == theme::GRAY)
+            .count();
+        assert_eq!(gray, 9);
+    }
+
+    #[test]
+    fn instance_rows_scroll_with_the_cursor() {
+        let mut m = fan_bars(12);
+        set_cursor(&mut m, GridCursor::Cell { task: 1, run: 0 });
+        m.ui.mapped_pick = Some(11);
+        let out = draw(&m, 120, 24);
+        assert!(out.contains("│   11 "), "{out}");
+        assert!(!out.contains("│   0 "), "{out}");
+    }
+
+    #[test]
+    fn the_bar_cursor_shows_on_a_run_without_that_instance() {
+        let mut m = fan_bars(3);
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![timed_d("r0", "fan", 0, 2)],
+            },
+        );
+        set_cursor(&mut m, GridCursor::Cell { task: 1, run: 1 });
+        m.ui.mapped_pick = Some(2);
+        let out = draw(&m, 120, 40);
+        let (row, col) = find(&out, "│   2 ");
+        let buffer = render_to_buffer(120, 40, |f| crate::ui::render(f, &m));
+        let cell = |x: u16| &buffer[(x, row as u16)];
+        assert_eq!((0..120).filter(|x| cell(*x).bg == theme::GRAY).count(), 9);
+        assert!(
+            cell(col as u16 + 4).modifier.contains(Modifier::BOLD),
+            "the cursor row's label is bold"
+        );
+    }
+
+    #[test]
+    fn a_gray_cell_under_the_bar_cursor_turns_black() {
+        let mut m = fan_bars(3);
+        let queued: TaskInstance = serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": "r1", "task_id": "plain", "map_index": -1,
+            "state": "queued", "try_number": 1, "queued_when": "2026-11-28T09:00:00Z",
+        }))
+        .unwrap();
+        let mut tis = vec![queued];
+        tis.extend((0..3).map(|i| timed_d("r1", "fan", i, 2)));
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis,
+            },
+        );
+        set_cursor(&mut m, GridCursor::Cell { task: 0, run: 0 });
+        let out = draw(&m, 120, 40);
+        let (row, _) = find(&out, "│ plain");
+        let line = out.lines().nth(row).unwrap();
+        let col = line[..line.find('░').expect("a queued bar")]
+            .chars()
+            .count();
+        let buffer = render_to_buffer(120, 40, |f| crate::ui::render(f, &m));
+        let cell = &buffer[(col as u16, row as u16)];
+        assert_eq!((cell.fg, cell.bg), (Color::Black, theme::GRAY));
+    }
+
+    #[test]
+    fn instance_rows_come_from_the_runs_on_screen() {
+        let mut m = fan_bars(3);
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: (0..12).map(|i| timed_d("r0", "fan", i, 2)).collect(),
+            },
+        );
+        // One bar column fits, so only the newest run, r1, is on screen
+        let out = draw(&m, 40, 40);
+        assert!(out.contains("│   2 "), "{out}");
+        assert!(!out.contains("│   3 "), "{out}");
+    }
+
+    #[test]
+    fn a_full_bar_under_the_cursor_shades_so_the_gray_shows() {
+        let mut m = timed_bars();
+        // load_rows on 11-28 is the longest bar, so it fills its cell
+        *m.nav.base_mut() = Screen::DagDetails {
+            dag_id: "reports_ingest".into(),
+            cursor: GridCursor::Cell { task: 3, run: 0 },
+            scroll: 0,
+        };
+        let out = draw(&m, 120, 60);
+        let line = line_of(&out, "load_rows");
+        assert!(line.contains("░░░▓▓▓▓▓▓"), "{line}");
+        assert!(!line.contains("░░░█"), "{line}");
     }
 
     #[test]

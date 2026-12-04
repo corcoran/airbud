@@ -1,6 +1,6 @@
 ---
 source: src/ui/dag_details.rs
-expression: "draw(&timed_bars(), 120, 30)"
+expression: "draw(&timed_bars(), 120, 50)"
 ---
 ┌ airbud ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 1 DAGs   2 Schedule   3 Variables   4 Connections                                        demo   UTC · updated 0s ago │
@@ -16,6 +16,18 @@ expression: "draw(&timed_bars(), 120, 30)"
 │ extract_reports      ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
 │ validate_schema      ▎         ▎         ▎         ▎         ▎         ▎         ▎         ▎         ▎               │
 │ fan_out [ ]          ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         █▊              │
+│   0                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   1                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   2                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   3                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   4                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   5                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   6                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         █▊              │
+│   7                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   8                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   9                  ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   10                 ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
+│   11                 ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
 │ load_rows            ██        ██        ██        ██        ██        ██        ██        ██        ░░░██████       │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ DAG reports_ingest ──────────────────────────────────────────────────────────────────────────────── PgUp/PgDn scroll ┐
@@ -27,6 +39,14 @@ expression: "draw(&timed_bars(), 120, 30)"
 │ DAG ID                          reports_ingest                                                                       │
 │ Display name                    reports_ingest                                                                       │
 │ Description                     —                                                                                    │
+│ Owners                          data-eng                                                                             │
+│ Tags                            —                                                                                    │
+│ Schedule                        manual (At 06:00)                                                                    │
+│ Is paused                       no                                                                                   │
+│ Is active                       —                                                                                    │
+│ Next run                        —                                                                                    │
+│ Next run after                  2026-11-29 06:00:00                                                                  │
+│ Next data interval              — → —                                                                                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ L log  ⏎ open  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates     │

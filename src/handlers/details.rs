@@ -288,6 +288,182 @@ mod tests {
         press(m, KeyCode::Down);
     }
 
+    /// `on_fan` with bars on, then down onto instance `index`.
+    fn on_instance(m: &mut Model, index: usize) {
+        press(m, KeyCode::Char('b'));
+        on_fan(m);
+        for _ in 0..=index {
+            press(m, KeyCode::Down);
+        }
+    }
+
+    #[test]
+    fn down_from_a_mapped_task_steps_onto_its_first_instance_with_bars() {
+        let mut m = model();
+        on_instance(&mut m, 0);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 1, run: 0 });
+        assert_eq!(m.ui.mapped_pick, Some(0));
+        let requests = sent(&mut m);
+        assert!(
+            requests
+                .iter()
+                .any(|r| matches!(r, Request::LoadTi(key) if key.map_index == Some(0))),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn up_from_the_first_instance_goes_back_to_the_task_row() {
+        let mut m = model();
+        on_instance(&mut m, 0);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 1, run: 0 });
+        assert_eq!(m.ui.mapped_pick, None);
+    }
+
+    #[test]
+    fn up_from_the_first_row_goes_to_the_run_row_with_bars() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('b'));
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(cursor(&m), GridCursor::Run(0));
+    }
+
+    #[test]
+    fn down_past_the_last_instance_stays_put() {
+        let mut m = model();
+        on_instance(&mut m, 2);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 1, run: 0 });
+        assert_eq!(m.ui.mapped_pick, Some(2));
+    }
+
+    #[test]
+    fn left_keeps_the_instance_row_with_bars() {
+        let mut m = model();
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        let older = |i| {
+            let mut t = ti("fan", i, "success");
+            t.dag_run_id = "r0".into();
+            t
+        };
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: (0..=2).map(older).collect(),
+            },
+        );
+        on_instance(&mut m, 1);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 1, run: 1 });
+        assert_eq!(m.ui.mapped_pick, Some(1));
+    }
+
+    #[test]
+    fn left_into_an_unloaded_run_shows_the_summary_until_it_loads() {
+        let mut m = model();
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        on_instance(&mut m, 2);
+        sent(&mut m);
+        press(&mut m, KeyCode::Left);
+        assert_eq!(m.ui.mapped_pick, Some(2), "the row stays");
+        let asks_r0 = |requests: &[Request]| {
+            requests.iter().any(|r| {
+                matches!(r, Request::LoadTi(key) if key.run_id == "r0" && key.map_index == Some(2))
+            })
+        };
+        let requests = sent(&mut m);
+        assert!(!asks_r0(&requests), "{requests:?}");
+        let older = |i| {
+            let mut t = ti("fan", i, "success");
+            t.dag_run_id = "r0".into();
+            t
+        };
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: (0..=2).map(older).collect(),
+            },
+        );
+        let requests = sent(&mut m);
+        assert!(asks_r0(&requests), "{requests:?}");
+    }
+
+    #[test]
+    fn down_past_the_last_instance_on_screen_stays_put() {
+        let mut m = model();
+        feed(
+            &mut m,
+            ResponseBody::Runs {
+                dag_id: "d".into(),
+                runs: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "dag_id": "d", "dag_run_id": "r0", "run_type": "scheduled",
+                        "state": "success", "logical_date": "2026-11-26T06:00:00Z",
+                    }))
+                    .unwrap(),
+                ],
+                made_last: Vec::new(),
+            },
+        );
+        let older = |i| {
+            let mut t = ti("fan", i, "success");
+            t.dag_run_id = "r0".into();
+            t
+        };
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: (0..=5).map(older).collect(),
+            },
+        );
+        // One bar column fits, so r0 and its instances 3 to 5 are off screen
+        m.ui.width = 22 + 10;
+        on_instance(&mut m, 2);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.mapped_pick, Some(2));
+    }
+
+    #[test]
+    fn b_off_on_an_instance_row_keeps_the_pick() {
+        let mut m = model();
+        on_instance(&mut m, 1);
+        press(&mut m, KeyCode::Char('b'));
+        assert!(!m.ui.bars);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 1, run: 0 });
+        assert_eq!(m.ui.mapped_pick, Some(1));
+    }
+
     #[test]
     fn panel_follows_cursor() {
         let mut m = model();

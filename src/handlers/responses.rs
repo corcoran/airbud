@@ -352,6 +352,10 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if grid_arrived {
         model.refresh_panel();
+        // With bars on, a picked instance row waits for its run's task instances
+        if model.ui.bars && model.ui.mapped_pick.is_some() {
+            model.request_panel();
+        }
     }
     if let Some(anchors) = anchors {
         restore_anchors(model, anchors);

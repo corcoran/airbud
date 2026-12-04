@@ -7,6 +7,7 @@ use crate::handlers::{
     actions, code, dag_filter, details, llm, log, login, search, today, trigger, varconn,
     variable_edit, web, week,
 };
+use crate::logic::bars::{self, GridRow};
 use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
@@ -385,6 +386,12 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
         return;
     };
     let (runs, tasks) = (state.runs.len(), state.order.len());
+    let rows = if model.ui.bars {
+        state.bar_rows(&model.shown_run_ids(&dag_id, cursor, scroll))
+    } else {
+        Vec::new()
+    };
+    let pick = model.ui.mapped_pick;
     let newest_run = if runs > 0 {
         GridCursor::Run(0)
     } else {
@@ -420,6 +427,28 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
             run,
         },
     };
+    // A move to another cell clears the pick. With bars on the pick is the
+    // instance row: ←→ keep it, and ↑↓ walk the task and instance rows.
+    let mut next = next;
+    let mut next_pick = if next == cursor { pick } else { None };
+    if let (true, GridCursor::Cell { task, run }) = (model.ui.bars, cursor) {
+        match movement {
+            GridMove::Older | GridMove::Newer => next_pick = pick,
+            GridMove::Up | GridMove::Down => {
+                let down = movement == GridMove::Down;
+                let to = bars::cursor_row(&rows, task, pick)
+                    .and_then(|at| bars::next_row(&rows, at, down));
+                (next, next_pick) = match to.map(|r| rows[r]) {
+                    Some(GridRow::Task(task)) => (GridCursor::Cell { task, run }, None),
+                    Some(GridRow::Instance { task, map_index }) => {
+                        (GridCursor::Cell { task, run }, Some(map_index))
+                    }
+                    _ if down => (cursor, pick),
+                    _ => (GridCursor::Run(run), None),
+                };
+            }
+        }
+    }
     let visible = model.visible_runs(&dag_id);
     let new_scroll = window_start(scroll, next.run(), visible, runs);
     if let Screen::DagDetails { cursor, scroll, .. } = model.nav.base_mut() {
@@ -429,8 +458,9 @@ fn move_in_grid(model: &mut Model, movement: GridMove) {
     if new_scroll != scroll {
         model.request_visible_tis();
     }
-    if next != cursor {
+    if (next, next_pick) != (cursor, pick) {
         model.ui.reset_panel();
+        model.ui.mapped_pick = next_pick;
         model.request_panel();
     }
 }

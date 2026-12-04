@@ -194,6 +194,47 @@ fn mapped_fanout_lists_instances_in_the_panel() {
 
 #[test]
 #[ignore]
+fn bars_show_mapped_instances_under_the_task() {
+    let (mut tui, cache) = spawn_wide("details-bars", 170);
+    open(&mut tui, "mapped_fanout");
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("b").unwrap();
+    tui.wait_for("0 item=1", WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· instance 0 · item=1", WAIT).unwrap();
+    tui.send("b").unwrap();
+    tui.wait_gone("0 item=1", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn bars_replace_squares_for_a_retried_task() {
+    let (mut tui, cache) = spawn_wide("details-bars-retry", 170);
+    open(&mut tui, "retry_demo");
+    tui.wait_for("│ fetch ", WAIT).unwrap();
+    tui.send("b").unwrap();
+    let start = Instant::now();
+    loop {
+        let screen = tui.screen();
+        let row = screen
+            .lines()
+            .find(|l| l.contains("│ fetch "))
+            .unwrap_or_default();
+        if !row.contains('■') && row.chars().any(|c| "█▏▎▍▌▋▊▉".contains(c)) {
+            break;
+        }
+        assert!(
+            start.elapsed() < WAIT,
+            "no bars in the fetch row:\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
 fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
     let cache =
         std::env::temp_dir().join(format!("airbud-e2e-mapped-short-{}", std::process::id()));

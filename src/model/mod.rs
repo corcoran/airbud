@@ -415,6 +415,28 @@ impl DetailsState {
     }
 
     /// The task instances of one task in one run.
+    /// Every map index of `task_id` in `runs`, in order. Empty for a plain task.
+    pub fn map_indexes(&self, task_id: &str, runs: &[String]) -> Vec<i64> {
+        let indexes: std::collections::BTreeSet<i64> = runs
+            .iter()
+            .filter_map(|run| self.tis.get(run))
+            .flatten()
+            .filter(|t| t.task_id == task_id && t.map_index >= 0)
+            .map(|t| t.map_index)
+            .collect();
+        indexes.into_iter().collect()
+    }
+
+    /// The grid's rows while bars are on: each task, then its instances in `runs`.
+    pub fn bar_rows(&self, runs: &[String]) -> Vec<crate::logic::bars::GridRow> {
+        let instances: Vec<Vec<i64>> = self
+            .order
+            .iter()
+            .map(|t| self.map_indexes(t, runs))
+            .collect();
+        crate::logic::bars::grid_rows(&instances)
+    }
+
     pub fn task_tis(&self, run_id: &str, task_id: &str) -> Vec<&TaskInstance> {
         self.tis
             .get(run_id)
@@ -853,14 +875,23 @@ impl Model {
         let task_id = state.order.get(*task)?;
         let run_id = &state.runs.get(*run)?.dag_run_id;
         let mapped = state.cell_is_mapped(run_id, task_id);
+        // With bars on, the pick is a row, and a run can lack that instance
+        // or not have loaded yet
+        let pick = self.ui.mapped_pick.filter(|i| {
+            !self.ui.bars
+                || state.tis.get(run_id).is_some_and(|tis| {
+                    tis.iter()
+                        .any(|t| t.task_id == *task_id && t.map_index == *i)
+                })
+        });
         Some(SelectedTi {
             key: TiKey {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 task_id: task_id.clone(),
-                map_index: if mapped { self.ui.mapped_pick } else { None },
+                map_index: if mapped { pick } else { None },
             },
-            mapped_summary: mapped && self.ui.mapped_pick.is_none(),
+            mapped_summary: mapped && pick.is_none(),
         })
     }
 
@@ -1207,17 +1238,24 @@ impl Model {
         else {
             return None;
         };
-        let state = self.details(&dag_id)?;
-        let visible = self.visible_runs(&dag_id);
+        let run_ids = self.shown_run_ids(&dag_id, cursor, scroll);
+        (!run_ids.is_empty()).then_some(Request::LoadGridTis { dag_id, run_ids })
+    }
+
+    /// The run ids of a DAG view's columns, newest first.
+    pub fn shown_run_ids(&self, dag_id: &str, cursor: GridCursor, scroll: usize) -> Vec<String> {
+        let Some(state) = self.details(dag_id) else {
+            return Vec::new();
+        };
+        let visible = self.visible_runs(dag_id);
         let start = grid::window_start(scroll, cursor.run(), visible, state.runs.len());
-        let run_ids: Vec<String> = state
+        state
             .runs
             .iter()
             .skip(start)
             .take(visible)
             .map(|r| r.dag_run_id.clone())
-            .collect();
-        (!run_ids.is_empty()).then_some(Request::LoadGridTis { dag_id, run_ids })
+            .collect()
     }
 
     fn run_limit(&self, dag_id: &str) -> u32 {
@@ -1353,6 +1391,46 @@ impl InstanceState {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    fn instance(run: &str, task: &str, map_index: i64) -> TaskInstance {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "d", "dag_run_id": run, "task_id": task, "map_index": map_index,
+            "state": "success", "try_number": 1,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn map_indexes_cover_the_given_runs() {
+        let mut state = DetailsState::default();
+        state.tis.insert(
+            "a".into(),
+            (0..=2).map(|i| instance("a", "fan", i)).collect(),
+        );
+        let mut b: Vec<_> = (0..=3).map(|i| instance("b", "fan", i)).collect();
+        b.push(instance("b", "plain", -1));
+        state.tis.insert("b".into(), b);
+        let runs = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(state.map_indexes("fan", &runs(&["a", "b"])), [0, 1, 2, 3]);
+        assert_eq!(state.map_indexes("fan", &runs(&["a"])), [0, 1, 2]);
+        assert_eq!(
+            state.map_indexes("plain", &runs(&["a", "b"])),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn selected_ti_shows_the_summary_when_the_run_has_no_such_instance() {
+        let mut m = crate::ui::testing::details_model();
+        if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
+            *cursor = GridCursor::Cell { task: 1, run: 0 };
+        }
+        m.ui.bars = true;
+        m.ui.mapped_pick = Some(7);
+        let sel = m.selected_ti().unwrap();
+        assert_eq!(sel.key.map_index, None);
+        assert!(sel.mapped_summary);
+    }
 
     #[test]
     fn instance_state_keeps_tail_command_and_aws_profile() {
