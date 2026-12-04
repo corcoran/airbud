@@ -271,9 +271,14 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Char('#') if list_active => open_tag_list(model),
         KeyCode::Char('T') if list_active => open_tag_editor(model),
         KeyCode::Char('P') if list_active => {
-            model.ui.selected_dag = model.selected_row().map(|r| r.key().to_string());
+            anchor_list_cursor(model);
             let (_, filter) = model.nav.list_mut();
             filter.hide_paused = !filter.hide_paused;
+        }
+        KeyCode::Char('R') if list_active => {
+            anchor_list_cursor(model);
+            let (_, filter) = model.nav.list_mut();
+            filter.only_running = !filter.only_running;
         }
         KeyCode::Left if in_details => move_in_grid(model, GridMove::Older),
         KeyCode::Right if in_details => move_in_grid(model, GridMove::Newer),
@@ -299,6 +304,14 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         _ => {}
     }
     KeyOutcome::Continue
+}
+
+/// Pins the list cursor to its DAG before a filter changes the rows. On an
+/// empty list the DAG pinned before it emptied stays.
+fn anchor_list_cursor(model: &mut Model) {
+    if let Some(row) = model.selected_row() {
+        model.ui.selected_dag = Some(row.key().to_string());
+    }
 }
 
 /// A key for the screen's own handler. False when it belongs to the rest of the app.
@@ -2118,6 +2131,74 @@ mod tests {
         let mut m = loaded(false);
         press(&mut m, KeyCode::Char('P'));
         assert_eq!(m.ui.selected_dag.as_deref(), Some("a1"));
+    }
+
+    const RUNNING_ONLY: ListFilter = ListFilter {
+        hide_paused: false,
+        only_running: true,
+    };
+
+    /// Gives `dag_id` one run, in the running state.
+    fn running(m: &mut Model, dag_id: &str) {
+        let run = serde_json::from_value(serde_json::json!({
+            "dag_id": dag_id, "dag_run_id": "r1", "run_type": "scheduled", "state": "running",
+            "logical_date": "2026-11-28T09:00:00Z", "start_date": "2026-11-28T09:00:00Z", "end_date": null,
+        }))
+        .unwrap();
+        m.instances[0].recent_runs.insert(dag_id.into(), vec![run]);
+        m.sync_list_selection();
+    }
+
+    #[test]
+    fn capital_r_shows_only_running_dags_and_the_cursor_stays_on_its_dag() {
+        let mut m = loaded(false);
+        running(&mut m, "a3");
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(cursor(&m), (2, Some("a3".to_string())));
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(m.nav.list(), (0, RUNNING_ONLY));
+        assert_eq!(m.selected_dag_id().as_deref(), Some("a3"));
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(cursor(&m), (2, Some("a3".to_string())));
+        assert!(!m.nav.list().1.only_running);
+    }
+
+    #[test]
+    fn capital_r_moves_a_hidden_cursor_onto_a_running_dag() {
+        let mut m = loaded(false);
+        running(&mut m, "a3");
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.selected_dag_id().as_deref(), Some("a2"));
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(cursor(&m), (0, Some("a3".to_string())));
+    }
+
+    #[test]
+    fn capital_r_twice_with_nothing_running_keeps_the_cursor_on_its_dag() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(cursor(&m), (1, Some("a2".to_string())));
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(m.selected_dag_id(), None);
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(cursor(&m), (1, Some("a2".to_string())));
+    }
+
+    #[test]
+    fn capital_r_in_details_leaves_the_list_filter_alone() {
+        let mut m = crate::ui::testing::details_model();
+        press(&mut m, KeyCode::Char('R'));
+        assert_eq!(m.nav.list().1, ListFilter::default());
+    }
+
+    #[test]
+    fn the_running_filter_stays_across_instance_switches() {
+        let mut m = loaded(false);
+        press(&mut m, KeyCode::Char('R'));
+        press(&mut m, KeyCode::Char('i'));
+        assert_eq!(m.selected, 1);
+        assert!(m.nav.list().1.only_running);
     }
 
     #[test]

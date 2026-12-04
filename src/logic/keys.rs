@@ -209,6 +209,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
                 "add or remove this DAG's local tags (kept in tags.yaml on this computer, shown in magenta)",
             ),
             hint("P", "paused", "hide or show paused DAGs"),
+            hint("R", "running", "show only running DAGs, or all of them"),
             hint("r", "recheck", "check the selected instance again"),
             hint("S", "startup", "show or hide the startup check"),
         ],
@@ -734,6 +735,13 @@ mod tests {
                 .iter()
                 .any(|k| k.keys == "Tab" && k.label == "instances")
         );
+    }
+
+    #[test]
+    fn the_dag_list_has_r_running_right_after_p_paused() {
+        let keys = screen_keys(ScreenKind::DagList, false);
+        let at = keys.iter().position(|k| k.keys == "P").unwrap();
+        assert_eq!((keys[at + 1].keys, keys[at + 1].label), ("R", "running"));
     }
 
     #[test]

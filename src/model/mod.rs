@@ -762,13 +762,18 @@ impl Model {
 
     /// Keeps the cursor on the row the user moved it to when the rows change
     /// or reorder. A cursor the user has not moved stays on the first row. When
-    /// its row is gone it keeps its position, limited to the last row.
+    /// its row is gone it keeps its position, limited to the last row. While no
+    /// row shows, the cursor's DAG is kept, so it comes back with the rows.
     pub fn sync_list_selection(&mut self) {
         let ids: Vec<String> = self
             .dag_rows()
             .into_iter()
             .flat_map(|(_, rows)| rows.into_iter().map(|r| r.key().to_string()))
             .collect();
+        if ids.is_empty() {
+            *self.nav.list_mut().0 = 0;
+            return;
+        }
         let (selected, _) = self.nav.list_mut();
         let anchor_at = self
             .ui

@@ -43,6 +43,7 @@ mod tests {
     use crate::handlers::keyboard::{KeyOutcome, handle_key};
     use crate::handlers::responses::apply;
     use crate::logic::dag_list::DagGroup;
+    use crate::logic::dag_list::ListFilter;
     use crate::model::{Model, Screen, Tab};
     use crate::services::instance::{Response, ResponseBody};
 
@@ -116,6 +117,15 @@ mod tests {
         assert_eq!(m.nav.tab(), Tab::Dags);
         assert!(matches!(m.nav.current(), Screen::DagList { .. }));
         assert!(!m.ui.pending_g);
+    }
+
+    #[test]
+    fn capital_r_and_p_typed_into_the_filter_are_text() {
+        let mut m = loaded();
+        press(&mut m, KeyCode::Char('/'));
+        type_str(&mut m, "RP");
+        assert_eq!(m.ui.dag_search.text, "RP");
+        assert_eq!(m.nav.list().1, ListFilter::default());
     }
 
     #[test]
