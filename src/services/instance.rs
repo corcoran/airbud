@@ -39,7 +39,7 @@
 //! - `LoadDagDetails`, `LoadRuns`, `LoadGridTis` and the task instance loads
 //!   (`LoadTi`, `LoadMapped`, `LoadTries`, `LoadXcom`, `LoadXcomValue`,
 //!   `LoadEventLog`, `LoadDagWarnings`, `LoadLog`, `LoadSource`, `LoadFailedTask`,
-//!   `LoadFailureError`, `LoadFirstRun`) answer one request each and never
+//!   `LoadFailureError`, `LoadTaskError`, `LoadFirstRun`) answer one request each and never
 //!   refresh by themselves. Their keys carry the DAG id (and the page, run
 //!   ids or task instance), so loads for different DAGs are not duplicates. A
 //!   failed load sends `Error` keyed by that request.
@@ -104,6 +104,7 @@ use crate::config::InstanceConfig;
 use crate::logic::failure::{error_summary, first_failed_task};
 use crate::logic::highlight::LineRanges;
 use crate::logic::startup::CheckReport;
+use crate::logic::task_error::{ErrorText, read_log};
 use crate::logic::week::day_bounds;
 use crate::model::llm::{LlmBrokenFile, LlmBundle};
 
@@ -252,6 +253,14 @@ pub enum Request {
     LoadFailureError {
         key: TiKey,
         try_number: u32,
+    },
+    /// What the DAG view's error box shows for one try, from its log. Timestamps
+    /// are shortened to `tz`, and frames outside `dags_root` fold into a count.
+    LoadTaskError {
+        key: TiKey,
+        try_number: u32,
+        tz: Tz,
+        dags_root: Option<String>,
     },
     /// A fresh web UI login link. MWAA only.
     MintWebLogin,
@@ -460,6 +469,7 @@ pub enum RequestKey {
         run_id: String,
     },
     FailureError(TiKey, u32),
+    TaskError(TiKey, u32),
     /// The DAG id only, whatever the focus, so a second ask while one runs is a duplicate.
     ForLlm(String),
     BrokenFileForLlm(String),
@@ -617,6 +627,9 @@ impl Request {
             Request::LoadFailureError { key, try_number } => {
                 RequestKey::FailureError(key.clone(), *try_number)
             }
+            Request::LoadTaskError {
+                key, try_number, ..
+            } => RequestKey::TaskError(key.clone(), *try_number),
             Request::LoadRun { dag_id, run_id } => RequestKey::Run {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
@@ -818,6 +831,13 @@ pub enum ResponseBody {
     FailureError {
         key: TiKey,
         error: Option<String>,
+    },
+    /// `text`'s times are in `tz`, the zone the request named.
+    TaskError {
+        key: TiKey,
+        try_number: u32,
+        tz: Tz,
+        text: ErrorText,
     },
     ForLlm(Box<LlmBundle>),
     BrokenFileForLlm(Box<LlmBrokenFile>),
@@ -1546,6 +1566,22 @@ fn spawn_request(
                     .map(|text| ResponseBody::FailureError {
                         key: k,
                         error: error_summary(&text),
+                    }),
+            ),
+            Request::LoadTaskError {
+                key: k,
+                try_number,
+                tz,
+                dags_root,
+            } => or_error(
+                key,
+                ctx.gated(ctx.client.task_log_text(&k, try_number))
+                    .await
+                    .map(|text| ResponseBody::TaskError {
+                        key: k,
+                        try_number,
+                        tz,
+                        text: read_log(&text, tz, dags_root.as_deref()),
                     }),
             ),
             Request::MintWebLogin => or_error(
@@ -5205,6 +5241,49 @@ mod tests {
         }
         .key();
         assert_ne!(a, b);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn load_task_error_reads_the_log_and_trims_it() {
+        use crate::logic::task_error::ErrorText;
+        let f = fake(0);
+        f.set_task_log_text(Ok("host\n*** Found\n\
+             [2026-11-28T10:00:00.000+0000] {x.py:1} ERROR - Task failed with exception\n\
+             ValueError: boom\n"
+            .into()));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::LoadTaskError {
+            key: tikey(Some(3)),
+            try_number: 2,
+            tz: chrono_tz::Tz::UTC,
+            dags_root: None,
+        });
+        let body = rx.recv().await.unwrap().body;
+        assert!(
+            matches!(
+                body,
+                ResponseBody::TaskError {
+                    try_number: 2,
+                    text: ErrorText::Found { summary: Some(ref s), .. },
+                    ..
+                } if s == "ValueError: boom"
+            ),
+            "{body:?}"
+        );
+        assert_eq!(
+            f.calls(),
+            vec!["task_log_text dag_id=x run_id=r task_id=t map_index=3 try=2"]
+        );
+        let key = |n| {
+            Request::LoadTaskError {
+                key: tikey(None),
+                try_number: n,
+                tz: chrono_tz::Tz::UTC,
+                dags_root: None,
+            }
+            .key()
+        };
+        assert_ne!(key(1), key(2));
     }
 
     #[tokio::test(start_paused = true)]

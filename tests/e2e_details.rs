@@ -185,9 +185,10 @@ fn mapped_fanout_lists_instances_in_the_panel() {
     tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
     tui.wait_for("item=1", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("Tab/Esc back", WAIT).unwrap();
+    // The list cursor starts on the first failed instance, 6
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
     tui.send("Down Enter").unwrap();
-    tui.wait_for("· instance 1 · item=2", WAIT).unwrap();
+    tui.wait_for("· instance 7 · item=8", WAIT).unwrap();
     tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -550,5 +551,95 @@ fn moves_typed_while_the_grid_loads_land_once_it_has() {
     select(&mut tui, "reports_ingest");
     tui.send("Enter Down Down Down").unwrap();
     tui.wait_for("· load_rows", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn a_failed_task_shows_its_error_in_a_box_of_its_own() {
+    let (mut tui, cache) = spawn_wide("details-error-box", 170);
+    open(&mut tui, "retry_demo");
+    // The newest run can still be running, so use the one before it
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+    // The box is narrower than the line, so it wraps
+    tui.wait_for("ValueError: publish target rejected the batch", WAIT)
+        .unwrap();
+    tui.wait_for("retry_demo.py:16 in publish", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("L log  Tab/Esc back", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn an_earlier_failed_try_of_a_green_task_shows_its_error() {
+    let (mut tui, cache) = spawn_wide("details-error-try", 170);
+    open(&mut tui, "retry_demo");
+    tui.send("Down Left Down").unwrap();
+    tui.wait_for("· fetch", WAIT).unwrap();
+    tui.wait_gone("┌ Error", WAIT).unwrap();
+    tui.send("[").unwrap();
+    tui.wait_for("ConnectionError: price API timed out (try 2 of 3)", WAIT)
+        .unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn the_run_row_shows_the_first_failed_tasks_error() {
+    let (mut tui, cache) = spawn_wide("details-error-run", 170);
+    open(&mut tui, "retry_demo");
+    tui.send("Down Left").unwrap();
+    tui.wait_for("┌ Error · publish · try 2", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn the_error_box_follows_the_instance_list_cursor() {
+    let (mut tui, cache) = spawn_wide("details-error-mapped", 170);
+    open(&mut tui, "mapped_fanout");
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
+    tui.wait_for("ValueError: item 7 could not be processed", WAIT)
+        .unwrap();
+    tui.send("Down").unwrap();
+    tui.wait_for("This instance has no error.", WAIT).unwrap();
+    tui.send("Up Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn a_short_terminal_shows_the_error_row_and_tab_opens_the_box() {
+    let cache = std::env::temp_dir().join(format!("airbud-e2e-error-short-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        100,
+        24,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("retry_demo", WAIT).unwrap();
+    tui.send("/ r e t r y _ d e m o Enter Enter").unwrap();
+    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("ValueError: publish target", WAIT).unwrap();
+    assert!(!tui.screen().contains("┌ Error"), "{}", tui.screen());
+    tui.send("Tab").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }

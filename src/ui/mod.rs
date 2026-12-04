@@ -6,6 +6,7 @@ pub mod dag_list;
 pub mod details_panel;
 pub mod dialogs;
 pub mod edit_form;
+pub mod error_box;
 pub mod errors;
 pub mod frame;
 pub mod legend;

@@ -130,6 +130,10 @@ pub fn describe(key: &RequestKey) -> What {
             &k.dag_id,
             format!("the error of try {n} of {}", task_in_dag(k)),
         ),
+        RequestKey::TaskError(k, n) => of_dag(
+            &k.dag_id,
+            format!("the log of try {n} of {}", task_in_dag(k)),
+        ),
         RequestKey::ForLlm(d) => of_dag(d, format!("the LLM summary of {d}")),
         RequestKey::BrokenFileForLlm(f) => plain(&format!("the LLM summary of {f}")),
         RequestKey::ImportErrors => plain("the import errors"),
@@ -386,6 +390,11 @@ mod tests {
             (
                 RequestKey::FailureError(ti(), 1),
                 "the error of try 1 of t in d",
+                d(),
+            ),
+            (
+                RequestKey::TaskError(ti(), 1),
+                "the log of try 1 of t in d",
                 d(),
             ),
             (RequestKey::ForLlm("d".into()), "the LLM summary of d", d()),

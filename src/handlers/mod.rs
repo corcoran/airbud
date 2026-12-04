@@ -29,6 +29,7 @@ pub mod responses;
 pub mod search;
 pub mod switch;
 pub mod tags;
+pub mod task_error;
 pub mod terminal;
 pub mod today;
 pub mod trigger;

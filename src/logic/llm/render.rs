@@ -21,6 +21,7 @@ use crate::logic::llm::needs::{
 };
 use crate::logic::llm::redact::redact;
 use crate::logic::llm::trim::{self, Keep, Prepared, cut_line, thousands};
+use crate::logic::paths::relative;
 use crate::logic::runs::run_time;
 use crate::logic::schedule::{dag_zone, parse_zone};
 use crate::logic::secrets;
@@ -1357,12 +1358,6 @@ fn events_section(doc: &mut Doc, cx: &DagContext, limits: &Limits) {
 
 fn failed(what: &str, reason: &str) -> String {
     format!("{what}: couldn't load ({reason})")
-}
-
-/// `path` relative to the deployed dags folder, or `None` outside it.
-fn relative(path: &str, root: Option<&str>) -> Option<String> {
-    let rest = path.strip_prefix(root?.trim_end_matches('/'))?;
-    rest.strip_prefix('/').map(str::to_string)
 }
 
 fn stamp(at: DateTime<Utc>, tz: Tz) -> String {

@@ -19,7 +19,7 @@ fn panel_page(model: &Model) -> isize {
 pub fn key(model: &mut Model, code: KeyCode) {
     match code {
         KeyCode::Enter => enter(model),
-        KeyCode::Tab => focus_list(model),
+        KeyCode::Tab => tab(model),
         KeyCode::PageUp => scroll(&model.ui.panel_scroll, -panel_page(model)),
         KeyCode::PageDown => scroll(&model.ui.panel_scroll, panel_page(model)),
         KeyCode::Char('R') => open_for_ti(model, Overlay::Rendered { selected: 0 }),
@@ -70,8 +70,26 @@ fn enter(model: &mut Model) {
     }
 }
 
+/// What the toast says when `Tab` has nowhere to go.
+pub const NOTHING_TO_TAB: &str = "This cell has no instances or error to show.";
+
+/// `Tab` from the grid: into a mapped cell's instance list, else into the error box.
+fn tab(model: &mut Model) {
+    let mapped = model
+        .selected_ti()
+        .is_some_and(|s| s.mapped_summary || s.key.map_index.is_some());
+    if mapped {
+        focus_list(model);
+    } else if model.error_target().is_some_and(|t| t.has_error) {
+        model.ui.error_focus = true;
+        model.ui.error_scroll.set(0);
+    } else {
+        model.ui.toasts.push(Toast::info(NOTHING_TO_TAB));
+    }
+}
+
 /// Gives the panel's instance list the focus, with its cursor on the picked
-/// instance, and asks for the full list.
+/// instance, else the first failed one, and asks for the full list.
 pub fn focus_list(model: &mut Model) {
     let mapped = model
         .selected_ti()
@@ -83,10 +101,14 @@ pub fn focus_list(model: &mut Model) {
             .push(Toast::info("This task has no mapped instances."));
         return;
     }
+    let refs = model.mapped_refs();
+    let first_failed =
+        crate::logic::failure::first_failed_task(refs.iter().copied()).map(|t| t.map_index);
     let at = model
         .ui
         .mapped_pick
-        .and_then(|pick| model.mapped_refs().iter().position(|t| t.map_index == pick))
+        .or(first_failed)
+        .and_then(|n| refs.iter().position(|t| t.map_index == n))
         .unwrap_or(0);
     model.ui.instance_list = Some(at);
     model.ui.panel_scroll.set(0);
@@ -116,6 +138,11 @@ pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
             }
             true
         }
+        KeyCode::Tab if model.error_target().is_some_and(|t| t.has_error) => {
+            model.ui.error_focus = true;
+            model.ui.error_scroll.set(0);
+            true
+        }
         KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => {
             model.ui.instance_list = None;
             model.ui.panel_scroll.set(0);
@@ -124,6 +151,34 @@ pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
         KeyCode::Left
         | KeyCode::Right
         | KeyCode::Char('L' | 'R' | 'X' | 'E' | 'c' | '[' | ']' | 'h' | 'l' | 'j' | 'k') => true,
+        _ => false,
+    }
+}
+
+/// A key while the error box has the focus. Returns false for a key the box
+/// leaves to the rest of the app, such as the DAG actions, which act on the grid selection.
+pub fn error_key(model: &mut Model, code: KeyCode) -> bool {
+    if let Some(step) = list_step(code, model.ui.vim_mode, model.ui.page(OVERLAY_PAGE)) {
+        scroll(&model.ui.error_scroll, scroll_by(step));
+        return true;
+    }
+    match code {
+        KeyCode::Char('L') => {
+            if let Some(target) = model.error_target() {
+                crate::handlers::log::open_at(model, target.key, target.try_number);
+            }
+            true
+        }
+        KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => {
+            model.ui.error_focus = false;
+            model.ui.instance_list = None;
+            model.ui.error_scroll.set(0);
+            true
+        }
+        KeyCode::Enter
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Char('R' | 'X' | 'E' | 'c' | '[' | ']' | 'h' | 'l' | 'j' | 'k') => true,
         _ => false,
     }
 }
@@ -615,7 +670,7 @@ mod tests {
             "a mapped cell shows its summary, not one instance: {requests:?}"
         );
         press(&mut m, KeyCode::Tab);
-        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.instance_list, Some(1), "on the first failed instance");
         let requests = sent(&mut m);
         let [Request::LoadMapped(key)] = requests.as_slice() else {
             panic!("{requests:?}")
@@ -628,12 +683,142 @@ mod tests {
         );
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
-        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(1)));
+        assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(2)));
         let requests = sent(&mut m);
         let [Request::LoadTi(key)] = requests.as_slice() else {
             panic!("{requests:?}")
         };
-        assert_eq!(key.map_index, Some(1));
+        assert_eq!(key.map_index, Some(2));
+    }
+
+    #[test]
+    fn tab_on_a_failed_cell_focuses_the_error_box() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert!(m.error_focused());
+        assert_eq!(m.ui.instance_list, None);
+    }
+
+    #[test]
+    fn tab_on_a_cell_with_nothing_says_so() {
+        let mut m = model();
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "success")],
+            },
+        );
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert!(!m.ui.error_focus);
+        assert_eq!(m.ui.toasts.last().unwrap().message, NOTHING_TO_TAB);
+    }
+
+    #[test]
+    fn tab_into_the_list_starts_on_the_first_failed_instance() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.ui.instance_list, Some(1));
+        assert!(m.list_focused());
+    }
+
+    #[test]
+    fn tab_in_the_list_moves_to_the_box_on_a_failed_instance() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Tab);
+        assert!(m.error_focused());
+        assert!(!m.list_focused());
+        assert_eq!(m.ui.instance_list, Some(1));
+        assert_eq!(
+            m.error_target().unwrap().label,
+            crate::model::task_error::TargetLabel::Instance(1)
+        );
+    }
+
+    #[test]
+    fn tab_in_the_list_on_an_instance_with_no_error_goes_back_to_the_grid() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Tab);
+        assert!(!m.ui.error_focus);
+        assert_eq!(m.ui.instance_list, None);
+    }
+
+    #[test]
+    fn keys_in_the_error_box_scroll_and_esc_goes_back() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.error_scroll.get(), 1);
+        press(&mut m, KeyCode::Right);
+        assert_eq!(
+            cursor(&m),
+            GridCursor::Cell { task: 0, run: 0 },
+            "the grid does not move"
+        );
+        press(&mut m, KeyCode::Esc);
+        assert!(!m.ui.error_focus);
+        assert_eq!(m.ui.error_scroll.get(), 0);
+        assert!(
+            matches!(m.nav.current(), Screen::DagDetails { .. }),
+            "Esc leaves the box, not the screen"
+        );
+    }
+
+    #[test]
+    fn enter_in_the_error_box_does_not_pick_the_list_instance() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.mapped_pick, None);
+        assert!(m.error_focused());
+    }
+
+    #[test]
+    fn l_in_the_error_box_opens_the_log_of_the_shown_instance() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Char('L'));
+        let Screen::TaskLog { key, try_number } = m.nav.current() else {
+            panic!("{:?}", m.nav.current())
+        };
+        assert_eq!((key.map_index, *try_number), (Some(1), 1));
+    }
+
+    #[test]
+    fn a_grid_move_clears_the_error_focus_and_scroll() {
+        // The arrows can't move the grid while the box has focus, but a
+        // refresh's grid move calls reset_panel
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        m.ui.reset_panel();
+        assert!(!m.ui.error_focus);
+        assert_eq!(m.ui.error_scroll.get(), 0);
+    }
+
+    #[test]
+    fn the_list_cursor_past_the_end_clamps() {
+        let mut m = model();
+        on_fan(&mut m);
+        m.ui.instance_list = Some(9);
+        assert_eq!(
+            m.error_target().unwrap().label,
+            crate::model::task_error::TargetLabel::Instance(2)
+        );
     }
 
     #[test]
@@ -641,7 +826,7 @@ mod tests {
         let mut m = model();
         on_fan(&mut m);
         press(&mut m, KeyCode::Enter);
-        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.instance_list, Some(1));
         assert_eq!(m.ui.overlay, None);
     }
 
@@ -650,7 +835,6 @@ mod tests {
         let mut m = model();
         on_fan(&mut m);
         press(&mut m, KeyCode::Tab);
-        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
         let at = cursor(&m);
         press(&mut m, KeyCode::Tab);
@@ -672,12 +856,12 @@ mod tests {
         on_fan(&mut m);
         press(&mut m, KeyCode::Tab);
         press(&mut m, KeyCode::Char('j'));
-        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.instance_list, Some(1));
         m.ui.vim_mode = true;
         press(&mut m, KeyCode::Char('j'));
-        assert_eq!(m.ui.instance_list, Some(1));
+        assert_eq!(m.ui.instance_list, Some(2));
         press(&mut m, KeyCode::Char('k'));
-        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.instance_list, Some(1));
     }
 
     #[test]
@@ -685,6 +869,7 @@ mod tests {
         let mut m = model();
         on_fan(&mut m);
         press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Home);
         press(&mut m, KeyCode::Up);
         assert_eq!(m.ui.instance_list, Some(2));
         press(&mut m, KeyCode::Down);
@@ -791,21 +976,9 @@ mod tests {
         assert_eq!(m.ui.overlay, None);
         assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
         assert_eq!(cursor(&m), at);
-        assert_eq!(m.ui.instance_list, Some(0));
+        assert_eq!(m.ui.instance_list, Some(1));
         press(&mut m, KeyCode::Char('?'));
         assert_eq!(m.nav.current(), &Screen::Help);
-    }
-
-    #[test]
-    fn tab_on_an_unmapped_cell_says_so() {
-        let mut m = model();
-        on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
-        assert_eq!(m.ui.instance_list, None);
-        assert_eq!(
-            m.ui.toasts.last().map(|t| t.message.as_str()),
-            Some("This task has no mapped instances.")
-        );
     }
 
     /// The grid refreshes with only instance 0 of `fan` left.
@@ -888,11 +1061,23 @@ mod tests {
             let mut m = crate::ui::testing::details_model_for(two);
             on_fan(&mut m);
             press(&mut m, KeyCode::Tab);
-            assert_eq!(m.ui.instance_list, Some(0));
+            assert_eq!(m.ui.instance_list, Some(1));
             handle_key(&mut m, KeyEvent::new(code, mods));
             assert_eq!(m.selected, 1, "{code:?}");
             assert_eq!(m.ui.instance_list, None, "{code:?}");
         }
+    }
+
+    #[test]
+    fn switching_instance_clears_the_error_focus() {
+        let two = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let mut m = crate::ui::testing::details_model_for(two);
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert!(m.ui.error_focus);
+        press(&mut m, KeyCode::Char('i'));
+        assert_eq!(m.selected, 1);
+        assert!(!m.ui.error_focus);
     }
 
     #[test]
@@ -909,7 +1094,7 @@ mod tests {
         on_fan(&mut m);
         press(&mut m, KeyCode::Enter);
         press(&mut m, KeyCode::Enter);
-        assert_eq!(m.ui.mapped_pick, Some(0));
+        assert_eq!(m.ui.mapped_pick, Some(1));
         press(&mut m, KeyCode::Up);
         assert_eq!(m.ui.mapped_pick, None);
         assert_eq!(m.ui.instance_list, None);

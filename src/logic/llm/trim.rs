@@ -107,6 +107,11 @@ impl Prepared {
         }
     }
 
+    /// The log has at least one error block.
+    pub fn has_errors(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
     fn lines(&self) -> &[String] {
         &self.padded[HEADER_LINES..]
     }

@@ -233,7 +233,11 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("X", "xcom", "show the task's XCom values"),
             hint("E", "events", "show the DAG's event log"),
             hint("[ ]", "tries", "show an earlier or later try"),
-            hint("Tab", "instances", "pick a mapped instance in the panel"),
+            hint(
+                "Tab",
+                "panel",
+                "move into the instance list, then the error box",
+            ),
         ],
         ScreenKind::Log => vec![
             hint("/", "search", "search the log (n/N step through matches)"),
@@ -733,7 +737,7 @@ mod tests {
         assert!(
             screen_keys(ScreenKind::DagView, false)
                 .iter()
-                .any(|k| k.keys == "Tab" && k.label == "instances")
+                .any(|k| k.keys == "Tab" && k.label == "panel")
         );
     }
 

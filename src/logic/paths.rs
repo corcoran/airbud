@@ -46,6 +46,12 @@ impl SourceMap {
     }
 }
 
+/// `path` relative to the deployed dags folder, or `None` outside it.
+pub fn relative(path: &str, root: Option<&str>) -> Option<String> {
+    let rest = path.strip_prefix(root?.trim_end_matches('/'))?;
+    rest.strip_prefix('/').map(str::to_string)
+}
+
 /// The deepest folder that holds every file, for when the config does not say.
 pub fn infer_remote_dags(filelocs: &[String]) -> Option<String> {
     let mut common: Option<Vec<&str>> = None;

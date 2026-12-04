@@ -37,42 +37,25 @@ pub fn open(model: &mut Model) {
     let Some((shown, _)) = model.panel_ti() else {
         return;
     };
-    let id = TiId::of(&sel.key);
-    let latest_state = model
-        .details(&sel.key.dag_id)
-        .and_then(|d| d.known_ti(&id))
-        .map(|t| t.state.clone());
-    let try_number = shown.try_number.max(1);
-    let follow = latest_state.as_ref().is_some_and(|s| !has_ended(s))
-        && is_newest(model, &sel.key, try_number);
-    let source_map = source_map(model);
-    let dag_file = dag_file(model, &sel.key.dag_id);
-    model.request_tries();
-    model.log = LogState::new(source_map, latest_state, dag_file);
-    model.log.follow = follow;
-    model.nav.push(Screen::TaskLog {
-        key: sel.key,
-        try_number,
-    });
-    model.request_log();
+    open_at(model, sel.key, shown.try_number.max(1));
 }
 
-/// Where the DAG's file is on Airflow's machine: from its details, else the DAG list.
-pub(crate) fn dag_file(model: &Model, dag_id: &str) -> Option<String> {
-    let from_details = model
-        .details(dag_id)
-        .and_then(|d| d.details.as_ref())
-        .map(|d| d.dag.fileloc.clone())
-        .filter(|f| !f.is_empty());
-    from_details.or_else(|| {
-        model
-            .selected_instance()?
-            .dags
-            .iter()
-            .find(|d| d.dag_id == dag_id)
-            .map(|d| d.fileloc.clone())
-            .filter(|f| !f.is_empty())
-    })
+/// Opens the log of one try of a task instance, such as the one the error box shows.
+pub fn open_at(model: &mut Model, key: TiKey, try_number: u32) {
+    let id = TiId::of(&key);
+    let latest_state = model
+        .details(&key.dag_id)
+        .and_then(|d| d.known_ti(&id))
+        .map(|t| t.state.clone());
+    let follow =
+        latest_state.as_ref().is_some_and(|s| !has_ended(s)) && is_newest(model, &key, try_number);
+    let source_map = source_map(model);
+    let dag_file = model.dag_file(&key.dag_id);
+    model.request_tries_for(key.clone());
+    model.log = LogState::new(source_map, latest_state, dag_file);
+    model.log.follow = follow;
+    model.nav.push(Screen::TaskLog { key, try_number });
+    model.request_log();
 }
 
 pub(crate) fn source_map(model: &Model) -> Option<SourceMap> {
@@ -997,7 +980,7 @@ mod tests {
             }))
             .unwrap(),
         ];
-        assert_eq!(dag_file(&m, "d").as_deref(), Some("/opt/airflow/dags/d.py"));
+        assert_eq!(m.dag_file("d").as_deref(), Some("/opt/airflow/dags/d.py"));
     }
 
     #[test]

@@ -36,13 +36,14 @@ pub fn note_failure(
     let recently =
         |t: Option<chrono::DateTime<chrono::Utc>>| t.is_some_and(|t| now - t < TOAST_AGAIN_AFTER);
     match request {
-        // The startup panel, the details line and these
+        // The startup panel, the details line, the error box and these
         // handlers already say it.
         RequestKey::Check
         | RequestKey::DagDetails(_)
         | RequestKey::WebLogin
         | RequestKey::Run { .. }
-        | RequestKey::Variable(_) => return,
+        | RequestKey::Variable(_)
+        | RequestKey::TaskError(..) => return,
         RequestKey::Connection(_) if dialog_load => return,
         RequestKey::RefreshDagList => {
             let starts_failing = model
@@ -158,6 +159,10 @@ pub fn note_check_failure(model: &mut Model, instance: usize, report: &CheckRepo
 /// error and is not recorded. Schedule asks for the details of every cron DAG,
 /// so a slow `DagDetails` toasts only while that DAG's view is open.
 pub fn note_slow(model: &mut Model, instance: usize, request: &RequestKey) {
+    // The error box already says it is loading
+    if let RequestKey::TaskError(..) = request {
+        return;
+    }
     if let RequestKey::DagDetails(dag_id) = request {
         let open = instance == model.selected
             && matches!(model.nav.base(), Screen::DagDetails { dag_id: d, .. } if d == dag_id);

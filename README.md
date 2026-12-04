@@ -13,7 +13,7 @@ airbud can also pause, clear, trigger and mark DAGs, and edit variables and conn
 
 ### Failures first, then the cause
 
-Failing DAGs sit at the top of the list, each with its latest error on the line below. A DAG file that fails to import is a row there too, and `Enter` shows its traceback. A task log opens at its first error. Paths in a traceback point to your local DAG files, and `Enter` on one opens the file in your editor at that line.
+Failing DAGs sit at the top of the list, each with its latest error on the line below. A DAG file that fails to import is a row there too, and `Enter` shows its traceback. In the DAG view, a failed task shows its error and traceback in a box under its details. On a mapped task, the box follows the cursor in the instance list. A task log opens at its first error. Paths in a traceback point to your local DAG files, and `Enter` on one opens the file in your editor at that line.
 
 ### Every DAG on one time axis
 
@@ -326,7 +326,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `Y` | Copy a summary of this DAG for an LLM |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
-| `Tab` | Pick a mapped task's instance from the list in the panel (`Tab` or `Esc` goes back) |
+| `Tab` | Move into the instance list of a mapped task, then the error box (`Esc` goes back) |
 | `PgUp` `PgDn` | Scroll the panel |
 
 **Task log**

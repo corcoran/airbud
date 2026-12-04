@@ -510,6 +510,14 @@ pub struct UiState {
     /// True while Ctrl-d or Ctrl-u is handled. They arrive as `PgDn` and
     /// `PgUp`, which then move half as far.
     pub half_page: bool,
+    /// The error box's target and since when. Its log goes out once, after
+    /// `ERROR_REST`. Cleared by every grid move, so coming back rests again.
+    pub error_rest: Option<crate::model::task_error::ErrorRest>,
+    /// The error box has the focus. When it came from the instance list,
+    /// `instance_list` keeps that list's cursor, which says whose error it is.
+    pub error_focus: bool,
+    /// Scroll of the error box, clamped by drawing like `panel_scroll`.
+    pub error_scroll: Cell<usize>,
 }
 
 impl UiState {
@@ -550,6 +558,9 @@ impl UiState {
             pending_g: false,
             quit_armed: false,
             half_page: false,
+            error_rest: None,
+            error_focus: false,
+            error_scroll: Cell::new(0),
         }
     }
 
@@ -569,6 +580,9 @@ impl UiState {
         self.instance_list = None;
         self.try_pick = None;
         self.pending_try = None;
+        self.error_rest = None;
+        self.error_focus = false;
+        self.error_scroll.set(0);
         self.close_overlay();
     }
 

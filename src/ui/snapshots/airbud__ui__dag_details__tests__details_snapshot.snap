@@ -30,5 +30,5 @@ expression: "draw(&reports_ingest(), 120, 30)"
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ L log  ⏎ open  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates     │
-│ X xcom  E events  [ ] tries  Tab instances  │  Esc back  i instance  I instances  z time zone  W web UI  ? help      │
+│ X xcom  E events  [ ] tries  Tab panel  │  Esc back  i instance  I instances  z time zone  W web UI  ? help          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

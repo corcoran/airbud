@@ -13,12 +13,10 @@ use crate::logic::llm::needs::scan;
 use crate::logic::llm::render::{
     DagContext, FileContext, Scanned, render_broken_file, render_dag_capped,
 };
-use crate::logic::paths::infer_remote_dags;
+use crate::logic::paths::relative;
 use crate::logic::web_url::{path_for, without_userinfo};
 use crate::model::llm::{CopyJob, CopyOf, LlmBrokenFile, LlmBundle, LocalDags};
-use crate::model::{
-    GridCursor, InstanceState, Model, Screen, TerminalRequest, Toast, WorkerCommand,
-};
+use crate::model::{GridCursor, Model, Screen, TerminalRequest, Toast, WorkerCommand};
 use crate::services::instance::Request;
 
 /// The most local files the needs scan reads, the DAG file included.
@@ -150,7 +148,7 @@ fn queue(model: &mut Model, instance: usize, file: &str, of: CopyOf) {
         tz: model.tz,
         zone: zone_label(model.tz, model.local_tz, model.now),
         now: model.now,
-        remote_root: remote_root(state, file),
+        remote_root: state.dags_root(file),
         local: local_dags(model, instance),
     };
     model.to_copy.push(job);
@@ -306,32 +304,6 @@ pub fn on_written(model: &mut Model, text: String, name: &str) {
         .ui
         .toasts
         .push(Toast::info(format!("Copied {kb} KB about {name}")));
-}
-
-/// Where the instance keeps its DAG files: its `remote_dags`, else the folder all
-/// its DAG files share, else `file`'s own folder. Traceback frames outside it
-/// count as library frames and are left out of the text.
-fn remote_root(state: &InstanceState, file: &str) -> Option<String> {
-    let filelocs = || {
-        state
-            .dags
-            .iter()
-            .map(|d| d.fileloc.clone())
-            .collect::<Vec<_>>()
-    };
-    state
-        .remote_dags
-        .clone()
-        .or_else(|| infer_remote_dags(&filelocs()))
-        .or_else(|| {
-            let folder = Path::new(file).parent()?.to_string_lossy().into_owned();
-            (!folder.is_empty()).then_some(folder)
-        })
-}
-
-fn relative(path: &str, root: Option<&str>) -> Option<String> {
-    let rest = path.strip_prefix(root?.trim_end_matches('/'))?;
-    rest.strip_prefix('/').map(str::to_string)
 }
 
 /// The DAG's grid in the web UI, with no user or password. MWAA needs a login

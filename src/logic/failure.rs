@@ -23,8 +23,10 @@ pub struct FailureLine {
 
 /// The failed task instance that ended first. Ties go by task id, then map index.
 /// `upstream_failed` does not count.
-pub fn first_failed_task(tis: &[TaskInstance]) -> Option<&TaskInstance> {
-    tis.iter()
+pub fn first_failed_task<'a>(
+    tis: impl IntoIterator<Item = &'a TaskInstance>,
+) -> Option<&'a TaskInstance> {
+    tis.into_iter()
         .filter(|ti| ti.state == TiState::Failed)
         // A failed instance without an end date sorts last
         .min_by_key(|ti| {

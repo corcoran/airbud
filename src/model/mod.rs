@@ -5,6 +5,7 @@ pub mod log;
 pub mod nav;
 pub mod prefetch;
 pub mod search;
+pub mod task_error;
 pub mod today;
 pub mod ui;
 pub mod varconn;
@@ -298,6 +299,10 @@ pub struct DetailsState {
     /// Goes up whenever `tis` or `mapped` change. Work derived from them,
     /// such as the instance labels, is kept until it does.
     pub version: u64,
+    /// What the error box knows of each task instance's try, and the zone of its times.
+    pub task_errors: HashMap<(TiId, u32), (chrono_tz::Tz, crate::logic::task_error::ErrorText)>,
+    /// The tries whose error box log has been asked for and not answered.
+    pub errors_asked: HashSet<(TiId, u32)>,
 }
 
 impl DetailsState {
@@ -823,6 +828,23 @@ impl Model {
         self.selected_instance()?.details.get(dag_id)
     }
 
+    /// Where the DAG's file is on Airflow's machine: from its details, else the DAG list.
+    pub fn dag_file(&self, dag_id: &str) -> Option<String> {
+        let from_details = self
+            .details(dag_id)
+            .and_then(|d| d.details.as_ref())
+            .map(|d| d.dag.fileloc.clone())
+            .filter(|f| !f.is_empty());
+        from_details.or_else(|| {
+            self.selected_instance()?
+                .dags
+                .iter()
+                .find(|d| d.dag_id == dag_id)
+                .map(|d| d.fileloc.clone())
+                .filter(|f| !f.is_empty())
+        })
+    }
+
     /// How many run columns fit on this screen for this DAG.
     pub fn visible_runs(&self, dag_id: &str) -> usize {
         let label = self
@@ -1033,12 +1055,17 @@ impl Model {
         let Some(sel) = self.selected_ti().filter(|s| !s.mapped_summary) else {
             return;
         };
-        let ask = Ask::Tries(TiId::of(&sel.key));
+        self.request_tries_for(sel.key);
+    }
+
+    /// Asks once for the tries of one task instance.
+    pub fn request_tries_for(&mut self, key: TiKey) {
+        let ask = Ask::Tries(TiId::of(&key));
         let first = self
-            .selected_details_mut(&sel.key.dag_id)
+            .selected_details_mut(&key.dag_id)
             .is_some_and(|s| s.asked.insert(ask));
         if first {
-            self.send_selected(Request::LoadTries(sel.key));
+            self.send_selected(Request::LoadTries(key));
         }
     }
 
@@ -1075,7 +1102,12 @@ impl Model {
 
     /// The panel's instance list has the focus and is on screen.
     pub fn list_focused(&self) -> bool {
-        self.ui.instance_list.is_some() && self.instance_list_shown()
+        self.ui.instance_list.is_some() && !self.ui.error_focus && self.instance_list_shown()
+    }
+
+    /// The error box has the focus and has an error to show.
+    pub fn error_focused(&self) -> bool {
+        self.ui.error_focus && self.error_target().is_some_and(|t| t.has_error)
     }
 
     /// The panel shows the selected mapped cell's instance list: no instance
@@ -1334,6 +1366,28 @@ pub fn waits(state: &TiState) -> bool {
 const RUNS_EXTRA: usize = 5;
 
 impl InstanceState {
+    /// Where the instance keeps its DAG files: its `remote_dags`, else the folder all
+    /// its DAG files share, else `file`'s own folder. Traceback frames outside it
+    /// count as library frames and are left out of the text.
+    pub fn dags_root(&self, file: &str) -> Option<String> {
+        let filelocs = || {
+            self.dags
+                .iter()
+                .map(|d| d.fileloc.clone())
+                .collect::<Vec<_>>()
+        };
+        self.remote_dags
+            .clone()
+            .or_else(|| crate::logic::paths::infer_remote_dags(&filelocs()))
+            .or_else(|| {
+                let folder = std::path::Path::new(file)
+                    .parent()?
+                    .to_string_lossy()
+                    .into_owned();
+                (!folder.is_empty()).then_some(folder)
+            })
+    }
+
     fn from_config(instance: &InstanceConfig) -> InstanceState {
         let (mwaa, detail, env, region) = match &instance.kind {
             InstanceKind::Mwaa {

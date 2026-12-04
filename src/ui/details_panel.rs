@@ -41,18 +41,33 @@ pub fn height(body: usize, tasks: usize) -> usize {
     if rows < PANEL_SMALLEST { 0 } else { rows }
 }
 
+/// The label of the row that holds the error box's exception line when the
+/// panel is too short for the box.
+const ERROR_ROW: &str = "Error";
+
 /// Draws the panel in a box of its own. `focused` picks the border color.
-pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
+/// `error_row` puts the error box's exception line first, for a panel too short for the box.
+pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool, error_row: bool) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let content = content(model);
+    let mut content = content(model);
+    let mut error_style = theme::SECONDARY;
+    if error_row && let Some((value, style)) = error_row_value(model) {
+        content.fields.insert(0, (ERROR_ROW.into(), value));
+        error_style = style;
+    }
     let width = usize::from(area.width.saturating_sub(2));
     let mut lines = Vec::new();
     if let Some(error) = model.current_error() {
         lines.push(Line::styled(error, theme::WARNING));
     }
-    lines.extend(rows(&content.fields, width, &content.status_row));
+    lines.extend(rows(
+        &content.fields,
+        width,
+        &content.status_row,
+        error_style,
+    ));
     lines.extend(
         content
             .notes
@@ -67,7 +82,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
             .ui
             .instance_list
             .map(|c| c.min(list.rows.len().saturating_sub(1)));
-        let (list_lines, at) = instance_lines(list, width, focus);
+        let (list_lines, at) = instance_lines(list, width, focus, model.ui.error_focus);
         heading = lines.len() + 1;
         cursor_line = at.map(|i| lines.len() + i);
         lines.extend(list_lines);
@@ -90,8 +105,8 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
         }
     }
     model.ui.panel_scroll.set(top);
-    // A focused list pages its cursor with PgUp/PgDn, so the hint would mislead
-    let more = (lines.len() > room && !model.list_focused())
+    // A focused list or error box takes PgUp/PgDn, so the hint would mislead
+    let more = (lines.len() > room && !model.list_focused() && !model.error_focused())
         .then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
     let inner = crate::ui::frame::render_box(
         f,
@@ -103,6 +118,25 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool) {
     );
     let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
     f.render_widget(Paragraph::new(shown), inner);
+}
+
+/// The `Error` row's value and style: the exception line in red once it is
+/// known, else a gray word on the state of the log. Always a row while there
+/// is an error, so the rows below it stay put.
+fn error_row_value(model: &Model) -> Option<(String, Style)> {
+    use crate::logic::task_error::ErrorText;
+    let target = model.error_target().filter(|t| t.has_error)?;
+    let gray = |text: &str| Some((text.to_string(), theme::SECONDARY));
+    match model.error_text(&target) {
+        None => gray("loading…"),
+        Some(ErrorText::Found {
+            summary: Some(summary),
+            ..
+        }) => Some((summary.clone(), theme::ERROR)),
+        Some(ErrorText::Found { summary: None, .. }) => gray("Tab shows the error."),
+        Some(ErrorText::NoError(_)) => gray("No error found in the log."),
+        Some(ErrorText::Unreadable(reason)) => gray(reason),
+    }
 }
 
 struct Content {
@@ -297,10 +331,12 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
 
 /// The instance list: a heading, a header and one row per instance, each on
 /// one line `width` wide at most, and which of these lines `focus` is on.
+/// `marked` draws the focus row gray: the error box has the focus and shows that instance.
 fn instance_lines(
     list: &InstanceList,
     width: usize,
     focus: Option<usize>,
+    marked: bool,
 ) -> (Vec<Line<'static>>, Option<usize>) {
     let (list, loading) = (&list.rows[..], list.loading);
     let mut lines = vec![
@@ -355,7 +391,10 @@ fn instance_lines(
             at = Some(lines.len());
             spans = spans
                 .into_iter()
-                .map(|s| Span::styled(s.content, s.style.add_modifier(Modifier::REVERSED)))
+                .map(|s| {
+                    let style = if marked { theme::SECONDARY } else { s.style };
+                    Span::styled(s.content, style.add_modifier(Modifier::REVERSED))
+                })
                 .collect();
         }
         lines.push(Line::from(spans));
@@ -363,8 +402,9 @@ fn instance_lines(
     (lines, at)
 }
 
-/// The label column and wrapped values. Values that are states are colored.
-fn rows(fields: &Fields, width: usize, status_row: &str) -> Vec<Line<'static>> {
+/// The label column and wrapped values. Values that are states are colored,
+/// and the `Error` row's value takes `error_style`.
+fn rows(fields: &Fields, width: usize, status_row: &str, error_style: Style) -> Vec<Line<'static>> {
     let label_w = fields
         .iter()
         .map(|(l, _)| l.chars().count())
@@ -376,6 +416,8 @@ fn rows(fields: &Fields, width: usize, status_row: &str) -> Vec<Line<'static>> {
     for (label, value) in fields {
         let style = if label == status_row {
             state_style(value)
+        } else if label == ERROR_ROW {
+            error_style
         } else if value.starts_with('—') {
             theme::SECONDARY
         } else {
@@ -423,6 +465,12 @@ mod tests {
 
     fn draw(m: &Model) -> String {
         render_to_string(119, 40, |f| crate::ui::render(f, m))
+    }
+
+    /// A failed mapped cell gives half its panel to the error box, so the whole
+    /// instance list needs a taller screen.
+    fn draw_tall(m: &Model) -> String {
+        render_to_string(119, 60, |f| crate::ui::render(f, m))
     }
 
     fn key(task: &str) -> TiKey {
@@ -605,7 +653,7 @@ mod tests {
     fn a_mapped_cell_lists_its_instances_under_the_summary() {
         let mut m = details_model();
         on_fan(&mut m);
-        let out = draw(&m);
+        let out = draw_tall(&m);
         for want in [
             "Mapped instances",
             "2 success, 1 failed",
@@ -630,7 +678,7 @@ mod tests {
         let mut m = details_model();
         on_fan(&mut m);
         labelled(&mut m);
-        let out = draw(&m);
+        let out = draw_tall(&m);
         assert!(out.contains("label"), "{out}");
         for want in ["item=1", "item=2", "item=3"] {
             assert_eq!(rows_with(&out, want).len(), 1, "{want}\n{out}");
@@ -643,7 +691,6 @@ mod tests {
         let mut m = details_model();
         on_fan(&mut m);
         press(&mut m, KeyCode::Tab);
-        press(&mut m, KeyCode::Down);
         let out = draw(&m);
         let buf = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         let (y, line) = out
@@ -680,7 +727,6 @@ mod tests {
         on_fan(&mut m);
         labelled(&mut m);
         press(&mut m, KeyCode::Tab);
-        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
         let out = draw(&m);
         let lines: Vec<&str> = out.lines().collect();
@@ -700,9 +746,8 @@ mod tests {
         on_fan(&mut m);
         labelled(&mut m);
         press(&mut m, KeyCode::Tab);
-        press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
-        let out = draw(&m);
+        let out = draw_tall(&m);
         assert!(out.contains("· fan · instance 1 · item=2"), "{out}");
         assert!(out.contains("Hostname"), "{out}");
         assert!(!out.contains("Instances · Tab to pick"), "{out}");
@@ -795,7 +840,7 @@ mod tests {
                 |i| serde_json::json!({"op_kwargs": {"item": format!("{}{i}", "x".repeat(200))}}),
             ),
         );
-        let out = draw(&m);
+        let out = draw_tall(&m);
         let rows = rows_with(&out, "item=xxx");
         assert_eq!(rows.len(), 3, "one line each:\n{out}");
         for row in rows {
@@ -828,8 +873,8 @@ mod tests {
         let rows = crate::ui::testing::keys_box_rows(&draw(&m));
         assert!(
             rows.iter()
-                .any(|r| r.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back")),
-            "{rows:?}"
+                .any(|r| r.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  Tab error  Esc back")),
+            "on a failed instance, Tab goes on to its error: {rows:?}"
         );
         m.ui.vim_mode = true;
         let rows = crate::ui::testing::keys_box_rows(&draw(&m));
@@ -948,7 +993,7 @@ mod tests {
     #[test]
     fn long_values_wrap_inside_the_value_column() {
         let fields = vec![("Params".to_string(), "word ".repeat(40))];
-        let lines = rows(&fields, 50, "");
+        let lines = rows(&fields, 50, "", theme::SECONDARY);
         assert!(lines.len() > 3);
         for line in &lines {
             let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
@@ -1002,7 +1047,7 @@ mod tests {
         if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
             *cursor = GridCursor::Run(0);
         }
-        let out = render_to_string(40, 8, |f| render(f, f.area(), &m, true));
+        let out = render_to_string(40, 8, |f| render(f, f.area(), &m, true, false));
         let top = out.lines().next().unwrap();
         assert!(top.contains(" PgUp/PgDn scroll "), "{top}");
         assert!(top.starts_with("┌ Run 2026-11-2"), "{top}");

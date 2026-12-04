@@ -215,6 +215,7 @@ impl crate::model::Model {
     pub fn tick(&mut self) {
         self.tick_web();
         self.tick_rest();
+        self.tick_error_rest();
         self.tick_schedule();
         if !matches!(self.nav.base(), crate::model::Screen::TaskLog { .. }) {
             return;

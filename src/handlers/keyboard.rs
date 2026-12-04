@@ -215,7 +215,15 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let top = !covered && model.nav.at_top_level();
     let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
-    if in_details && model.ui.instance_list.is_some() {
+    if in_details && model.ui.error_focus {
+        if !model.error_focused() {
+            // The error went away under the box, such as after a refresh
+            model.ui.error_focus = false;
+        } else if details::error_key(model, key.code) {
+            return KeyOutcome::Continue;
+        }
+    }
+    if in_details && model.ui.instance_list.is_some() && !model.ui.error_focus {
         if !model.instance_list_shown() {
             // The cell stopped being mapped under the list
             model.ui.instance_list = None;

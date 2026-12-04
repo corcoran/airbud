@@ -32,6 +32,7 @@ pub mod startup;
 pub mod states;
 pub mod tags;
 pub mod tail;
+pub mod task_error;
 pub mod text_box;
 pub mod today;
 pub mod traceback;

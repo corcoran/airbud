@@ -27,15 +27,30 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back".into(),
             Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close".into(),
         }
-    } else if model.list_focused()
+    } else if model.error_focused()
         && model.ui.dialog.is_none()
         && matches!(model.nav.current(), Screen::DagDetails { .. })
     {
         if model.ui.vim_mode {
-            "⏎ pick  ↑↓/jk move  PgUp/PgDn page  Tab/Esc back".into()
+            "↑↓/jk scroll  PgUp/PgDn page  L log  Tab/Esc back".into()
         } else {
-            "⏎ pick  ↑↓ move  PgUp/PgDn page  Tab/Esc back".into()
+            "↑↓ scroll  PgUp/PgDn page  L log  Tab/Esc back".into()
         }
+    } else if model.list_focused()
+        && model.ui.dialog.is_none()
+        && matches!(model.nav.current(), Screen::DagDetails { .. })
+    {
+        let moves = if model.ui.vim_mode {
+            "↑↓/jk move"
+        } else {
+            "↑↓ move"
+        };
+        let back = if model.error_target().is_some_and(|t| t.has_error) {
+            "Tab error  Esc back"
+        } else {
+            "Tab/Esc back"
+        };
+        format!("⏎ pick  {moves}  PgUp/PgDn page  {back}").into()
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
             Dialog::Text { .. } => "Esc close  ↑↓ scroll".into(),

@@ -545,7 +545,7 @@ fn keys_box_is_contextual() {
         "{keys}"
     );
     assert!(
-        keys.contains("Tab instances") && keys.contains("Esc back") && keys.contains("? help"),
+        keys.contains("Tab panel") && keys.contains("Esc back") && keys.contains("? help"),
         "{keys}"
     );
     tui.send("?").unwrap();

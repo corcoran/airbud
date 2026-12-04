@@ -70,7 +70,7 @@ pub fn open_mark(model: &mut Model) {
         return;
     };
     let tz = model.tz;
-    let list_cursor = model.ui.instance_list;
+    let list_cursor = model.ui.instance_list.filter(|_| model.list_focused());
     let list_pick = list_cursor.and_then(|at| {
         let refs = model.mapped_refs();
         refs.get(at.min(refs.len().saturating_sub(1)))
@@ -780,6 +780,18 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn m_in_the_error_box_acts_on_the_grid_selection() {
+        let m_key = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE);
+        let mut m = ready_with(false, false, LOAD, Some(mapped_tis()), None);
+        m.ui.instance_list = Some(5);
+        m.ui.error_focus = true;
+        handle_key(&mut m, m_key);
+        // The grid is on the mapped summary, so m asks for a pick as it does from the grid
+        assert_eq!(m.ui.dialog, None);
+        assert_eq!(toasts(&m), info(PICK_FIRST));
     }
 
     #[test]

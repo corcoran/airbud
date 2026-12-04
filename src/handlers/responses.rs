@@ -170,6 +170,29 @@ pub fn apply(model: &mut Model, r: Response) {
             }
             return;
         }
+        ResponseBody::TaskError {
+            key,
+            try_number,
+            tz,
+            text,
+        } => {
+            crate::handlers::task_error::apply(
+                model,
+                r.instance,
+                key,
+                *try_number,
+                *tz,
+                text.clone(),
+            );
+            return;
+        }
+        ResponseBody::Error {
+            request: RequestKey::TaskError(key, try_number),
+            error,
+        } => {
+            crate::handlers::task_error::apply_failed(model, r.instance, key, *try_number, error);
+            return;
+        }
         ResponseBody::Highlighted { lines, highlights } => {
             crate::handlers::code::apply_highlights(model, lines, highlights);
             return;
@@ -662,6 +685,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
         ResponseBody::Log { .. }
         | ResponseBody::FailedTask { .. }
         | ResponseBody::FailureError { .. }
+        | ResponseBody::TaskError { .. }
         | ResponseBody::Source { .. }
         | ResponseBody::Highlighted { .. }
         | ResponseBody::Variables(_)

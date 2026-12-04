@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use crate::airflow::client::ClientError;
-use crate::handlers::log::{dag_file, source_map};
+use crate::handlers::log::source_map;
 use crate::logic::nav::resolve_on_switch;
 use crate::model::{
     CodeState, InstanceState, LogState, Model, Resume, RunCheck, Screen, Toast, WorkerCommand,
@@ -167,7 +167,7 @@ fn send_loads(model: &mut Model, sent: &mut Resume) -> Option<()> {
             && check != Some(RunCheck::Failed);
         if loaded && !sent.log_loaded {
             sent.log_loaded = true;
-            let dag_file = dag_file(model, &key.dag_id);
+            let dag_file = model.dag_file(&key.dag_id);
             model.log = LogState::new(source_map(model), None, dag_file);
             model.request_log();
         } else if !loaded && check.is_none() {

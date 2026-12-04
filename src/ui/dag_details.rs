@@ -21,7 +21,7 @@ use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
 use crate::ui::frame::{Keep, fit_spans};
-use crate::ui::{details_panel, theme};
+use crate::ui::{details_panel, error_box, theme};
 
 /// Rows above the tasks: dates, bars, durations, spacer, run row.
 const FIXED_ROWS: usize = 4 + BAR_ROWS as usize;
@@ -100,19 +100,36 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
     };
     let (grid, panel) = boxes(area, head_rows(model), tasks);
     let list = model.list_focused();
-    if list && panel.is_none() {
-        // Too short for both boxes: the focused list takes the grid's place
-        details_panel::render(f, area, model, true);
-        return;
+    let error = model.error_focused();
+    let target = model.error_target();
+    if panel.is_none() {
+        // Too short for both boxes: the focused list or error box takes the grid's place
+        if let (true, Some(target)) = (error, &target) {
+            error_box::render(f, area, model, target, true);
+            return;
+        }
+        if list {
+            details_panel::render(f, area, model, true, false);
+            return;
+        }
     }
     let (title, _) = crate::ui::frame::main_title(model);
-    let inner = crate::ui::frame::render_box(f, grid, title, None, !list, Keep::Left);
+    let inner = crate::ui::frame::render_box(f, grid, title, None, !list && !error, Keep::Left);
     f.render_widget(
         Paragraph::new(lines(model, inner.width, inner.height)),
         inner,
     );
-    if let Some(panel) = panel {
-        details_panel::render(f, panel, model, list);
+    let Some(panel) = panel else {
+        return;
+    };
+    match (&target, error_box::split(panel)) {
+        (Some(target), Some((top, bottom))) => {
+            details_panel::render(f, top, model, list, false);
+            error_box::render(f, bottom, model, target, error);
+        }
+        (Some(target), None) if error => error_box::render(f, panel, model, target, true),
+        (Some(target), None) => details_panel::render(f, panel, model, list, target.has_error),
+        (None, _) => details_panel::render(f, panel, model, list, false),
     }
 }
 
