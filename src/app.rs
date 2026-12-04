@@ -1500,8 +1500,13 @@ mod tests {
         assert!(model.ui.terminal_requests.is_empty());
     }
 
+    /// Tests share one `CTRL_C`. A test that sets or clears it holds this lock, or it can
+    /// clear another test's Ctrl-C.
+    static CTRL_C_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn sigint_while_a_child_runs_does_not_kill_us_or_the_child_default() {
+        let _lock = CTRL_C_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         guard_signals();
         let raiser = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(100));
@@ -1514,6 +1519,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_during_the_tail_is_noticed() {
+        let _lock = CTRL_C_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         guard_signals();
         let (status, ctrl_c) = spawn_tail("kill -INT $PPID; sleep 0.2; exit 255", &[]).unwrap();
         assert_eq!(status.code(), Some(255));
@@ -1522,6 +1528,7 @@ mod tests {
 
     #[test]
     fn run_tail_passes_the_environment() {
+        let _lock = CTRL_C_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let env = [("AWS_PROFILE".to_string(), "work".to_string())];
         let status = run_tail("test \"$AWS_PROFILE\" = work", &env).unwrap();
         assert!(status.success(), "{status:?}");
