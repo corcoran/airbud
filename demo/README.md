@@ -117,7 +117,7 @@ The demo runs on Airflow 2.10.1 with 14 days of history written straight into Po
 | `write_pause` | Manual only, one task. For testing pause and unpause |
 | `write_clear` | Manual only. `extract`, then `load` (always fails), then `publish`. For testing clears |
 | `write_clear_wide` | Manual only. Eight tasks: `load_customers` and `report` always fail, and the other six succeed. `notify` is mapped over three channels. For testing the four clear choices and their warnings |
-| `write_mark` | Manual only. `extract`, then `load` (always fails), then `publish`, `notify` and the `ExternalTaskMarker` `link`. For testing mark |
+| `write_mark` | Manual only. `extract`, then `load` (always fails). After `load`, `publish` runs and then `notify`. The `ExternalTaskMarker` `link` also runs after `load`. For testing mark |
 | `write_mark_linked` | Manual only. `wait` senses `write_mark`'s `link`, then `report` runs. For testing a mark that reaches another DAG |
 | `write_trigger` | Manual only, with a typed param, a plain param, and a task that reads one undeclared `conf` key. For testing trigger |
 | `broken_dag` | Not a DAG. It fails to import, which gives the `broken_dag.py` row at the top of "failing now" |

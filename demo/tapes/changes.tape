@@ -41,6 +41,8 @@ Down
 Sleep 1s
 Type "m"
 Sleep 3500ms
+Type "1"
+Sleep 300ms
 Type "y"
 Sleep 2500ms
 Escape
