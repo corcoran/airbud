@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod banner;
+pub mod bars;
 pub mod clear;
 pub mod clipboard;
 pub mod conn_types;
