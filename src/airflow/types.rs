@@ -289,6 +289,8 @@ pub struct TaskInstance {
     pub state: TiState,
     pub try_number: u32,
     pub max_tries: Option<u32>,
+    #[serde(default)]
+    pub queued_when: Timestamp,
     pub start_date: Timestamp,
     pub end_date: Timestamp,
     pub duration: Option<f64>,
@@ -601,6 +603,19 @@ mod tests {
         }
         let r: R = serde_json::from_str(TIS).unwrap();
         assert!(!r.task_instances.is_empty());
+    }
+
+    #[test]
+    fn task_instance_reads_queued_when() {
+        #[derive(Deserialize)]
+        struct R {
+            task_instances: Vec<TaskInstance>,
+        }
+        let tis = serde_json::from_str::<R>(TIS).unwrap().task_instances;
+        assert_eq!(
+            tis[0].queued_when,
+            Some("2026-11-29T04:22:58.513927Z".parse().unwrap())
+        );
     }
 
     #[test]
