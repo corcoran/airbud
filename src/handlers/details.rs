@@ -8,7 +8,8 @@ use crate::logic::secrets::should_hide;
 use crate::model::ui::{BoxFocus, View};
 use crate::model::{Model, Overlay, Toast};
 
-/// Rows the panel scrolls per page key.
+/// Rows a page key scrolls a box before a frame has drawn it. Once drawn, a
+/// page is the box's own height.
 const PANEL_PAGE: usize = 5;
 const OVERLAY_PAGE: usize = 10;
 

@@ -325,7 +325,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `Y` | Copy a summary of this DAG for an LLM |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
 | `[` `]` | Earlier or later try |
-| `Tab` | Move to the next box: the details, then the error box. The box with focus has a cyan border and scrolls with the arrows. On a mapped task, the arrows move through its instances, and `Enter` shows the one you pick in the details until you go back to the grid (`Shift-Tab` goes back, `Esc` returns to the grid) |
+| `Tab` | Move to the next box: the details, then the error box (`Shift-Tab` goes back, `Esc` returns to the grid). The box with focus has a cyan border and scrolls with the arrows. On a mapped task, the arrows move through its instances, and `Enter` shows the one you pick in the details until you go back to the grid |
 | `PgUp` `PgDn` | Scroll the details box |
 
 **Task log**
