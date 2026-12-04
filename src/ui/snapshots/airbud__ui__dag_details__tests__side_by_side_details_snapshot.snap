@@ -5,7 +5,7 @@ expression: "draw(&reports_ingest(), 160, 30)"
 ┌ airbud ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 1 DAGs   2 Schedule   3 Variables   4 Connections                                                                                demo   UTC · updated 0s ago │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ DAGs ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports ─┐┌ DAG reports_ingest ──────────────────────── PgUp/PgDn scroll ┐
+┌ DAGs ▸ reports_ingest   active   At 06:00   next tmrw 06:00   owner data-eng   tags reports ─┐┌ DAG reports_ingest ─────────────────────────── Tab to scroll ┐
 │                      11-19 11-20 11-21 11-22 11-23 11-24 11-25 11-26 11-27 11-28             ││ Runs shown                      10                           │
 │       duration 41m ┤                                           ██                            ││ Runs by state                   9 success, 1 failed          │
 │                    │             ▁▁                ▁▁    ▃▃    ██    ▄▄    ▂▂                ││ First run started               2026-11-19 06:00:00          │
@@ -29,6 +29,6 @@ expression: "draw(&reports_ingest(), 160, 30)"
 │                                                                                              ││ Max active runs                 —                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ L log  ⏎ open  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates  X xcom  E events  [ ] tries  Tab panel     │
+│ L log  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates  X xcom  E events  [ ] tries  Tab boxes             │
 │ Esc back  i instance  I instances  z time zone  W web UI  ? help                                                                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

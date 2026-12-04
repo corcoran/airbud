@@ -215,7 +215,6 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
         ],
         ScreenKind::DagView => vec![
             hint("L", "log", "open the log of the task"),
-            hint("⏎", "open", "show the task, or pick a mapped instance"),
             write_hint("x", "clear", "clear the task or run so it runs again"),
             write_hint("m", "mark", "mark the task or run success or failed"),
             write_hint("p", "pause", "pause or unpause the DAG"),
@@ -235,8 +234,8 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("[ ]", "tries", "show an earlier or later try"),
             hint(
                 "Tab",
-                "panel",
-                "move into the instance list, then the error box",
+                "boxes",
+                "move between the grid, the details and the error box (Shift-Tab goes back)",
             ),
         ],
         ScreenKind::Log => vec![
@@ -596,7 +595,7 @@ mod tests {
     fn t_follows_p_on_the_list_and_the_dag_view() {
         let trigger = write_hint("t", "trigger", "trigger a run of the DAG");
         assert_eq!(screen_keys(ScreenKind::DagList, false)[2], trigger);
-        assert_eq!(screen_keys(ScreenKind::DagView, false)[5], trigger);
+        assert_eq!(screen_keys(ScreenKind::DagView, false)[4], trigger);
     }
 
     #[test]
@@ -613,7 +612,7 @@ mod tests {
     #[test]
     fn m_follows_x_on_the_dag_view() {
         assert_eq!(
-            screen_keys(ScreenKind::DagView, false)[3],
+            screen_keys(ScreenKind::DagView, false)[2],
             write_hint("m", "mark", "mark the task or run success or failed")
         );
     }
@@ -621,7 +620,7 @@ mod tests {
     #[test]
     fn x_comes_first_of_the_write_keys_on_the_dag_view() {
         assert_eq!(
-            screen_keys(ScreenKind::DagView, false)[2],
+            screen_keys(ScreenKind::DagView, false)[1],
             write_hint("x", "clear", "clear the task or run so it runs again")
         );
     }
@@ -632,8 +631,8 @@ mod tests {
         assert_eq!(list[1].keys, "p");
         assert!(list[1].writes);
         let view = screen_keys(ScreenKind::DagView, false);
-        assert_eq!(view[4].keys, "p");
-        assert!(view[4].writes);
+        assert_eq!(view[3].keys, "p");
+        assert!(view[3].writes);
         for kind in ALL {
             for k in screen_keys(kind, false) {
                 let expected = match k.keys {
@@ -737,7 +736,17 @@ mod tests {
         assert!(
             screen_keys(ScreenKind::DagView, false)
                 .iter()
-                .any(|k| k.keys == "Tab" && k.label == "panel")
+                .any(|k| k.keys == "Tab" && k.label == "boxes")
+        );
+    }
+
+    #[test]
+    fn the_dag_view_lists_no_enter_key() {
+        // The panel follows the cursor, and Tab reaches the details and the instance list
+        assert!(
+            !screen_keys(ScreenKind::DagView, false)
+                .iter()
+                .any(|k| k.keys == "⏎")
         );
     }
 

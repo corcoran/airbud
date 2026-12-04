@@ -82,13 +82,17 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool, error_row
             .ui
             .instance_list
             .map(|c| c.min(list.rows.len().saturating_sub(1)));
-        let (list_lines, at) = instance_lines(list, width, focus, model.ui.error_focus);
+        let (list_lines, at) = instance_lines(list, width, focus, model.error_focused());
         heading = lines.len() + 1;
         cursor_line = at.map(|i| lines.len() + i);
         lines.extend(list_lines);
     }
 
     let room = usize::from(area.height.saturating_sub(2));
+    model.ui.panel_view.set(crate::model::ui::View {
+        rows: room,
+        max: lines.len().saturating_sub(room),
+    });
     let mut top = model
         .ui
         .panel_scroll
@@ -105,9 +109,9 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, focused: bool, error_row
         }
     }
     model.ui.panel_scroll.set(top);
-    // A focused list or error box takes PgUp/PgDn, so the hint would mislead
-    let more = (lines.len() > room && !model.list_focused() && !model.error_focused())
-        .then(|| Line::styled("PgUp/PgDn scroll", theme::SECONDARY));
+    // The Keys box lists a focused box's keys
+    let more =
+        (lines.len() > room && !focused).then(|| Line::styled("Tab to scroll", theme::SECONDARY));
     let inner = crate::ui::frame::render_box(
         f,
         area,
@@ -133,7 +137,7 @@ fn error_row_value(model: &Model) -> Option<(String, Style)> {
             summary: Some(summary),
             ..
         }) => Some((summary.clone(), theme::ERROR)),
-        Some(ErrorText::Found { summary: None, .. }) => gray("Tab shows the error."),
+        Some(ErrorText::Found { summary: None, .. }) => gray("Shift-Tab shows the error."),
         Some(ErrorText::NoError(_)) => gray("No error found in the log."),
         Some(ErrorText::Unreadable(reason)) => gray(reason),
     }
@@ -489,10 +493,12 @@ mod tests {
         for want in ["DAG d", "Runs shown", "Max / Mean / Min run duration"] {
             assert!(out.contains(want), "{want}\n{out}");
         }
-        for _ in 0..3 {
-            press(&mut m, KeyCode::PageDown);
-        }
-        assert!(draw(&m).contains("Timezone"));
+        press(&mut m, KeyCode::PageDown);
+        let paged = draw(&m);
+        assert!(
+            paged.contains("DAG docs") && !paged.contains("Runs shown"),
+            "{paged}"
+        );
     }
 
     #[test]
@@ -799,16 +805,16 @@ mod tests {
             fan_tis(30, |i| serde_json::json!({"op_kwargs": {"item": i}})),
         );
         let small = |m: &Model| render_to_string(100, 24, |f| crate::ui::render(f, m));
-        assert!(small(&m).contains("PgUp/PgDn scroll"), "{}", small(&m));
+        assert!(small(&m).contains("Tab to scroll"), "{}", small(&m));
         press(&mut m, KeyCode::Tab);
         let out = small(&m);
-        assert!(!out.contains("PgUp/PgDn scroll"), "{out}");
+        assert!(!out.contains("Tab to scroll"), "{out}");
         assert!(
             out.contains("PgUp/PgDn page"),
             "the keys box still says it:\n{out}"
         );
         press(&mut m, KeyCode::Esc);
-        assert!(small(&m).contains("PgUp/PgDn scroll"));
+        assert!(small(&m).contains("Tab to scroll"));
     }
 
     #[test]
@@ -1028,7 +1034,7 @@ mod tests {
     fn the_panel_scrolls_when_it_overflows_and_stops_at_the_end() {
         let mut m = details_model();
         let top = draw(&m);
-        assert!(top.contains("PgUp/PgDn scroll"), "{top}");
+        assert!(top.contains("Tab to scroll"), "{top}");
         for _ in 0..30 {
             press(&mut m, KeyCode::PageDown);
         }
@@ -1036,9 +1042,14 @@ mod tests {
         assert!(!end.contains("Runs shown"), "{end}");
         assert!(end.contains("DAG docs"), "the last row shows:\n{end}");
         let scrolled = m.ui.panel_scroll.get();
-        assert!(scrolled < 30 * 5, "clamped to the content: {scrolled}");
+        assert_eq!(
+            scrolled,
+            m.ui.panel_view.get().max,
+            "clamped to the content"
+        );
         press(&mut m, KeyCode::PageUp);
-        assert_eq!(m.ui.panel_scroll.get(), scrolled.saturating_sub(5));
+        let page = m.ui.panel_view.get().rows - 1;
+        assert_eq!(m.ui.panel_scroll.get(), scrolled.saturating_sub(page));
     }
 
     #[test]
@@ -1047,9 +1058,9 @@ mod tests {
         if let Screen::DagDetails { cursor, .. } = m.nav.base_mut() {
             *cursor = GridCursor::Run(0);
         }
-        let out = render_to_string(40, 8, |f| render(f, f.area(), &m, true, false));
+        let out = render_to_string(34, 8, |f| render(f, f.area(), &m, false, false));
         let top = out.lines().next().unwrap();
-        assert!(top.contains(" PgUp/PgDn scroll "), "{top}");
+        assert!(top.contains(" Tab to scroll "), "{top}");
         assert!(top.starts_with("┌ Run 2026-11-2"), "{top}");
         assert!(top.contains('…'), "{top}");
     }

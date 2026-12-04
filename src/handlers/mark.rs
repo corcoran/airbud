@@ -760,6 +760,7 @@ mod tests {
         let mut m = ready_with(false, false, LOAD, Some(mapped_tis()), None);
         m.ui.mapped_pick = Some(2);
         m.ui.instance_list = Some(5);
+        m.ui.focus = crate::model::ui::BoxFocus::Details;
         handle_key(&mut m, m_key);
         assert!(matches!(
             dialog(&m).target,
@@ -772,6 +773,7 @@ mod tests {
 
         let mut m = ready_with(false, false, LOAD, Some(mapped_tis()), None);
         m.ui.instance_list = Some(4);
+        m.ui.focus = crate::model::ui::BoxFocus::Details;
         handle_key(&mut m, m_key);
         assert!(matches!(
             dialog(&m).target,
@@ -787,7 +789,7 @@ mod tests {
         let m_key = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE);
         let mut m = ready_with(false, false, LOAD, Some(mapped_tis()), None);
         m.ui.instance_list = Some(5);
-        m.ui.error_focus = true;
+        m.ui.focus = crate::model::ui::BoxFocus::Error;
         handle_key(&mut m, m_key);
         // The grid is on the mapped summary, so m asks for a pick as it does from the grid
         assert_eq!(m.ui.dialog, None);

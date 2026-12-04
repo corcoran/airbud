@@ -30,7 +30,7 @@ expression: "draw(&timed_bars(), 120, 50)"
 │   11                 ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋         ▋               │
 │ load_rows            ██        ██        ██        ██        ██        ██        ██        ██        ░░░██████       │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ DAG reports_ingest ──────────────────────────────────────────────────────────────────────────────── PgUp/PgDn scroll ┐
+┌ DAG reports_ingest ─────────────────────────────────────────────────────────────────────────────────── Tab to scroll ┐
 │ Runs shown                      10                                                                                   │
 │ Runs by state                   9 success, 1 failed                                                                  │
 │ First run started               2026-11-19 06:00:00                                                                  │
@@ -49,6 +49,6 @@ expression: "draw(&timed_bars(), 120, 50)"
 │ Next data interval              — → —                                                                                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ L log  ⏎ open  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates     │
-│ X xcom  E events  [ ] tries  Tab panel  │  Esc back  i instance  I instances  z time zone  W web UI  ? help          │
+│ L log  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates  X xcom     │
+│ E events  [ ] tries  Tab boxes  │  Esc back  i instance  I instances  z time zone  W web UI  ? help                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

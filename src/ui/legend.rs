@@ -51,6 +51,21 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             "Tab/Esc back"
         };
         format!("⏎ pick  {moves}  PgUp/PgDn page  {back}").into()
+    } else if model.focus() == crate::model::ui::BoxFocus::Details
+        && model.ui.dialog.is_none()
+        && matches!(model.nav.current(), Screen::DagDetails { .. })
+    {
+        let scroll = if model.ui.vim_mode {
+            "↑↓/jk scroll"
+        } else {
+            "↑↓ scroll"
+        };
+        let back = if model.error_target().is_some_and(|t| t.has_error) {
+            "Tab error  Esc back"
+        } else {
+            "Tab/Esc back"
+        };
+        format!("{scroll}  PgUp/PgDn page  {back}").into()
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
             Dialog::Text { .. } => "Esc close  ↑↓ scroll".into(),
@@ -311,7 +326,7 @@ mod tests {
         let mut m = model();
         m.open_details("daily".into());
         let rows = keys_box(&m, 80, 24);
-        assert!(rows[0].starts_with("L log  ⏎ open"), "{rows:?}");
+        assert!(rows[0].starts_with("L log  x clear"), "{rows:?}");
     }
 
     fn startup_model() -> Model {

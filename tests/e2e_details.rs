@@ -263,7 +263,7 @@ fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
     tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
     tui.wait_for("item=1", WAIT).unwrap();
     let screen = tui.screen();
-    assert!(!screen.contains("PgUp/PgDn scroll"), "{screen}");
+    assert!(!screen.contains("Tab to scroll"), "{screen}");
     assert!(screen.contains("PgUp/PgDn page"), "{screen}");
     // Twelve rows do not fit: End scrolls the heading away, Home brings it back
     tui.send("End").unwrap();
@@ -504,7 +504,7 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
         .find(|l| l.starts_with("┌ Run "))
         .unwrap_or_else(|| panic!("{screen}"));
     assert!(top.contains('…'), "{screen}");
-    assert!(top.ends_with(" PgUp/PgDn scroll ┐"), "{screen}");
+    assert!(top.ends_with(" Tab to scroll ┐"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -566,7 +566,8 @@ fn a_failed_task_shows_its_error_in_a_box_of_its_own() {
     tui.wait_for("ValueError: publish target rejected the batch", WAIT)
         .unwrap();
     tui.wait_for("retry_demo.py:16 in publish", WAIT).unwrap();
-    tui.send("Tab").unwrap();
+    // The details come first, then the error box
+    tui.send("Tab Tab").unwrap();
     tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
     tui.send("Esc").unwrap();
     tui.wait_gone("L log  Tab/Esc back", WAIT).unwrap();
@@ -639,7 +640,87 @@ fn a_short_terminal_shows_the_error_row_and_tab_opens_the_box() {
     tui.send("Down Left Down Down").unwrap();
     tui.wait_for("ValueError: publish target", WAIT).unwrap();
     assert!(!tui.screen().contains("┌ Error"), "{}", tui.screen());
-    tui.send("Tab").unwrap();
+    tui.send("Tab Tab").unwrap();
     tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn tab_steps_through_the_boxes() {
+    let (mut tui, cache) = spawn_wide("details-box-focus", 170);
+    open(&mut tui, "retry_demo");
+    // The newest run can still be running, so use the one before it
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
+        .unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab boxes", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn arrows_scroll_the_focused_details_to_the_end() {
+    let cache =
+        std::env::temp_dir().join(format!("airbud-e2e-details-scroll-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let arg = cache.to_string_lossy().into_owned();
+    let mut tui = Tui::spawn(
+        Path::new(BIN),
+        &["--config", CONFIG, "--cache-dir", &arg],
+        100,
+        24,
+        &[("AIRBUD_DEMO_PASSWORD", "admin")],
+    )
+    .unwrap();
+    tui.wait_for("retry_demo", WAIT).unwrap();
+    tui.send("/ r e t r y _ d e m o Enter Enter").unwrap();
+    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.wait_for("Runs shown", WAIT).unwrap();
+    tui.send("Tab End").unwrap();
+    tui.wait_for("DAG docs", WAIT).unwrap();
+    tui.wait_gone("Runs shown", WAIT).unwrap();
+    tui.send("Home").unwrap();
+    tui.wait_for("Runs shown", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
+    let (mut tui, cache) = spawn_wide("details-pick-focus", 170);
+    open(&mut tui, "mapped_fanout");
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    // The details show instance 6 and keep the focus
+    tui.wait_for("· instance 6 · item=7", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
+        .unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("BackTab").unwrap();
+    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
+        .unwrap();
+    assert!(
+        !tui.screen().contains("Instances · Tab to pick"),
+        "{}",
+        tui.screen()
+    );
+    // Back to the grid, then Tab brings the list back
+    tui.send("Esc").unwrap();
+    tui.wait_for("Tab boxes", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("⏎ pick", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }

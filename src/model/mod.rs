@@ -1100,14 +1100,27 @@ impl Model {
         }
     }
 
-    /// The panel's instance list has the focus and is on screen.
-    pub fn list_focused(&self) -> bool {
-        self.ui.instance_list.is_some() && !self.ui.error_focus && self.instance_list_shown()
+    /// The box that has the focus. An error box with no error to show falls
+    /// back to the details, the box before it.
+    pub fn focus(&self) -> ui::BoxFocus {
+        match self.ui.focus {
+            ui::BoxFocus::Error if !self.error_target().is_some_and(|t| t.has_error) => {
+                ui::BoxFocus::Details
+            }
+            focus => focus,
+        }
     }
 
-    /// The error box has the focus and has an error to show.
+    /// The panel's instance list has the focus and is on screen.
+    pub fn list_focused(&self) -> bool {
+        self.focus() == ui::BoxFocus::Details
+            && self.ui.instance_list.is_some()
+            && self.instance_list_shown()
+    }
+
+    /// The error box has the focus.
     pub fn error_focused(&self) -> bool {
-        self.ui.error_focus && self.error_target().is_some_and(|t| t.has_error)
+        self.focus() == ui::BoxFocus::Error
     }
 
     /// The panel shows the selected mapped cell's instance list: no instance

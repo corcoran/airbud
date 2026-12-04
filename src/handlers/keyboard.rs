@@ -11,6 +11,7 @@ use crate::logic::bars::{self, GridRow};
 use crate::logic::cursor::{self, Step};
 use crate::logic::dag_list::{ListRow, import_summary};
 use crate::logic::grid::window_start;
+use crate::model::ui::BoxFocus;
 use crate::model::{Dialog, GridCursor, GridMove, Model, Screen, Tab, Toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,19 +216,19 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     let top = !covered && model.nav.at_top_level();
     let list_active = !covered && matches!(model.nav.base(), Screen::DagList { .. });
     let in_details = !covered && matches!(model.nav.base(), Screen::DagDetails { .. });
-    if in_details && model.ui.error_focus {
-        if !model.error_focused() {
-            // The error went away under the box, such as after a refresh
-            model.ui.error_focus = false;
-        } else if details::error_key(model, key.code) {
-            return KeyOutcome::Continue;
-        }
-    }
-    if in_details && model.ui.instance_list.is_some() && !model.ui.error_focus {
-        if !model.instance_list_shown() {
+    if in_details {
+        // Keys go where the focus shows, such as after a refresh took the error away
+        model.ui.focus = model.focus();
+        if model.ui.instance_list.is_some() && !model.instance_list_shown() {
             // The cell stopped being mapped under the list
             model.ui.instance_list = None;
-        } else if details::list_key(model, key.code) {
+        }
+        let taken = match model.ui.focus {
+            BoxFocus::Error => details::error_key(model, key.code),
+            BoxFocus::Details => details::details_key(model, key.code),
+            BoxFocus::Grid => false,
+        };
+        if taken {
             return KeyOutcome::Continue;
         }
     }
@@ -257,6 +258,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         KeyCode::Esc | KeyCode::Char('q') => return KeyOutcome::Quit,
         KeyCode::Enter
         | KeyCode::Tab
+        | KeyCode::BackTab
         | KeyCode::PageUp
         | KeyCode::PageDown
         | KeyCode::Char('R' | 'X' | 'E' | '[' | ']')

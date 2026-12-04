@@ -49,6 +49,16 @@ impl Toast {
     }
 }
 
+/// The DAG view box that takes the keys. `Tab` goes grid, details, error box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxFocus {
+    #[default]
+    Grid,
+    /// The details box. On a mapped cell, its instance list.
+    Details,
+    Error,
+}
+
 /// A modal dialog.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
@@ -513,11 +523,26 @@ pub struct UiState {
     /// The error box's target and since when. Its log goes out once, after
     /// `ERROR_REST`. Cleared by every grid move, so coming back rests again.
     pub error_rest: Option<crate::model::task_error::ErrorRest>,
-    /// The error box has the focus. When it came from the instance list,
-    /// `instance_list` keeps that list's cursor, which says whose error it is.
-    pub error_focus: bool,
+    /// The DAG view box that has the focus. Read it through `Model::focus`,
+    /// which falls back from an error box that has gone. When the error box
+    /// came from the instance list, `instance_list` keeps that list's cursor,
+    /// which says whose error it is.
+    pub focus: BoxFocus,
     /// Scroll of the error box, clamped by drawing like `panel_scroll`.
     pub error_scroll: Cell<usize>,
+    /// What the last frame drew of the details box and of the error box.
+    /// Scroll keys clamp against it before the next frame.
+    pub panel_view: Cell<View>,
+    pub error_view: Cell<View>,
+}
+
+/// A scrolling box as the last frame drew it. All zero before the first frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct View {
+    /// Rows of text inside the box.
+    pub rows: usize,
+    /// The furthest the box can scroll.
+    pub max: usize,
 }
 
 impl UiState {
@@ -559,8 +584,10 @@ impl UiState {
             quit_armed: false,
             half_page: false,
             error_rest: None,
-            error_focus: false,
+            focus: BoxFocus::Grid,
             error_scroll: Cell::new(0),
+            panel_view: Cell::new(View::default()),
+            error_view: Cell::new(View::default()),
         }
     }
 
@@ -581,7 +608,7 @@ impl UiState {
         self.try_pick = None;
         self.pending_try = None;
         self.error_rest = None;
-        self.error_focus = false;
+        self.focus = BoxFocus::Grid;
         self.error_scroll.set(0);
         self.close_overlay();
     }

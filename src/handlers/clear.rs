@@ -475,6 +475,7 @@ mod tests {
 
         let mut m = ready_with(false, false, LOAD, mapped);
         m.ui.instance_list = Some(0);
+        m.ui.focus = crate::model::ui::BoxFocus::Details;
         handle_key(
             &mut m,
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),

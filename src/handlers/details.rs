@@ -5,14 +5,60 @@ use crossterm::event::KeyCode;
 use crate::handlers::keyboard::list_step;
 use crate::logic::cursor::{self, Step};
 use crate::logic::secrets::should_hide;
+use crate::model::ui::{BoxFocus, View};
 use crate::model::{Model, Overlay, Toast};
 
 /// Rows the panel scrolls per page key.
 const PANEL_PAGE: usize = 5;
 const OVERLAY_PAGE: usize = 10;
 
-fn panel_page(model: &Model) -> isize {
-    model.ui.page(PANEL_PAGE) as isize
+fn scroll_panel(model: &Model, step: Step) {
+    scroll_box(
+        &model.ui.panel_scroll,
+        model.ui.panel_view.get(),
+        step,
+        model.ui.half_page,
+    );
+}
+
+fn scroll_error(model: &Model, step: Step) {
+    scroll_box(
+        &model.ui.error_scroll,
+        model.ui.error_view.get(),
+        step,
+        model.ui.half_page,
+    );
+}
+
+/// Scrolls a box by `step`, where a page is the box's rows less one, half that
+/// for Ctrl-u and Ctrl-d, and stops at its ends at once: keys that come before
+/// the next frame would otherwise run past the end. Before the box's first
+/// frame its size is unknown, so it pages by `PANEL_PAGE` and drawing clamps.
+fn scroll_box(at: &std::cell::Cell<usize>, view: View, step: Step, half: bool) {
+    let full = if view.rows == 0 {
+        PANEL_PAGE
+    } else {
+        view.rows.saturating_sub(1).max(1)
+    };
+    let page = if half { full.div_ceil(2) } else { full } as isize;
+    let by = match step {
+        Step::Page(n) => n.signum() * page,
+        other => scroll_by(other),
+    };
+    let next = at.get().saturating_add_signed(by);
+    at.set(if view.rows == 0 {
+        next
+    } else {
+        next.min(view.max)
+    });
+}
+
+/// How far the list cursor's page keys move: the details box's rows less one.
+fn list_page(model: &Model) -> usize {
+    match model.ui.panel_view.get().rows {
+        0 => model.ui.page(OVERLAY_PAGE),
+        rows => model.ui.page(rows.saturating_sub(1).max(1)),
+    }
 }
 
 /// A key on the details screen that belongs to the panel, its tries or an overlay.
@@ -20,8 +66,9 @@ pub fn key(model: &mut Model, code: KeyCode) {
     match code {
         KeyCode::Enter => enter(model),
         KeyCode::Tab => tab(model),
-        KeyCode::PageUp => scroll(&model.ui.panel_scroll, -panel_page(model)),
-        KeyCode::PageDown => scroll(&model.ui.panel_scroll, panel_page(model)),
+        KeyCode::BackTab => back_tab(model),
+        KeyCode::PageUp => scroll_panel(model, Step::Page(-1)),
+        KeyCode::PageDown => scroll_panel(model, Step::Page(1)),
         KeyCode::Char('R') => open_for_ti(model, Overlay::Rendered { selected: 0 }),
         KeyCode::Char('X') => open_for_ti(model, Overlay::Xcom { selected: 0 }),
         KeyCode::Char('E') => open(model, Overlay::Events),
@@ -70,22 +117,59 @@ fn enter(model: &mut Model) {
     }
 }
 
-/// What the toast says when `Tab` has nowhere to go.
-pub const NOTHING_TO_TAB: &str = "This cell has no instances or error to show.";
-
-/// `Tab` from the grid: into a mapped cell's instance list, else into the error box.
-fn tab(model: &mut Model) {
-    let mapped = model
+/// The grid cursor is on a mapped cell: the details box holds its instance list.
+fn on_mapped(model: &Model) -> bool {
+    model
         .selected_ti()
-        .is_some_and(|s| s.mapped_summary || s.key.map_index.is_some());
-    if mapped {
+        .is_some_and(|s| s.mapped_summary || s.key.map_index.is_some())
+}
+
+fn has_error(model: &Model) -> bool {
+    model.error_target().is_some_and(|t| t.has_error)
+}
+
+/// `Tab` from the grid: to the details. On a mapped cell that is its instance
+/// list, with the cursor on the pick, so another instance can be picked.
+fn tab(model: &mut Model) {
+    if on_mapped(model) {
         focus_list(model);
-    } else if model.error_target().is_some_and(|t| t.has_error) {
-        model.ui.error_focus = true;
-        model.ui.error_scroll.set(0);
     } else {
-        model.ui.toasts.push(Toast::info(NOTHING_TO_TAB));
+        model.ui.focus = BoxFocus::Details;
     }
+}
+
+/// `Shift-Tab` from the grid: to the error box when there is an error, else the details.
+fn back_tab(model: &mut Model) {
+    if has_error(model) {
+        focus_error(model);
+    } else {
+        focus_details(model);
+    }
+}
+
+/// Gives the details the focus. A picked instance stays shown. A mapped cell
+/// with no pick and no list cursor gets the instance list.
+fn focus_details(model: &mut Model) {
+    let summary = model.selected_ti().is_some_and(|s| s.mapped_summary);
+    if summary && model.ui.instance_list.is_none() {
+        focus_list(model);
+    } else {
+        model.ui.focus = BoxFocus::Details;
+    }
+}
+
+fn focus_error(model: &mut Model) {
+    model.ui.focus = BoxFocus::Error;
+    model.ui.error_scroll.set(0);
+}
+
+/// Gives the focus back to the grid. A mapped pick stays.
+fn focus_grid(model: &mut Model) {
+    if model.ui.instance_list.take().is_some() {
+        model.ui.panel_scroll.set(0);
+    }
+    model.ui.focus = BoxFocus::Grid;
+    model.ui.error_scroll.set(0);
 }
 
 /// Gives the panel's instance list the focus, with its cursor on the picked
@@ -112,6 +196,7 @@ pub fn focus_list(model: &mut Model) {
         .unwrap_or(0);
     model.ui.instance_list = Some(at);
     model.ui.panel_scroll.set(0);
+    model.ui.focus = BoxFocus::Details;
     model.request_mapped();
 }
 
@@ -123,29 +208,30 @@ pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
     };
     let rows: Vec<i64> = model.mapped_refs().iter().map(|t| t.map_index).collect();
     let at = at.min(rows.len().saturating_sub(1));
-    if let Some(step) = list_step(code, model.ui.vim_mode, model.ui.page(OVERLAY_PAGE)) {
+    if let Some(step) = list_step(code, model.ui.vim_mode, list_page(model)) {
         model.ui.instance_list = Some(cursor::land(at, rows.len(), step));
         return true;
     }
     match code {
         KeyCode::Enter => {
             if let Some(&pick) = rows.get(at) {
+                // The details keep the focus and show the pick until the focus
+                // goes back to the grid
                 model.ui.mapped_pick = Some(pick);
                 model.ui.try_pick = None;
-                model.ui.panel_scroll.set(0);
                 model.ui.instance_list = None;
+                model.ui.panel_scroll.set(0);
+                model.ui.error_scroll.set(0);
                 model.request_panel();
             }
             true
         }
-        KeyCode::Tab if model.error_target().is_some_and(|t| t.has_error) => {
-            model.ui.error_focus = true;
-            model.ui.error_scroll.set(0);
+        KeyCode::Tab if has_error(model) => {
+            focus_error(model);
             true
         }
-        KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => {
-            model.ui.instance_list = None;
-            model.ui.panel_scroll.set(0);
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('q') => {
+            focus_grid(model);
             true
         }
         KeyCode::Left
@@ -155,11 +241,34 @@ pub fn list_key(model: &mut Model, code: KeyCode) -> bool {
     }
 }
 
+/// A key while the details box has the focus: its instance list's keys on a
+/// mapped cell, else scrolling. Returns false for a key it leaves to the rest
+/// of the app, such as the DAG actions, which act on the grid selection.
+pub fn details_key(model: &mut Model, code: KeyCode) -> bool {
+    if model.ui.instance_list.is_some() && model.instance_list_shown() {
+        return list_key(model, code);
+    }
+    if let Some(step) = list_step(code, model.ui.vim_mode, 1) {
+        scroll_panel(model, step);
+        return true;
+    }
+    match code {
+        KeyCode::Tab if has_error(model) => focus_error(model),
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('q') => focus_grid(model),
+        KeyCode::Enter
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Char('L' | 'R' | 'X' | 'E' | 'c' | '[' | ']' | 'h' | 'l' | 'j' | 'k') => {}
+        _ => return false,
+    }
+    true
+}
+
 /// A key while the error box has the focus. Returns false for a key the box
 /// leaves to the rest of the app, such as the DAG actions, which act on the grid selection.
 pub fn error_key(model: &mut Model, code: KeyCode) -> bool {
-    if let Some(step) = list_step(code, model.ui.vim_mode, model.ui.page(OVERLAY_PAGE)) {
-        scroll(&model.ui.error_scroll, scroll_by(step));
+    if let Some(step) = list_step(code, model.ui.vim_mode, 1) {
+        scroll_error(model, step);
         return true;
     }
     match code {
@@ -170,9 +279,11 @@ pub fn error_key(model: &mut Model, code: KeyCode) -> bool {
             true
         }
         KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => {
-            model.ui.error_focus = false;
-            model.ui.instance_list = None;
-            model.ui.error_scroll.set(0);
+            focus_grid(model);
+            true
+        }
+        KeyCode::BackTab => {
+            focus_details(model);
             true
         }
         KeyCode::Enter
@@ -300,6 +411,7 @@ mod tests {
     use super::*;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
+    use crate::model::ui::BoxFocus;
     use crate::model::{GridCursor, Overlay, Screen};
     use crate::services::instance::{Request, Response, ResponseBody};
     use crate::ui::testing::{details_model as model, ti};
@@ -684,6 +796,7 @@ mod tests {
         press(&mut m, KeyCode::Down);
         press(&mut m, KeyCode::Enter);
         assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (None, Some(2)));
+        assert_eq!(m.focus(), BoxFocus::Details, "the details show the pick");
         let requests = sent(&mut m);
         let [Request::LoadTi(key)] = requests.as_slice() else {
             panic!("{requests:?}")
@@ -691,29 +804,198 @@ mod tests {
         assert_eq!(key.map_index, Some(2));
     }
 
-    #[test]
-    fn tab_on_a_failed_cell_focuses_the_error_box() {
-        let mut m = model();
-        on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
-        assert!(m.error_focused());
-        assert_eq!(m.ui.instance_list, None);
-    }
-
-    #[test]
-    fn tab_on_a_cell_with_nothing_says_so() {
-        let mut m = model();
+    /// The grid refreshes with task `plain` succeeded.
+    fn success_plain(m: &mut Model) {
         feed(
-            &mut m,
+            m,
             ResponseBody::GridTis {
                 dag_id: "d".into(),
                 tis: vec![ti("plain", -1, "success")],
             },
         );
+    }
+
+    #[test]
+    fn tab_cycles_grid_details_error_grid() {
+        let mut m = model();
         on_plain(&mut m);
         press(&mut m, KeyCode::Tab);
-        assert!(!m.ui.error_focus);
-        assert_eq!(m.ui.toasts.last().unwrap().message, NOTHING_TO_TAB);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Error);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Grid);
+    }
+
+    #[test]
+    fn shift_tab_goes_the_other_way() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Error);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Grid);
+    }
+
+    #[test]
+    fn tab_skips_the_error_box_when_there_is_no_error() {
+        let mut m = model();
+        success_plain(&mut m);
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Grid);
+    }
+
+    #[test]
+    fn tab_on_the_dag_row_focuses_the_details() {
+        let mut m = model();
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(
+            cursor(&m),
+            GridCursor::None,
+            "the arrows no longer move the grid"
+        );
+    }
+
+    #[test]
+    fn tab_on_a_mapped_cell_focuses_the_details_list() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(
+            (m.focus(), m.ui.instance_list),
+            (BoxFocus::Details, Some(1))
+        );
+        assert!(m.list_focused());
+    }
+
+    #[test]
+    fn enter_on_a_mapped_cell_focuses_the_details_list() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        assert!(m.list_focused());
+    }
+
+    #[test]
+    fn enter_picks_an_instance_and_the_details_keep_the_focus() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(m.ui.mapped_pick, Some(1));
+        assert_eq!(m.focus(), BoxFocus::Details);
+        assert!(!m.list_focused(), "the details show the picked instance");
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.panel_scroll.get(), 1, "the arrows scroll the details");
+        assert_eq!(m.ui.mapped_pick, Some(1));
+    }
+
+    #[test]
+    fn a_pick_stays_while_moving_between_the_details_and_the_error_box() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Enter);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(m.focus(), BoxFocus::Error);
+        assert_eq!(
+            m.error_target().unwrap().label,
+            crate::model::task_error::TargetLabel::Instance(1)
+        );
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        assert_eq!(m.ui.instance_list, None, "the list does not come back");
+        assert!(!m.list_focused());
+        assert_eq!(m.ui.mapped_pick, Some(1));
+    }
+
+    #[test]
+    fn shift_tab_from_the_grid_keeps_a_pick_in_the_details() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Enter);
+        press(&mut m, KeyCode::Esc);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Error);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!((m.focus(), m.ui.instance_list), (BoxFocus::Details, None));
+    }
+
+    #[test]
+    fn esc_from_a_box_gives_the_focus_back_to_the_grid() {
+        let mut m = model();
+        on_plain(&mut m);
+        for tabs in [1, 2] {
+            for _ in 0..tabs {
+                press(&mut m, KeyCode::Tab);
+            }
+            press(&mut m, KeyCode::Esc);
+            assert_eq!(m.focus(), BoxFocus::Grid, "after {tabs} tab(s)");
+            assert!(matches!(m.nav.current(), Screen::DagDetails { .. }));
+        }
+    }
+
+    #[test]
+    fn leaving_the_details_for_the_grid_puts_the_error_box_back_at_its_top() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::BackTab);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.error_scroll.get(), 2);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        press(&mut m, KeyCode::Esc);
+        assert_eq!(m.focus(), BoxFocus::Grid);
+        assert_eq!(m.ui.error_scroll.get(), 0, "the exception line shows again");
+    }
+
+    #[test]
+    fn details_keys_do_nothing_while_the_details_have_focus() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        for code in [
+            KeyCode::Char('L'),
+            KeyCode::Char('R'),
+            KeyCode::Char('['),
+            KeyCode::Left,
+            KeyCode::Right,
+        ] {
+            press(&mut m, code);
+            assert!(
+                matches!(m.nav.current(), Screen::DagDetails { .. }),
+                "{code:?}"
+            );
+        }
+        assert_eq!(m.ui.overlay, None);
+        assert_eq!(cursor(&m), GridCursor::Cell { task: 0, run: 0 });
+    }
+
+    #[test]
+    fn the_focus_falls_back_to_the_details_when_the_error_goes_away() {
+        let mut m = model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Tab);
+        success_plain(&mut m);
+        assert_eq!(m.focus(), BoxFocus::Details);
+        press(&mut m, KeyCode::Tab);
+        assert_eq!(
+            m.focus(),
+            BoxFocus::Grid,
+            "Tab moves on from where the focus shows"
+        );
     }
 
     #[test]
@@ -747,7 +1029,7 @@ mod tests {
         press(&mut m, KeyCode::Tab);
         press(&mut m, KeyCode::Up);
         press(&mut m, KeyCode::Tab);
-        assert!(!m.ui.error_focus);
+        assert_eq!(m.focus(), BoxFocus::Grid);
         assert_eq!(m.ui.instance_list, None);
     }
 
@@ -755,7 +1037,7 @@ mod tests {
     fn keys_in_the_error_box_scroll_and_esc_goes_back() {
         let mut m = model();
         on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         press(&mut m, KeyCode::Down);
         assert_eq!(m.ui.error_scroll.get(), 1);
         press(&mut m, KeyCode::Right);
@@ -765,7 +1047,7 @@ mod tests {
             "the grid does not move"
         );
         press(&mut m, KeyCode::Esc);
-        assert!(!m.ui.error_focus);
+        assert_eq!(m.focus(), BoxFocus::Grid);
         assert_eq!(m.ui.error_scroll.get(), 0);
         assert!(
             matches!(m.nav.current(), Screen::DagDetails { .. }),
@@ -799,14 +1081,14 @@ mod tests {
 
     #[test]
     fn a_grid_move_clears_the_error_focus_and_scroll() {
-        // The arrows can't move the grid while the box has focus, but a
-        // refresh's grid move calls reset_panel
+        // The arrows can't move the grid while a box has the focus, but a
+        // switch of instance or of DAG calls reset_panel
         let mut m = model();
         on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         press(&mut m, KeyCode::Down);
         m.ui.reset_panel();
-        assert!(!m.ui.error_focus);
+        assert_eq!(m.focus(), BoxFocus::Grid);
         assert_eq!(m.ui.error_scroll.get(), 0);
     }
 
@@ -837,6 +1119,8 @@ mod tests {
         press(&mut m, KeyCode::Tab);
         press(&mut m, KeyCode::Enter);
         let at = cursor(&m);
+        // Back to the grid, then Tab brings the list back on the picked row
+        press(&mut m, KeyCode::Esc);
         press(&mut m, KeyCode::Tab);
         assert_eq!((m.ui.instance_list, m.ui.mapped_pick), (Some(1), Some(1)));
         press(&mut m, KeyCode::Down);
@@ -1016,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn the_focus_is_dropped_when_the_cell_stops_being_mapped() {
+    fn the_list_cursor_is_dropped_when_the_cell_stops_being_mapped() {
         let mut m = model();
         on_fan(&mut m);
         press(&mut m, KeyCode::Tab);
@@ -1045,9 +1329,10 @@ mod tests {
         press(&mut m, KeyCode::Up);
         assert_eq!(
             cursor(&m),
-            GridCursor::Cell { task: 0, run: 0 },
-            "the grid moved"
+            GridCursor::Cell { task: 1, run: 0 },
+            "the details keep the focus and scroll"
         );
+        assert_eq!(m.focus(), BoxFocus::Details);
         assert_eq!(m.ui.instance_list, None);
     }
 
@@ -1073,11 +1358,11 @@ mod tests {
         let two = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let mut m = crate::ui::testing::details_model_for(two);
         on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
-        assert!(m.ui.error_focus);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!(m.focus(), BoxFocus::Error);
         press(&mut m, KeyCode::Char('i'));
         assert_eq!(m.selected, 1);
-        assert!(!m.ui.error_focus);
+        assert_eq!(m.ui.focus, BoxFocus::Grid);
     }
 
     #[test]
@@ -1095,6 +1380,7 @@ mod tests {
         press(&mut m, KeyCode::Enter);
         press(&mut m, KeyCode::Enter);
         assert_eq!(m.ui.mapped_pick, Some(1));
+        press(&mut m, KeyCode::Esc);
         press(&mut m, KeyCode::Up);
         assert_eq!(m.ui.mapped_pick, None);
         assert_eq!(m.ui.instance_list, None);

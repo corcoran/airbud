@@ -52,6 +52,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model, target: &ErrorTarget, fo
     let width = usize::from(area.width.saturating_sub(2));
     let lines = body(model, target, width);
     let room = usize::from(area.height.saturating_sub(2));
+    model.ui.error_view.set(crate::model::ui::View {
+        rows: room,
+        max: lines.len().saturating_sub(room),
+    });
     let top = model
         .ui
         .error_scroll
@@ -256,7 +260,7 @@ mod tests {
                 .any(|l| l.contains(" Error ") && l.contains("ValueError: boom")),
             "{out}"
         );
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         let out = draw(&m, 100, 24);
         assert!(out.contains("┌ Error · try 1"), "{out}");
     }
@@ -288,6 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn the_short_panel_error_row_names_the_key_that_reaches_the_error() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines: vec!["ERROR boom".into()],
+                },
+            ),
+        );
+        let out = draw(&m, 100, 24);
+        assert!(out.contains("Shift-Tab shows the error."), "{out}");
+    }
+
+    #[test]
     fn with_no_room_for_a_panel_the_focused_box_takes_the_grids_place() {
         let mut m = details_model();
         on_plain(&mut m);
@@ -297,7 +320,7 @@ mod tests {
         );
         let out = draw(&m, 100, 20);
         assert!(!out.contains("ValueError: boom"), "{out}");
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         let out = draw(&m, 100, 20);
         assert!(
             out.contains("┌ Error · try 1") && !out.contains("┌ DAGs"),
@@ -309,7 +332,7 @@ mod tests {
     fn the_focused_box_has_a_cyan_border() {
         let mut m = details_model();
         on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         let out = draw(&m, 119, 40);
         let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         assert_eq!(corner_fg(&buffer, &out, "┌ Error · try 1"), Color::Cyan);
@@ -337,9 +360,15 @@ mod tests {
                 },
             ),
         );
-        assert!(draw(&m, 119, 40).contains("Tab to scroll"));
-        press(&mut m, KeyCode::Tab);
-        assert!(!draw(&m, 119, 40).contains("Tab to scroll"));
+        let error_title = |out: &str| {
+            out.lines()
+                .nth(line_of(out, "┌ Error"))
+                .unwrap()
+                .to_string()
+        };
+        assert!(error_title(&draw(&m, 119, 40)).contains("Tab to scroll"));
+        press(&mut m, KeyCode::BackTab);
+        assert!(!error_title(&draw(&m, 119, 40)).contains("Tab to scroll"));
     }
 
     #[test]
@@ -358,7 +387,7 @@ mod tests {
                 },
             ),
         );
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         press(&mut m, KeyCode::End);
         let out = draw(&m, 119, 40);
         assert!(out.contains("line 59") && !out.contains("E: x"), "{out}");
@@ -388,7 +417,7 @@ mod tests {
     fn the_keys_box_shows_the_box_keys_while_it_has_focus() {
         let mut m = details_model();
         on_plain(&mut m);
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         let rows = keys_box_rows(&draw(&m, 119, 40));
         assert!(
             rows.iter()
@@ -422,16 +451,217 @@ mod tests {
     }
 
     #[test]
-    fn the_details_box_drops_its_page_hint_while_the_error_box_has_focus() {
+    fn only_boxes_without_the_focus_show_the_scroll_hint() {
         let mut m = details_model();
         on_fan(&mut m);
-        let out = draw(&m, 119, 40);
-        let details = |out: &str| out.lines().nth(line_of(out, "┌ Run ")).unwrap().to_string();
-        assert!(details(&out).contains("PgUp/PgDn scroll"), "{out}");
-        press(&mut m, KeyCode::Tab);
+        let title =
+            |out: &str, needle: &str| out.lines().nth(line_of(out, needle)).unwrap().to_string();
         press(&mut m, KeyCode::Tab);
         let out = draw(&m, 119, 40);
-        assert!(!details(&out).contains("PgUp/PgDn scroll"), "{out}");
+        assert!(!title(&out, "┌ Run ").contains("Tab to scroll"), "{out}");
+        press(&mut m, KeyCode::Tab);
+        let out = draw(&m, 119, 40);
+        assert!(title(&out, "┌ Run ").contains("Tab to scroll"), "{out}");
+        assert!(!title(&out, "┌ Error").contains("Tab to scroll"), "{out}");
+    }
+
+    /// The cursor stays on the DAG row, whose details overflow a short panel.
+    fn dag_row_details_focused(m: &mut Model) {
+        press(m, KeyCode::Tab);
+    }
+
+    #[test]
+    fn a_burst_of_downs_stops_at_the_end_and_up_moves_at_once() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        draw(&m, 100, 24);
+        let max = m.ui.panel_view.get().max;
+        assert!(max > 0, "the DAG's details overflow a short panel");
+        for _ in 0..(max + 20) {
+            press(&mut m, KeyCode::Down);
+        }
+        assert_eq!(m.ui.panel_scroll.get(), max);
+        press(&mut m, KeyCode::Up);
+        assert_eq!(m.ui.panel_scroll.get(), max - 1);
+    }
+
+    #[test]
+    fn a_page_is_the_boxs_height_less_one() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        // A panel whose page differs from the fixed 5 rows used before a frame
+        draw(&m, 100, 26);
+        let view = m.ui.panel_view.get();
+        assert!(view.rows > 1 && view.rows - 1 != 5, "{view:?}");
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(m.ui.panel_scroll.get(), (view.rows - 1).min(view.max));
+    }
+
+    #[test]
+    fn home_and_end_reach_the_ends_of_the_details() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        draw(&m, 100, 24);
+        press(&mut m, KeyCode::End);
+        let out = draw(&m, 100, 24);
+        assert!(out.contains("DAG docs"), "{out}");
+        press(&mut m, KeyCode::Home);
+        let out = draw(&m, 100, 24);
+        assert!(out.contains("Runs shown"), "{out}");
+    }
+
+    #[test]
+    fn the_error_box_stops_at_its_end_too() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        let lines = (0..60).map(|i| format!("line {i}")).collect();
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: Some("E: x".into()),
+                    lines,
+                },
+            ),
+        );
+        press(&mut m, KeyCode::BackTab);
+        draw(&m, 119, 40);
+        let max = m.ui.error_view.get().max;
+        assert!(max > 0);
+        for _ in 0..(max + 20) {
+            press(&mut m, KeyCode::Down);
+        }
+        press(&mut m, KeyCode::Up);
+        assert_eq!(m.ui.error_scroll.get(), max - 1);
+    }
+
+    #[test]
+    fn keys_before_the_first_frame_still_scroll() {
+        let mut m = details_model();
+        dag_row_details_focused(&mut m);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.panel_scroll.get(), 1);
+    }
+
+    #[test]
+    fn a_shorter_text_clamps_the_scroll() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        let long = (0..60).map(|i| format!("line {i}")).collect();
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines: long,
+                },
+            ),
+        );
+        press(&mut m, KeyCode::BackTab);
+        draw(&m, 119, 40);
+        press(&mut m, KeyCode::End);
+        // A second answer for the same try replaces the text
+        feed(&mut m, task_error_body("plain", 1, found("short")));
+        draw(&m, 119, 40);
+        assert_eq!(m.ui.error_scroll.get(), 0);
+        press(&mut m, KeyCode::Down);
+        assert_eq!(m.ui.error_scroll.get(), 0, "nothing to scroll");
+    }
+
+    #[test]
+    fn page_keys_on_the_grid_scroll_the_details_by_their_height() {
+        let mut m = details_model();
+        draw(&m, 100, 24);
+        let view = m.ui.panel_view.get();
+        press(&mut m, KeyCode::PageDown);
+        assert_eq!(m.ui.panel_scroll.get(), (view.rows - 1).min(view.max));
+        for _ in 0..20 {
+            press(&mut m, KeyCode::PageDown);
+        }
+        assert_eq!(m.ui.panel_scroll.get(), view.max);
+    }
+
+    #[test]
+    fn the_focused_details_box_has_the_cyan_border() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let out = draw(&m, 119, 40);
+        let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
+        assert_eq!(corner_fg(&buffer, &out, "┌ Run "), Color::Cyan);
+        assert_eq!(corner_fg(&buffer, &out, "┌ DAGs"), crate::ui::theme::GRAY);
+        assert_eq!(corner_fg(&buffer, &out, "┌ Error"), crate::ui::theme::GRAY);
+    }
+
+    #[test]
+    fn a_vanished_error_box_draws_the_focus_on_the_details() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::BackTab);
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "success")],
+            },
+        );
+        let out = draw(&m, 119, 40);
+        let buffer = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
+        assert_eq!(corner_fg(&buffer, &out, "┌ Run "), Color::Cyan);
+        assert_eq!(corner_fg(&buffer, &out, "┌ DAGs"), crate::ui::theme::GRAY);
+    }
+
+    #[test]
+    fn an_overflowing_unfocused_details_box_says_tab_to_scroll() {
+        let mut m = details_model();
+        let out = draw(&m, 100, 24);
+        let title = out
+            .lines()
+            .nth(line_of(&out, "┌ DAG d"))
+            .unwrap()
+            .to_string();
+        assert!(
+            title.contains("Tab to scroll") && !out.contains("PgUp/PgDn scroll"),
+            "{out}"
+        );
+        press(&mut m, KeyCode::Tab);
+        let out = draw(&m, 100, 24);
+        assert!(!out.contains("Tab to scroll"), "{out}");
+    }
+
+    #[test]
+    fn the_keys_box_shows_the_details_keys_while_they_have_focus() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let rows = keys_box_rows(&draw(&m, 119, 40));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back")),
+            "{rows:?}"
+        );
+        let mut m = details_model();
+        press(&mut m, KeyCode::Tab);
+        m.ui.vim_mode = true;
+        let rows = keys_box_rows(&draw(&m, 119, 40));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("↑↓/jk scroll  PgUp/PgDn page  Tab/Esc back")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn with_no_room_for_a_panel_the_focused_details_take_the_grids_place() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Tab);
+        let out = draw(&m, 100, 20);
+        assert!(out.contains("┌ Run ") && !out.contains("┌ DAGs"), "{out}");
     }
 
     #[test]
@@ -439,7 +669,7 @@ mod tests {
         let mut m = details_model();
         on_plain(&mut m);
         feed(&mut m, task_error_body("plain", 1, found(&"x".repeat(200))));
-        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::BackTab);
         for _ in 0..50 {
             press(&mut m, KeyCode::Down);
         }
