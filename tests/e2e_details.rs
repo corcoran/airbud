@@ -202,6 +202,7 @@ fn bars_show_mapped_instances_under_the_task() {
     tui.wait_for("0 item=1", WAIT).unwrap();
     tui.send("Down Down Down").unwrap();
     tui.wait_for("· instance 0 · item=1", WAIT).unwrap();
+    tui.wait_for("Label", WAIT).unwrap();
     tui.send("b").unwrap();
     tui.wait_gone("0 item=1", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);

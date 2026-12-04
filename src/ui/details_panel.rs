@@ -248,6 +248,15 @@ fn cell(model: &Model, dag_id: &str, task: usize, run: usize) -> Content {
             ("Showing".into(), format!("try {try_number} of {total}")),
         );
     }
+    if ti.map_index >= 0
+        && let Some(label) = model.mapped_labels().get(&ti.map_index)
+    {
+        let at = fields
+            .iter()
+            .position(|(l, _)| l == "Task")
+            .map_or(fields.len(), |i| i + 1);
+        fields.insert(at, ("Label".into(), label.clone()));
+    }
     let id = TiId::of(&sel.key);
     if let Some(deps) = state.deps.get(&id).filter(|d| !d.is_empty())
         && matches!(
@@ -663,6 +672,26 @@ mod tests {
         let buf = render_to_buffer(119, 40, |f| crate::ui::render(f, &m));
         assert_eq!(buf[(0, 3)].fg, Color::Cyan);
         assert_eq!(panel_corner(&buf), crate::ui::theme::GRAY);
+    }
+
+    #[test]
+    fn a_picked_instance_lists_its_full_label() {
+        let mut m = details_model();
+        on_fan(&mut m);
+        labelled(&mut m);
+        press(&mut m, KeyCode::Tab);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Enter);
+        let out = draw(&m);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = |name: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(&format!(" {name} ")))
+                .unwrap_or_else(|| panic!("no {name} row:\n{out}"))
+        };
+        assert!(lines[at("Label")].contains("item=2"), "{out}");
+        assert_eq!(at("Label"), at("Task") + 1, "right under the task: {out}");
     }
 
     #[test]
