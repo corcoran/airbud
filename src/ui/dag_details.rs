@@ -19,7 +19,7 @@ use crate::logic::grid::{
 use crate::logic::mapped::label_map;
 use crate::logic::runs::run_time;
 use crate::logic::states::{run_symbol, ti_symbol};
-use crate::model::ui::BoxFocus;
+use crate::model::ui::{BoxFocus, View};
 use crate::model::{DetailsState, GridCursor, Model, Screen};
 use crate::ui::frame::{Keep, fit_spans};
 use crate::ui::{details_panel, error_box, theme};
@@ -82,8 +82,10 @@ fn boxes(area: Rect, head: usize, tasks: usize) -> (Rect, Option<Rect>) {
 }
 
 /// Draws the grid box and the panel box into `area`, the whole main area.
-/// The grid box has the focus.
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
+    // A box not drawn this frame has no size until it is drawn again
+    model.ui.panel_view.set(View::default());
+    model.ui.error_view.set(View::default());
     let tasks = match model.nav.base() {
         Screen::DagDetails {
             dag_id,

@@ -530,8 +530,9 @@ pub struct UiState {
     pub focus: BoxFocus,
     /// Scroll of the error box, clamped by drawing like `panel_scroll`.
     pub error_scroll: Cell<usize>,
-    /// What the last frame drew of the details box and of the error box.
-    /// Scroll keys clamp against it before the next frame.
+    /// The details box and the error box as the last frame drew them, or the
+    /// default when it did not, or when the grid has moved since. Scroll keys
+    /// clamp against it before the next frame.
     pub panel_view: Cell<View>,
     pub error_view: Cell<View>,
 }
@@ -610,6 +611,8 @@ impl UiState {
         self.error_rest = None;
         self.focus = BoxFocus::Grid;
         self.error_scroll.set(0);
+        self.panel_view.set(View::default());
+        self.error_view.set(View::default());
         self.close_overlay();
     }
 

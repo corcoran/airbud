@@ -961,6 +961,29 @@ mod tests {
     }
 
     #[test]
+    fn a_vanished_error_on_a_mapped_cell_falls_back_to_its_list() {
+        let mut m = model();
+        on_fan(&mut m);
+        press(&mut m, KeyCode::BackTab);
+        assert_eq!((m.focus(), m.ui.instance_list), (BoxFocus::Error, None));
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![
+                    ti("plain", -1, "failed"),
+                    ti("fan", 0, "success"),
+                    ti("fan", 1, "running"),
+                    ti("fan", 2, "success"),
+                ],
+            },
+        );
+        press(&mut m, KeyCode::Down);
+        assert!(m.list_focused(), "the arrows move the list cursor");
+        assert_eq!(m.ui.instance_list, Some(1));
+    }
+
+    #[test]
     fn details_keys_do_nothing_while_the_details_have_focus() {
         let mut m = model();
         on_plain(&mut m);

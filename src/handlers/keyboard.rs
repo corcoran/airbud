@@ -223,6 +223,12 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
             // The cell stopped being mapped under the list
             model.ui.instance_list = None;
         }
+        let summary = model.selected_ti().is_some_and(|s| s.mapped_summary);
+        if model.ui.focus == BoxFocus::Details && summary && model.ui.instance_list.is_none() {
+            // The error box went away under the focus: the details of a
+            // mapped cell are its instance list
+            details::focus_list(model);
+        }
         let taken = match model.ui.focus {
             BoxFocus::Error => details::error_key(model, key.code),
             BoxFocus::Details => details::details_key(model, key.code),

@@ -665,6 +665,51 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_move_forgets_the_last_cells_size_before_the_next_frame() {
+        let mut m = details_model();
+        feed(
+            &mut m,
+            ResponseBody::GridTis {
+                dag_id: "d".into(),
+                tis: vec![ti("plain", -1, "success")],
+            },
+        );
+        on_plain(&mut m);
+        draw(&m, 119, 48);
+        assert_eq!(m.ui.panel_view.get().max, 0, "the task's details fit");
+        // Up to the DAG row and page down before a frame draws it
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::Up);
+        press(&mut m, KeyCode::PageDown);
+        assert!(m.ui.panel_scroll.get() > 0, "the page key is not lost");
+    }
+
+    #[test]
+    fn a_box_hidden_on_the_last_frame_scrolls_to_its_real_end() {
+        let mut m = details_model();
+        on_plain(&mut m);
+        let lines = (0..60).map(|i| format!("line {i}")).collect();
+        feed(
+            &mut m,
+            task_error_body(
+                "plain",
+                1,
+                ErrorText::Found {
+                    summary: None,
+                    lines,
+                },
+            ),
+        );
+        draw(&m, 119, 40);
+        // A short panel has no error box until it has the focus
+        draw(&m, 100, 24);
+        press(&mut m, KeyCode::BackTab);
+        press(&mut m, KeyCode::End);
+        let out = draw(&m, 100, 24);
+        assert!(out.contains("line 59"), "{out}");
+    }
+
+    #[test]
     fn a_narrow_box_wraps_without_panicking() {
         let mut m = details_model();
         on_plain(&mut m);
