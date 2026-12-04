@@ -478,7 +478,7 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
     let mut tui = Tui::spawn(
         Path::new(BIN),
         &["--config", CONFIG, "--cache-dir", &arg],
-        54,
+        50,
         24,
         &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
@@ -495,8 +495,8 @@ fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
     tui.wait_for("│ extract", WAIT).unwrap();
     tui.wait_for_grid_runs(WAIT).unwrap();
     tui.send("Down Down Down").unwrap();
-    // 54 columns cut the title to `· load_ro…` once the scroll hint shows
-    tui.wait_for("· load_ro", WAIT).unwrap();
+    // 50 columns cut the title to `· load_r…`, loaded or not, once the scroll hint shows
+    tui.wait_for("· load_r", WAIT).unwrap();
     tui.wait_for("Try number", WAIT).unwrap();
     let screen = tui.screen();
     let top = screen
