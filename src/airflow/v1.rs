@@ -49,10 +49,23 @@ fn net_error(e: reqwest::Error) -> ClientError {
     if e.is_timeout() {
         ClientError::Timeout
     } else if e.is_connect() {
-        ClientError::Connect(e.to_string())
+        ClientError::Connect(with_causes(&e))
     } else {
-        ClientError::Network(e.to_string())
+        ClientError::Network(with_causes(&e))
     }
+}
+
+/// reqwest's own text names only the URL. The cause, such as a reset or
+/// closed connection, is in its chain of sources.
+fn with_causes(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        source = s.source();
+    }
+    text
 }
 
 fn login_err(e: LoginError) -> ClientError {
@@ -1045,6 +1058,50 @@ mod tests {
             },
         );
         assert!(matches!(c.health().await, Err(ClientError::Connect(_))));
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_keeps_the_os_reason() {
+        let c = V1Client::new(
+            Url::parse("http://127.0.0.1:1").unwrap(),
+            Auth::Basic {
+                username: "a".into(),
+                password: "b".into(),
+            },
+        );
+        match c.health().await {
+            Err(ClientError::Connect(e)) => {
+                assert!(e.to_lowercase().contains("connection refused"), "{e}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_closed_before_the_reply_keeps_the_cause() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+        });
+        let c = V1Client::new(
+            Url::parse(&format!("http://{addr}")).unwrap(),
+            Auth::Basic {
+                username: "a".into(),
+                password: "b".into(),
+            },
+        );
+        match c.health().await {
+            Err(ClientError::Network(e)) => {
+                assert!(
+                    e.contains("connection closed before message completed"),
+                    "{e}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 //! toasts a request that is slow to answer.
 
 use crate::airflow::client::ClientError;
-use crate::logic::errors::{What, describe, reason, transient};
+use crate::logic::errors::{What, debug_line, describe, reason, transient};
 use crate::logic::startup::CheckReport;
 use crate::model::errors::TOAST_AGAIN_AFTER;
 use crate::model::{Model, Screen, Toast};
@@ -25,7 +25,7 @@ pub fn note_failure(
         .get(instance)
         .map(|i| i.name.clone())
         .unwrap_or_default();
-    crate::debug_log(&format!("failed: {name}: {}: {why}", what.text));
+    crate::debug_log(&debug_line(&name, &what.text, error));
     let now = model.now;
     let text = what.text.clone();
     let dialog_load = matches!(request, RequestKey::Connection(id)
@@ -128,7 +128,7 @@ fn record_named_write_failure(model: &mut Model, instance: usize, what: What, er
         .instances
         .get(instance)
         .map_or("", |i| i.name.as_str());
-    crate::debug_log(&format!("failed: {name}: {}: {why}", what.text));
+    crate::debug_log(&debug_line(name, &what.text, error));
     let now = model.now;
     model
         .errors

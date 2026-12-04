@@ -146,6 +146,18 @@ pub fn reason(error: &ClientError) -> String {
     banner::short_phrase(error)
 }
 
+/// The debug log's line for a failed request. Only a network error adds its
+/// cause, so no response body reaches the log.
+pub fn debug_line(instance: &str, what: &str, error: &ClientError) -> String {
+    let why = reason(error);
+    match error {
+        ClientError::Network(cause) | ClientError::Connect(cause) => {
+            format!("failed: {instance}: {what}: {why}: {cause}")
+        }
+        _ => format!("failed: {instance}: {what}: {why}"),
+    }
+}
+
 /// A timeout or a network error may pass on its own, so a retry can help.
 pub fn transient(error: &ClientError) -> bool {
     matches!(
@@ -492,6 +504,34 @@ mod tests {
             status: 500,
             body: String::new()
         }));
+    }
+
+    #[test]
+    fn the_debug_line_adds_a_network_error_cause_and_never_a_body() {
+        let line = |e: ClientError| debug_line("prod", "the DAG list", &e);
+        assert_eq!(
+            line(ClientError::Network(
+                "error sending request: connection closed before message completed".into()
+            )),
+            "failed: prod: the DAG list: can't reach Airflow: error sending request: connection closed before message completed"
+        );
+        assert_eq!(
+            line(ClientError::Connect(
+                "Connection refused (os error 61)".into()
+            )),
+            "failed: prod: the DAG list: can't reach Airflow: Connection refused (os error 61)"
+        );
+        assert_eq!(
+            line(ClientError::Http {
+                status: 503,
+                body: "password=hunter2".into()
+            }),
+            "failed: prod: the DAG list: Airflow returned an error (HTTP 503)"
+        );
+        assert_eq!(
+            line(ClientError::Timeout),
+            "failed: prod: the DAG list: timed out after 30 s"
+        );
     }
 
     #[test]

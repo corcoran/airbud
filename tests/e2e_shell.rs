@@ -351,9 +351,13 @@ fn the_debug_log_names_the_instance_of_a_failed_check() {
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
         text.lines()
-            .any(|l| l == "failed: alpha: the instance check: can't reach Airflow"),
+            .any(|l| l.split_once(' ').is_some_and(|(at, rest)| {
+                chrono::DateTime::parse_from_rfc3339(at).is_ok()
+                    && rest == "failed: alpha: the instance check: can't reach Airflow"
+            })),
         "{text}"
     );
+    assert!(text.to_lowercase().contains("connection refused"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
