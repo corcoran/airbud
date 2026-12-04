@@ -717,21 +717,7 @@ fn render_clear(f: &mut Frame, area: Rect, d: &ClearDialog) {
         bottom.push(Line::from(" Sending…"));
     }
     let width = area.width.saturating_sub(4).clamp(1, 80).min(area.width);
-    let inner = usize::from(width.saturating_sub(2)).max(1);
-    let rows_of = |l: &Line| l.width().max(1).div_ceil(inner);
-    // `centered` keeps a dialog two rows short of the screen; two more are its borders
-    let room = usize::from(area.height.saturating_sub(4)).max(1);
-    let fixed: usize = top.iter().chain(&bottom).map(rows_of).sum();
-    let mut lines = top;
-    lines.extend(scrolled(
-        list,
-        d.scroll,
-        room.saturating_sub(fixed),
-        rows_of,
-    ));
-    lines.extend(bottom);
-    let rows: usize = lines.iter().map(rows_of).sum();
-    let rect = centered(area, width, rows.min(room) + 2);
+    let (lines, rect) = scrolling_dialog(area, width, d.scroll, top, list, bottom);
     let mut block = frame(&format!("Clear on {name}"), clear_hint(d));
     if d.production {
         block = block
@@ -747,46 +733,116 @@ fn render_clear(f: &mut Frame, area: Rect, d: &ClearDialog) {
     );
 }
 
-/// `line` cut at spaces into pieces at most `width` columns wide, each with
-/// the line's style. A word wider than `width` is cut anywhere.
+/// `line` cut at spaces into pieces at most `width` columns wide. Each piece
+/// keeps the line's style and its spans' own. A word wider than `width` is cut
+/// anywhere.
 fn one_row_each(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let columns = |c: char| Span::raw(c.to_string()).width();
-    let mut rest: Vec<char> = text.chars().collect();
+    let mut rest: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
+        .collect();
+    let piece = |chars: &[(char, Style)]| {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        for &(c, style) in chars {
+            match spans.last_mut() {
+                Some(last) if last.style == style => last.content.to_mut().push(c),
+                _ => spans.push(Span::styled(c.to_string(), style)),
+            }
+        }
+        Line::from(spans).style(line.style)
+    };
     let mut out = Vec::new();
     loop {
         let mut used = 0;
         let mut fit = 0;
-        while fit < rest.len() && (fit == 0 || used + columns(rest[fit]) <= width) {
-            used += columns(rest[fit]);
+        while fit < rest.len() && (fit == 0 || used + columns(rest[fit].0) <= width) {
+            used += columns(rest[fit].0);
             fit += 1;
         }
         if fit == rest.len() {
             break;
         }
-        let cut = if rest[fit] == ' ' {
+        let cut = if rest[fit].0 == ' ' {
             fit
         } else {
             rest[..fit]
                 .iter()
-                .rposition(|c| *c == ' ')
+                .rposition(|(c, _)| *c == ' ')
                 .filter(|at| *at > 0)
                 .unwrap_or(fit)
         };
-        let head: String = rest[..cut].iter().collect();
-        out.push(Line::from(head).style(line.style));
+        out.push(piece(&rest[..cut]));
         rest.drain(..cut);
-        while rest.first() == Some(&' ') {
+        while rest.first().is_some_and(|(c, _)| *c == ' ') {
             rest.remove(0);
         }
     }
-    out.push(Line::from(rest.into_iter().collect::<String>()).style(line.style));
+    out.push(piece(&rest));
     out
 }
 
+/// The lines and box of a dialog `width` wide whose `list` scrolls between
+/// `top` and `bottom`, each line cut to one row first. On a terminal too short
+/// for the list to scroll on its own, the box takes the whole height, the
+/// header (the lines of `top` before its first blank line) stays, and the rest
+/// scrolls as one block.
+fn scrolling_dialog(
+    area: Rect,
+    width: u16,
+    scroll: usize,
+    top: Vec<Line<'static>>,
+    list: Vec<Line<'static>>,
+    bottom: Vec<Line<'static>>,
+) -> (Vec<Line<'static>>, Rect) {
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let cut = |lines: Vec<Line<'static>>| -> Vec<Line<'static>> {
+        lines
+            .into_iter()
+            .flat_map(|l| one_row_each(l, inner))
+            .collect()
+    };
+    let (top, list, bottom) = (cut(top), cut(list), cut(bottom));
+    // `centered` keeps a dialog two rows short of the screen; two more are its borders
+    let room = usize::from(area.height.saturating_sub(4)).max(1);
+    let fixed = top.len() + bottom.len();
+    let list_budget = room.saturating_sub(fixed);
+    if fixed + list.len() <= room || (!list.is_empty() && list_budget >= 2) {
+        let mut lines = top;
+        lines.extend(scrolled(list, scroll, list_budget, |_| 1));
+        lines.extend(bottom);
+        let rect = centered(area, width, lines.len().min(room) + 2);
+        return (lines, rect);
+    }
+    let room = usize::from(area.height.saturating_sub(2)).max(1);
+    let mut top = top;
+    let head_len = top.iter().position(|l| l.width() == 0).unwrap_or(1);
+    let mut body = top.split_off(head_len);
+    body.extend(list);
+    body.extend(bottom);
+    let mut lines = if room >= head_len + 2 {
+        top
+    } else {
+        body.splice(0..0, top);
+        Vec::new()
+    };
+    let budget = room - lines.len();
+    lines.extend(scrolled(body, scroll, budget, |_| 1));
+    let height = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    (lines, rect)
+}
+
 /// The mark dialog: what it marks, the two choices, then what changes. The
-/// rows scroll when they don't fit; the notes and the hint stay. On a terminal
-/// too short for that, everything under the header scrolls, notes included.
+/// rows scroll when they don't fit; the notes and the hint stay.
 fn render_mark(f: &mut Frame, area: Rect, d: &crate::model::ui::MarkDialog) {
     use crate::logic::mark::{CHOICES, run_notes, task_notes};
     use crate::model::ui::{MarkRows, MarkTarget};
@@ -897,54 +953,7 @@ fn render_mark(f: &mut Frame, area: Rect, d: &crate::model::ui::MarkDialog) {
         bottom.push(Line::from(" Sending…"));
     }
     let width = area.width.saturating_sub(4).clamp(1, 80).min(area.width);
-    let inner = usize::from(width.saturating_sub(2)).max(1);
-    // Each line is cut to the width first, so one line is one row.
-    let cut = |lines: Vec<Line<'static>>| -> Vec<Line<'static>> {
-        lines
-            .into_iter()
-            .flat_map(|l| one_row_each(l, inner))
-            .collect()
-    };
-    let (top, list, bottom) = (cut(top), cut(list), cut(bottom));
-    // `centered` keeps a dialog two rows short of the screen; two more are its borders
-    let room = usize::from(area.height.saturating_sub(4)).max(1);
-    let fixed = top.len() + bottom.len();
-    let list_budget = room.saturating_sub(fixed);
-    let mut lines;
-    let rect;
-    if fixed + list.len() <= room || (!list.is_empty() && list_budget >= 2) {
-        lines = top;
-        lines.extend(scrolled(list, d.scroll, list_budget, |_| 1));
-        lines.extend(bottom);
-        rect = centered(area, width, lines.len().min(room) + 2);
-    } else {
-        // Too short for the list to scroll on its own. The dialog takes the
-        // whole height. The header stays; the rest scrolls as one block.
-        let room = usize::from(area.height.saturating_sub(2)).max(1);
-        let mut top = top;
-        let head_len = top.iter().position(|l| l.width() == 0).unwrap_or(1);
-        let mut body = top.split_off(head_len);
-        body.extend(list);
-        body.extend(bottom);
-        let pinned = room >= head_len + 2;
-        if pinned {
-            lines = top;
-        } else {
-            lines = Vec::new();
-            body.splice(0..0, top);
-        }
-        let budget = room - lines.len();
-        lines.extend(scrolled(body, d.scroll, budget, |_| 1));
-        let height = u16::try_from(lines.len() + 2)
-            .unwrap_or(u16::MAX)
-            .min(area.height);
-        rect = Rect {
-            x: area.x + area.width.saturating_sub(width) / 2,
-            y: area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height,
-        };
-    }
+    let (lines, rect) = scrolling_dialog(area, width, d.scroll, top, list, bottom);
     let mut block = frame(&format!("Mark on {name}"), mark_hint(d));
     if d.production {
         block = block
@@ -1628,8 +1637,10 @@ mod tests {
             for height in 4..=40u16 {
                 let mut seen = String::new();
                 for step in 0..80 {
-                    if let Dialog::Mark(m) = d {
-                        m.scroll = step;
+                    match d {
+                        Dialog::Mark(m) => m.scroll = step,
+                        Dialog::Clear(c) => c.scroll = step,
+                        _ => {}
                     }
                     seen.push_str(&render_to_string(width, height, |f| {
                         render_dialog(f, f.area(), d)
@@ -1713,6 +1724,76 @@ mod tests {
         sweep(&mut d, &wanted, "run");
     }
 
+    fn long_clear_rows() -> Vec<crate::logic::clear::PreviewRow> {
+        use crate::airflow::types::TiState;
+        vec![
+            preview_row(
+                "load_customers_from_the_warehouse",
+                1,
+                Some(TiState::Success),
+                Some("already succeeded"),
+            ),
+            preview_row(
+                "publish_the_daily_report",
+                1,
+                Some(TiState::Running),
+                Some("will be stopped first"),
+            ),
+            preview_row("fanout", 40, Some(TiState::Failed), None),
+            preview_row(
+                "notify_team",
+                3,
+                Some(TiState::Success),
+                Some("already succeeded"),
+            ),
+            preview_row("archive", 1, Some(TiState::UpstreamFailed), None),
+        ]
+    }
+
+    #[test]
+    fn every_row_and_note_of_the_clear_dialog_scrolls_into_view_at_any_height() {
+        let rows = long_clear_rows();
+        let mut wanted: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let count = if r.count == 1 {
+                    String::new()
+                } else {
+                    format!(" ×{}", r.count)
+                };
+                let state = r.state.as_ref().and_then(|s| s.as_str()).unwrap_or("");
+                format!(
+                    "{}{count} {state} {}",
+                    r.task_id,
+                    r.warning.unwrap_or_default()
+                )
+            })
+            .collect();
+        wanted.extend([
+            "write_clear · run 12-01 06:00 · load_customers_from_the_warehouse".to_string(),
+            "These 5 tasks will run again:".to_string(),
+            "Airflow clears every mapped instance of this task in this run.".to_string(),
+        ]);
+        let mut d = with_clear(
+            clear_dialog(false, crate::model::ui::Preview::Rows(rows)),
+            |c| {
+                c.task_id = Some("load_customers_from_the_warehouse".into());
+                c.mapped = true;
+            },
+        );
+        sweep(&mut d, &wanted, "clear");
+    }
+
+    #[test]
+    fn a_clear_row_cut_to_the_width_keeps_its_warning_gray() {
+        let d = clear_dialog(false, crate::model::ui::Preview::Rows(long_clear_rows()));
+        let b = render_to_buffer(45, 30, |f| render_dialog(f, f.area(), &d));
+        let (x, y) = find(&b, "stopped first");
+        assert_eq!(b[(x, y)].fg, Color::Indexed(244));
+        let (x, y) = find(&b, "publish_the_daily_report");
+        assert_ne!(b[(x, y)].fg, Color::Indexed(244));
+    }
+
     #[test]
     fn a_cut_line_ends_with_an_ellipsis() {
         let line = Line::from("y".repeat(30));
@@ -1722,6 +1803,30 @@ mod tests {
         assert!(text.ends_with('…') && rows_of(&cut) <= 2, "{text:?}");
         let fits = cut_to(Line::from("short"), 2, &rows_of);
         assert_eq!(fits.to_string(), "short");
+    }
+
+    #[test]
+    fn one_row_each_keeps_each_span_style() {
+        let gray = theme::SECONDARY;
+        let line = Line::from(vec![
+            Span::raw("   publish  running"),
+            Span::styled("  will be stopped first", gray),
+        ]);
+        let rows = one_row_each(line, 24);
+        let text: Vec<String> = rows
+            .iter()
+            .map(|l| l.to_string().trim_end().to_string())
+            .collect();
+        assert_eq!(text, ["   publish  running", "will be stopped first"]);
+        assert_eq!(rows[0].spans[0].style, Style::default());
+        assert!(rows[1].spans.iter().all(|s| s.style == gray), "{rows:?}");
+        let mixed = one_row_each(
+            Line::from(vec![Span::raw("ab "), Span::styled("cd", gray)]),
+            10,
+        );
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].spans[1].style, gray);
+        assert_eq!(mixed[0].to_string(), "ab cd");
     }
 
     #[test]

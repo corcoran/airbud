@@ -531,6 +531,56 @@ fn clearing_every_task_of_a_wide_run_warns_about_the_ones_that_succeeded() {
         .unwrap();
 }
 
+#[test]
+#[ignore]
+fn a_short_clear_dialog_scrolls_to_every_task() {
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _runs = DeleteNewRuns::new(WIDE_DAG);
+    failed_run(WIDE_DAG);
+    let mut tui = spawn_sized("actions-clear-short", 60, 16);
+    // The list shows too few rows at this size to move down to the DAG, so search for it.
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("/").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    tui.send(WIDE_DAG).unwrap();
+    tui.wait_for("1 of ", WAIT).unwrap();
+    tui.send("Enter Enter").unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Right").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    tui.send("x").unwrap();
+    tui.wait_for("Clear on demo", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("These 8 tasks will run again:", WAIT).unwrap();
+    tui.wait_for("more lines", WAIT).unwrap();
+    let mut seen = tui.screen();
+    for _ in 0..20 {
+        tui.send("Down").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let screen = tui.screen();
+        assert!(
+            screen.contains("write_clear_wide · run"),
+            "header pinned:\n{screen}"
+        );
+        seen.push_str(&screen);
+    }
+    for text in [
+        "extract",
+        "load_orders",
+        "load_products",
+        "load_customers",
+        "transform",
+        "publish",
+        "notify ×3",
+        "report",
+        "already succeeded",
+    ] {
+        assert!(seen.contains(text), "{text:?} never shown:\n{seen}");
+    }
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Clear on demo", WAIT).unwrap();
+}
+
 const MARK_DAG: &str = "write_mark";
 const MARK_LINKED_DAG: &str = "write_mark_linked";
 
