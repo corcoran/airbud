@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::airflow::client::TiKey;
 use crate::cache::Snapshot;
 use crate::logic::banner::{Target, details_banner, panel_banner, partial_banner, refresh_banner};
+use crate::logic::errors::describe;
 use crate::logic::grid::{task_order, window_start};
 use crate::logic::runs::{merge_recent, merge_runs};
 use crate::model::week::FirstRun;
@@ -145,7 +146,9 @@ pub fn apply(model: &mut Model, r: Response) {
             }
     ) && let Some(instance) = model.instances.get_mut(r.instance)
     {
-        instance.refresh_streaks.begin();
+        for step in instance.refresh_streaks.begin() {
+            model.errors.heal(r.instance, &describe(&step));
+        }
     }
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
@@ -570,6 +573,9 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             instance.cached = false;
             instance.banner = None;
             instance.last_refreshed = Some(now);
+            model
+                .errors
+                .heal(r.instance, &describe(&RequestKey::RefreshDagList));
         }
         ResponseBody::RecentRuns(runs) => {
             merge_recent(&mut instance.recent_runs, runs, RUNS_KEPT);
@@ -594,7 +600,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             runs,
             made_last,
         } => {
-            let state = instance.details.entry(dag_id).or_default();
+            let state = instance.details.entry(dag_id.clone()).or_default();
             let older = state.take_older_reply(&runs);
             state.take_page(&runs);
             merge_runs(&mut state.runs, runs);
@@ -602,6 +608,11 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             if !older {
                 state.loaded_at = Some(now);
                 state.newest_runs_failures = 0;
+                let key = RequestKey::Runs {
+                    dag_id,
+                    before: None,
+                };
+                model.errors.heal(r.instance, &describe(&key));
             }
             return older;
         }

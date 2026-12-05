@@ -24,6 +24,8 @@ pub struct ErrorEntry {
     /// Whether the latest record was the first, or came `TOAST_AGAIN_AFTER`
     /// or more after the one before it.
     pub new_episode: bool,
+    /// The load has worked since its latest failure.
+    pub healed: bool,
 }
 
 #[derive(Default)]
@@ -69,9 +71,11 @@ impl ErrorLog {
                 seen: false,
                 toasted_at: None,
                 new_episode: true,
+                healed: false,
             },
         };
         entry.at = at;
+        entry.healed = false;
         entry.transient = transient;
         if entry.new_episode {
             entry.seen = false;
@@ -81,8 +85,19 @@ impl ErrorLog {
         &mut self.entries[0]
     }
 
+    /// Marks every entry of `what` on `instance` healed: that load has
+    /// worked since it last failed.
+    pub fn heal(&mut self, instance: usize, what: &What) {
+        for e in &mut self.entries {
+            if e.instance == instance && e.what == *what {
+                e.healed = true;
+            }
+        }
+    }
+
+    /// The entries the header counts: not seen on the errors page, and not healed.
     pub fn unseen(&self) -> usize {
-        self.entries.iter().filter(|e| !e.seen).count()
+        self.entries.iter().filter(|e| !e.seen && !e.healed).count()
     }
 
     pub fn mark_seen(&mut self) {
@@ -104,15 +119,21 @@ pub struct RefreshStreaks {
 impl RefreshStreaks {
     /// Closes the open refresh and opens the next. A step that ran and did not
     /// fail ends its streak. After a failed DAG list no other step ran, so
-    /// their streaks carry on.
-    pub fn begin(&mut self) {
+    /// their streaks carry on. Returns the steps whose streak ended.
+    pub fn begin(&mut self) -> Vec<RequestKey> {
         let open = std::mem::take(&mut self.open);
-        if !open.contains(&RequestKey::RefreshDagList) {
-            self.before.retain(|step, _| open.contains(step));
-        }
+        let ended = if open.contains(&RequestKey::RefreshDagList) {
+            Vec::new()
+        } else {
+            self.before
+                .extract_if(|step, _| !open.contains(step))
+                .map(|(step, _)| step)
+                .collect()
+        };
         for step in open {
             *self.before.entry(step).or_default() += 1;
         }
+        ended
     }
 
     /// Records a failed step of the open refresh. Returns its streak, this
@@ -242,6 +263,70 @@ mod tests {
         s.begin();
         s.begin();
         assert_eq!(s.failed(&RequestKey::RefreshDagList), 1);
+    }
+
+    #[test]
+    fn a_healed_entry_stays_listed_but_is_not_counted_as_unseen() {
+        let mut log = ErrorLog::default();
+        log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
+        log.heal(0, &what("the DAG list"));
+        assert_eq!(log.unseen(), 0);
+        assert_eq!(log.entries().len(), 1);
+        assert!(!log.entries()[0].seen, "the errors page still marks it new");
+    }
+
+    #[test]
+    fn a_failure_after_healing_counts_again() {
+        let mut log = ErrorLog::default();
+        log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
+        log.heal(0, &what("the DAG list"));
+        log.record(t(15), 0, what("the DAG list"), "timed out".into(), true);
+        assert_eq!(log.unseen(), 1);
+    }
+
+    #[test]
+    fn healing_names_one_instance_and_one_load() {
+        let mut log = ErrorLog::default();
+        log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
+        log.record(t(0), 1, what("the DAG list"), "timed out".into(), true);
+        log.record(t(0), 0, what("the import errors"), "timed out".into(), true);
+        log.heal(0, &what("the DAG list"));
+        assert_eq!(log.unseen(), 2);
+    }
+
+    #[test]
+    fn healing_covers_every_reason_the_load_failed_for() {
+        let mut log = ErrorLog::default();
+        log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
+        log.record(t(15), 0, what("the DAG list"), "HTTP 500".into(), false);
+        log.heal(0, &what("the DAG list"));
+        assert_eq!(log.unseen(), 0);
+    }
+
+    #[test]
+    fn begin_names_a_step_once_a_refresh_ran_it_without_failing() {
+        let mut s = RefreshStreaks::default();
+        s.begin();
+        s.failed(&RequestKey::DagRuns);
+        assert!(s.begin().is_empty(), "it failed in the refresh just closed");
+        assert_eq!(s.begin(), vec![RequestKey::DagRuns]);
+        assert!(s.begin().is_empty(), "only once");
+    }
+
+    #[test]
+    fn begin_names_no_step_of_a_refresh_whose_dag_list_failed() {
+        let mut s = RefreshStreaks::default();
+        s.begin();
+        s.failed(&RequestKey::ImportErrors);
+        s.begin();
+        s.failed(&RequestKey::RefreshDagList);
+        assert!(s.begin().is_empty());
+        let mut healed = s.begin();
+        healed.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(
+            healed,
+            vec![RequestKey::ImportErrors, RequestKey::RefreshDagList]
+        );
     }
 
     #[test]

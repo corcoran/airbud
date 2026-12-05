@@ -255,7 +255,7 @@ Every change opens a dialog first. On a `production: true` instance the dialog i
 
 ## Keys
 
-The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
+The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". An error in the regular refresh leaves that count once the load works again, and `!` still lists it. The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
 
 Press `?` for the full list for the screen you are on, then the keys that work everywhere.
 

@@ -537,6 +537,52 @@ mod tests {
     }
 
     #[test]
+    fn a_dag_list_that_arrives_again_stops_counting_its_failure() {
+        let mut m = model();
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert_eq!(m.errors.unseen(), 1);
+        loaded(&mut m, 0);
+        assert_eq!(m.errors.unseen(), 0);
+        assert_eq!(m.errors.entries().len(), 1);
+    }
+
+    #[test]
+    fn a_refresh_part_that_runs_again_without_failing_stops_counting() {
+        for part in PARTS {
+            let mut m = model();
+            loaded(&mut m, 0);
+            fail(&mut m, 0, part.clone(), false);
+            loaded(&mut m, 0);
+            assert_eq!(m.errors.unseen(), 1, "{part:?}");
+            loaded(&mut m, 0);
+            assert_eq!(m.errors.unseen(), 0, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn the_newest_runs_arriving_stop_counting_their_failure() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("d"), false);
+        assert_eq!(m.errors.unseen(), 1);
+        runs_arrive(&mut m, "d");
+        assert_eq!(m.errors.unseen(), 0);
+    }
+
+    #[test]
+    fn an_older_page_of_runs_arriving_keeps_counting_a_failure() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("d"), false);
+        m.instances[0]
+            .details
+            .entry("d".into())
+            .or_default()
+            .older_pending = Some(m.now);
+        runs_arrive(&mut m, "d");
+        assert_eq!(m.errors.unseen(), 1);
+    }
+
+    #[test]
     fn an_older_page_of_runs_toasts_on_its_first_failure() {
         let mut m = model();
         let older = RequestKey::Runs {

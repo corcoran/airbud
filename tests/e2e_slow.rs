@@ -138,9 +138,10 @@ async fn failing_import_errors_airflow() -> MockServer {
     server
 }
 
-/// An import errors load that fails with HTTP 500 once, then answers.
+/// An import errors load that fails with HTTP 500 once. Everything else
+/// answers.
 async fn import_errors_fail_once_airflow() -> MockServer {
-    let server = one_dag_airflow().await;
+    let server = answering_airflow().await;
     Mock::given(method("GET"))
         .and(path("/api/v1/importErrors"))
         .respond_with(ResponseTemplate::new(500))
@@ -148,22 +149,12 @@ async fn import_errors_fail_once_airflow() -> MockServer {
         .with_priority(1)
         .mount(&server)
         .await;
-    get(
-        &server,
-        "/importErrors",
-        json!({"import_errors": [], "total_entries": 0}),
-    )
-    .await;
-    Mock::given(method("POST"))
-        .and(path(RUNS_BATCH))
-        .respond_with(ok(json!({"dag_runs": [], "total_entries": 0})))
-        .mount(&server)
-        .await;
     server
 }
 
-/// Everything the details screen of `slow_dag` loads, with one task and no runs.
-async fn details_airflow() -> MockServer {
+/// `slow_dag` with one task and no runs. Every load of the DAG list and of
+/// the DAG's details screen answers.
+async fn answering_airflow() -> MockServer {
     let server = one_dag_airflow().await;
     let dag = json!({
         "dag_id": "slow_dag", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
@@ -402,6 +393,12 @@ fn an_import_errors_load_that_fails_once_raises_no_toast() {
     let (mut tui, dir) = spawn_with(&server, "fail-once", 100, 24, "refresh_seconds: 1\n");
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     tui.wait_for("1 error", Duration::from_secs(5)).unwrap();
+    tui.wait_gone("1 error", Duration::from_secs(5)).unwrap();
+    let screen = tui.screen();
+    assert!(
+        !screen.lines().nth(1).unwrap().contains(" error"),
+        "{screen}"
+    );
     assert!(
         tui.wait_for("Couldn't load", Duration::from_secs(4))
             .is_err(),
@@ -430,6 +427,11 @@ fn an_import_errors_load_that_keeps_failing_toasts() {
         Duration::from_secs(6),
     )
     .unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.lines().nth(1).unwrap().contains(" error"),
+        "{screen}"
+    );
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -437,7 +439,7 @@ fn an_import_errors_load_that_keeps_failing_toasts() {
 #[test]
 fn a_details_runs_reload_that_fails_once_raises_no_toast() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let server = runtime.block_on(details_airflow());
+    let server = runtime.block_on(answering_airflow());
     let (mut tui, dir) = spawn_with(&server, "runs-once", 100, 24, "refresh_seconds: 1\n");
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     tui.send("Enter").unwrap();
@@ -445,6 +447,12 @@ fn a_details_runs_reload_that_fails_once_raises_no_toast() {
     runtime.block_on(fail_runs(&server, Some(1)));
     let before = runs_loads(&runtime, &server);
     tui.wait_for("1 error", Duration::from_secs(5)).unwrap();
+    tui.wait_gone("1 error", Duration::from_secs(5)).unwrap();
+    let screen = tui.screen();
+    assert!(
+        !screen.lines().nth(1).unwrap().contains(" error"),
+        "{screen}"
+    );
     assert!(
         tui.wait_for("Couldn't load", Duration::from_secs(4))
             .is_err(),
@@ -463,7 +471,7 @@ fn a_details_runs_reload_that_fails_once_raises_no_toast() {
 #[test]
 fn a_details_runs_reload_that_keeps_failing_toasts() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let server = runtime.block_on(details_airflow());
+    let server = runtime.block_on(answering_airflow());
     let (mut tui, dir) = spawn_with(&server, "runs-again", 100, 24, "refresh_seconds: 1\n");
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     tui.send("Enter").unwrap();
@@ -474,6 +482,11 @@ fn a_details_runs_reload_that_keeps_failing_toasts() {
         Duration::from_secs(6),
     )
     .unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.lines().nth(1).unwrap().contains("1 error"),
+        "{screen}"
+    );
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
