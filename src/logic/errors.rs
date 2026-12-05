@@ -147,13 +147,14 @@ pub fn reason(error: &ClientError) -> String {
 }
 
 /// The debug log's line for a failed request. Only a network error adds its
-/// cause, so no response body reaches the log.
+/// cause and only a login error its reason, so no response body reaches the log.
 pub fn debug_line(instance: &str, what: &str, error: &ClientError) -> String {
     let why = reason(error);
     match error {
         ClientError::Network(cause) | ClientError::Connect(cause) => {
             format!("failed: {instance}: {what}: {why}: {cause}")
         }
+        ClientError::Login(e) => format!("failed: {instance}: {what}: {why}: {e}"),
         _ => format!("failed: {instance}: {what}: {why}"),
     }
 }
@@ -531,6 +532,27 @@ mod tests {
         assert_eq!(
             line(ClientError::Timeout),
             "failed: prod: the DAG list: timed out after 30 s"
+        );
+    }
+
+    #[test]
+    fn the_debug_line_adds_the_login_reason() {
+        use crate::airflow::client::LoginError;
+        assert_eq!(
+            debug_line(
+                "prod",
+                "the DAG list",
+                &ClientError::Login(LoginError::CredentialsExpired)
+            ),
+            "failed: prod: the DAG list: can't log in: Your AWS credentials have expired. Log in to AWS again."
+        );
+        assert_eq!(
+            debug_line(
+                "prod",
+                "the DAG list",
+                &ClientError::Login(LoginError::Unreachable("vpn down".into()))
+            ),
+            "failed: prod: the DAG list: can't log in: Could not reach AWS or MWAA: vpn down"
         );
     }
 
