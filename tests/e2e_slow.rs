@@ -162,6 +162,49 @@ async fn import_errors_fail_once_airflow() -> MockServer {
     server
 }
 
+/// Everything the details screen of `slow_dag` loads, with one task and no runs.
+async fn details_airflow() -> MockServer {
+    let server = one_dag_airflow().await;
+    let dag = json!({
+        "dag_id": "slow_dag", "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+    });
+    let none = |key: &str| json!({key: [], "total_entries": 0});
+    get(&server, "/dags/slow_dag/details", dag).await;
+    let tasks = json!({"tasks": [{"task_id": "only_task"}], "total_entries": 1});
+    get(&server, "/dags/slow_dag/tasks", tasks).await;
+    get(&server, "/importErrors", none("import_errors")).await;
+    get(&server, "/dagWarnings", none("dag_warnings")).await;
+    get(&server, "/eventLogs", none("event_logs")).await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(none("dag_runs")))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// From now on, `slow_dag`'s own runs load fails with HTTP 500, `times`
+/// times or for good.
+async fn fail_runs(server: &MockServer, times: Option<u64>) {
+    let mock = Mock::given(method("GET"))
+        .and(path("/api/v1/dags/slow_dag/dagRuns"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1);
+    match times {
+        Some(n) => mock.up_to_n_times(n).mount(server).await,
+        None => mock.mount(server).await,
+    }
+}
+
+fn runs_loads(runtime: &tokio::runtime::Runtime, server: &MockServer) -> usize {
+    runtime
+        .block_on(server.received_requests())
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.url.path() == "/api/v1/dags/slow_dag/dagRuns")
+        .count()
+}
+
 /// A pause that takes 20 s to answer.
 async fn slow_pause_airflow() -> MockServer {
     let server = one_dag_airflow().await;
@@ -384,6 +427,50 @@ fn an_import_errors_load_that_keeps_failing_toasts() {
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     tui.wait_for(
         "Couldn't load the import errors: Airflow returned an error (HTTP 500).",
+        Duration::from_secs(6),
+    )
+    .unwrap();
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_details_runs_reload_that_fails_once_raises_no_toast() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(details_airflow());
+    let (mut tui, dir) = spawn_with(&server, "runs-once", 100, 24, "refresh_seconds: 1\n");
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.send("Enter").unwrap();
+    tui.wait_for("only_task", Duration::from_secs(5)).unwrap();
+    runtime.block_on(fail_runs(&server, Some(1)));
+    let before = runs_loads(&runtime, &server);
+    tui.wait_for("1 error", Duration::from_secs(5)).unwrap();
+    assert!(
+        tui.wait_for("Couldn't load", Duration::from_secs(4))
+            .is_err(),
+        "{}",
+        tui.screen()
+    );
+    let after = runs_loads(&runtime, &server);
+    assert!(
+        after >= before + 3,
+        "runs loaded {before} then {after} times"
+    );
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_details_runs_reload_that_keeps_failing_toasts() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(details_airflow());
+    let (mut tui, dir) = spawn_with(&server, "runs-again", 100, 24, "refresh_seconds: 1\n");
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.send("Enter").unwrap();
+    tui.wait_for("only_task", Duration::from_secs(5)).unwrap();
+    runtime.block_on(fail_runs(&server, None));
+    tui.wait_for(
+        "Couldn't load the runs of slow_dag: Airflow returned an error (HTTP 500).",
         Duration::from_secs(6),
     )
     .unwrap();

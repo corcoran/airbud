@@ -262,6 +262,8 @@ pub struct SelectedTi {
 pub struct DetailsState {
     /// When the newest runs last arrived.
     pub loaded_at: Option<DateTime<Utc>>,
+    /// How many foreground loads of the newest runs failed since they last arrived.
+    pub newest_runs_failures: u32,
     pub details: Option<DagDetails>,
     pub tasks: Vec<Task>,
     /// Task ids from upstream to downstream. The grid's rows.

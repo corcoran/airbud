@@ -601,6 +601,7 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
             merge_runs(&mut state.runs, made_last);
             if !older {
                 state.loaded_at = Some(now);
+                state.newest_runs_failures = 0;
             }
             return older;
         }

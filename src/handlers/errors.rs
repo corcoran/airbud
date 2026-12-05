@@ -37,6 +37,14 @@ pub fn note_failure(
             .instances
             .get_mut(instance)
             .map_or(0, |i| i.refresh_streaks.failed(request)),
+        RequestKey::Runs {
+            dag_id,
+            before: None,
+        } if !background => model.instances.get_mut(instance).map_or(0, |i| {
+            let state = i.details.entry(dag_id.clone()).or_default();
+            state.newest_runs_failures += 1;
+            state.newest_runs_failures
+        }),
         _ => 0,
     };
     let entry = model
@@ -54,7 +62,8 @@ pub fn note_failure(
         | RequestKey::Variable(_)
         | RequestKey::TaskError(..) => return,
         RequestKey::Connection(_) if dialog_load => return,
-        // A refresh step toasts once per streak, on its second failure in a
+        // A refresh step, and the newest runs the details screen asks for on
+        // each refresh, toast once per streak, on the second failure in a
         // row. The banner already shows the first.
         RequestKey::RefreshDagList => {
             let live = model
@@ -66,6 +75,11 @@ pub fn note_failure(
             }
         }
         RequestKey::ImportErrors | RequestKey::DagRuns | RequestKey::Failures24h => {
+            if streak != 2 || recently(entry.toasted_at) {
+                return;
+            }
+        }
+        RequestKey::Runs { before: None, .. } if !background => {
             if streak != 2 || recently(entry.toasted_at) {
                 return;
             }
@@ -436,6 +450,101 @@ mod tests {
             m.ui.toasts[0].message,
             "Couldn't load the import errors: timed out after 30 s."
         );
+    }
+
+    fn newest_runs(dag_id: &str) -> RequestKey {
+        RequestKey::Runs {
+            dag_id: dag_id.into(),
+            before: None,
+        }
+    }
+
+    fn runs_arrive(m: &mut Model, dag_id: &str) {
+        send(
+            m,
+            0,
+            ResponseBody::Runs {
+                dag_id: dag_id.into(),
+                runs: vec![],
+                made_last: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn the_newest_runs_failing_once_and_healing_do_not_toast() {
+        let mut m = model();
+        for _ in 0..3 {
+            fail(&mut m, 0, newest_runs("d"), false);
+            runs_arrive(&mut m, "d");
+        }
+        assert!(m.ui.toasts.is_empty());
+        assert_eq!(m.errors.entries()[0].count, 3);
+    }
+
+    #[test]
+    fn the_newest_runs_failing_twice_in_a_row_toast_once() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("d"), false);
+        assert!(m.ui.toasts.is_empty(), "one failure may heal by itself");
+        fail(&mut m, 0, newest_runs("d"), false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the runs of d: timed out after 30 s."
+        );
+        for _ in 0..10 {
+            m.now += Duration::seconds(15);
+            fail(&mut m, 0, newest_runs("d"), false);
+        }
+        assert_eq!(m.ui.toasts.len(), 1);
+    }
+
+    #[test]
+    fn each_dags_newest_runs_keep_their_own_streak() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("a"), false);
+        fail(&mut m, 0, newest_runs("b"), false);
+        assert!(m.ui.toasts.is_empty());
+    }
+
+    #[test]
+    fn an_older_page_of_runs_arriving_keeps_the_newest_runs_streak() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("d"), false);
+        m.instances[0]
+            .details
+            .entry("d".into())
+            .or_default()
+            .older_pending = Some(m.now);
+        runs_arrive(&mut m, "d");
+        fail(&mut m, 0, newest_runs("d"), false);
+        assert_eq!(m.ui.toasts.len(), 1);
+    }
+
+    #[test]
+    fn a_background_failure_does_not_count_toward_the_newest_runs_streak() {
+        let mut m = model();
+        fail(&mut m, 0, newest_runs("d"), true);
+        fail(&mut m, 0, newest_runs("d"), false);
+        assert!(
+            m.ui.toasts
+                .iter()
+                .all(|t| !t.message.starts_with("Couldn't load the runs")),
+            "{:?}",
+            m.ui.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_older_page_of_runs_toasts_on_its_first_failure() {
+        let mut m = model();
+        let older = RequestKey::Runs {
+            dag_id: "d".into(),
+            before: Some(m.now),
+        };
+        fail(&mut m, 0, older, false);
+        assert_eq!(m.ui.toasts.len(), 1);
     }
 
     #[test]
