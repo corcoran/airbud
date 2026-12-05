@@ -8,9 +8,8 @@ use crate::model::errors::TOAST_AGAIN_AFTER;
 use crate::model::{Model, Screen, Toast};
 use crate::services::instance::RequestKey;
 
-/// Records a failed request and raises a toast when it earns one. Call it
-/// before the response is applied: the refresh rule reads `stale` as it was
-/// before this failure.
+/// Records a failed request and raises a toast when it earns one. A failed
+/// DAG list must begin its refresh's streaks before this is called.
 pub fn note_failure(
     model: &mut Model,
     instance: usize,
@@ -30,6 +29,16 @@ pub fn note_failure(
     let text = what.text.clone();
     let dialog_load = matches!(request, RequestKey::Connection(id)
         if crate::handlers::connection_edit::is_loading(model, instance, id));
+    let streak = match request {
+        RequestKey::RefreshDagList
+        | RequestKey::ImportErrors
+        | RequestKey::DagRuns
+        | RequestKey::Failures24h => model
+            .instances
+            .get_mut(instance)
+            .map_or(0, |i| i.refresh_streaks.failed(request)),
+        _ => 0,
+    };
     let entry = model
         .errors
         .record(now, instance, what, why.clone(), transient(error));
@@ -45,18 +54,19 @@ pub fn note_failure(
         | RequestKey::Variable(_)
         | RequestKey::TaskError(..) => return,
         RequestKey::Connection(_) if dialog_load => return,
+        // A refresh step toasts once per streak, on its second failure in a
+        // row. The banner already shows the first.
         RequestKey::RefreshDagList => {
-            let starts_failing = model
+            let live = model
                 .instances
                 .get(instance)
-                .is_some_and(|i| i.last_refreshed.is_some() && !i.stale);
-            if !starts_failing || recently(entry.toasted_at) {
+                .is_some_and(|i| i.last_refreshed.is_some() && !i.cached);
+            if !live || streak != 2 || recently(entry.toasted_at) {
                 return;
             }
         }
-        // Parts of the DAG list refresh fail again on every refresh.
         RequestKey::ImportErrors | RequestKey::DagRuns | RequestKey::Failures24h => {
-            if !entry.new_episode {
+            if streak != 2 || recently(entry.toasted_at) {
                 return;
             }
         }
@@ -307,9 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_refresh_toasts_once_when_it_starts_failing() {
+    fn a_failed_refresh_toasts_once_on_its_second_failure_in_a_row() {
         let mut m = model();
         loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        assert!(m.ui.toasts.is_empty(), "one failure may heal by itself");
         fail(&mut m, 0, RequestKey::RefreshDagList, false);
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
@@ -319,13 +331,14 @@ mod tests {
         m.now += TOAST_AGAIN_AFTER;
         fail(&mut m, 0, RequestKey::RefreshDagList, false);
         assert_eq!(m.ui.toasts.len(), 1);
-        assert_eq!(m.errors.entries()[0].count, 2);
+        assert_eq!(m.errors.entries()[0].count, 3);
     }
 
     #[test]
     fn a_failed_refresh_on_another_instance_names_it() {
         let mut m = model();
         loaded(&mut m, 1);
+        fail(&mut m, 1, RequestKey::RefreshDagList, false);
         fail(&mut m, 1, RequestKey::RefreshDagList, false);
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
@@ -335,40 +348,94 @@ mod tests {
     }
 
     #[test]
-    fn a_flapping_refresh_toasts_once_in_five_minutes() {
+    fn a_refresh_that_heals_each_time_never_toasts() {
         let mut m = model();
-        loaded(&mut m, 0);
-        fail(&mut m, 0, RequestKey::RefreshDagList, false);
-        m.now += Duration::seconds(15);
-        loaded(&mut m, 0);
-        m.now += Duration::seconds(15);
-        fail(&mut m, 0, RequestKey::RefreshDagList, false);
-        assert_eq!(m.ui.toasts.len(), 1);
-        m.now += TOAST_AGAIN_AFTER;
-        loaded(&mut m, 0);
-        fail(&mut m, 0, RequestKey::RefreshDagList, false);
-        assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
+        for _ in 0..10 {
+            loaded(&mut m, 0);
+            m.now += Duration::seconds(15);
+            fail(&mut m, 0, RequestKey::RefreshDagList, false);
+            m.now += Duration::seconds(15);
+        }
+        assert!(m.ui.toasts.is_empty());
+        assert_eq!(m.errors.entries()[0].count, 10);
     }
 
     #[test]
-    fn a_refresh_part_failing_on_every_refresh_toasts_once() {
-        for part in [
-            RequestKey::ImportErrors,
-            RequestKey::DagRuns,
-            RequestKey::Failures24h,
-        ] {
+    fn a_refresh_failing_twice_in_a_row_again_soon_toasts_once_in_five_minutes() {
+        let mut m = model();
+        let twice = |m: &mut Model| {
+            loaded(m, 0);
+            fail(m, 0, RequestKey::RefreshDagList, false);
+            fail(m, 0, RequestKey::RefreshDagList, false);
+        };
+        twice(&mut m);
+        assert_eq!(m.ui.toasts.len(), 1);
+        m.now += Duration::seconds(30);
+        twice(&mut m);
+        assert_eq!(m.ui.toasts.len(), 1);
+        m.now += TOAST_AGAIN_AFTER;
+        twice(&mut m);
+        assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
+    }
+
+    const PARTS: [RequestKey; 3] = [
+        RequestKey::ImportErrors,
+        RequestKey::DagRuns,
+        RequestKey::Failures24h,
+    ];
+
+    #[test]
+    fn a_refresh_part_that_fails_once_and_heals_does_not_toast() {
+        for part in PARTS {
             let mut m = model();
-            for _ in 0..60 {
+            loaded(&mut m, 0);
+            fail(&mut m, 0, part.clone(), false);
+            m.now += Duration::seconds(15);
+            loaded(&mut m, 0);
+            m.now += Duration::seconds(15);
+            loaded(&mut m, 0);
+            assert!(m.ui.toasts.is_empty(), "{part:?}");
+            assert_eq!(m.errors.entries()[0].count, 1, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_part_failing_on_every_refresh_toasts_once_on_the_second() {
+        for part in PARTS {
+            let mut m = model();
+            loaded(&mut m, 0);
+            fail(&mut m, 0, part.clone(), false);
+            assert!(m.ui.toasts.is_empty(), "{part:?}");
+            for _ in 1..60 {
+                m.now += Duration::seconds(15);
                 loaded(&mut m, 0);
                 fail(&mut m, 0, part.clone(), false);
-                m.now += Duration::seconds(15);
             }
             assert_eq!(m.ui.toasts.len(), 1, "{part:?}");
             assert_eq!(m.errors.entries()[0].count, 60, "{part:?}");
             m.now += TOAST_AGAIN_AFTER;
-            fail(&mut m, 0, part.clone(), false);
-            assert_eq!(m.ui.toasts.len(), 2, "a new episode after a quiet gap");
+            loaded(&mut m, 0);
+            for _ in 0..2 {
+                loaded(&mut m, 0);
+                fail(&mut m, 0, part.clone(), false);
+            }
+            assert_eq!(m.ui.toasts.len(), 2, "twice in a row after it healed");
         }
+    }
+
+    #[test]
+    fn a_part_that_did_not_run_after_a_failed_dag_list_keeps_its_streak() {
+        let mut m = model();
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::ImportErrors, false);
+        fail(&mut m, 0, RequestKey::RefreshDagList, false);
+        loaded(&mut m, 0);
+        fail(&mut m, 0, RequestKey::ImportErrors, false);
+        assert_eq!(m.ui.toasts.len(), 1);
+        assert_eq!(
+            m.ui.toasts[0].message,
+            "Couldn't load the import errors: timed out after 30 s."
+        );
     }
 
     #[test]

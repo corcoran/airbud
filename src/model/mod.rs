@@ -210,6 +210,7 @@ pub struct InstanceState {
     /// A clear's dry run has gone out and not answered yet. It blocks writes
     /// like `write_in_flight`, but quitting doesn't wait for it.
     pub preview_in_flight: bool,
+    pub refresh_streaks: errors::RefreshStreaks,
 }
 
 /// One task instance of one run. An unmapped task has map index -1, as in Airflow.
@@ -1459,6 +1460,7 @@ impl InstanceState {
             failure_lines: HashMap::new(),
             write_in_flight: false,
             preview_in_flight: false,
+            refresh_streaks: errors::RefreshStreaks::default(),
         }
     }
 

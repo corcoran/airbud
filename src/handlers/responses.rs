@@ -136,6 +136,17 @@ pub fn apply(model: &mut Model, r: Response) {
         return;
     }
     let selected = r.instance == model.selected;
+    if matches!(
+        &r.body,
+        ResponseBody::DagList { .. }
+            | ResponseBody::Error {
+                request: RequestKey::RefreshDagList,
+                ..
+            }
+    ) && let Some(instance) = model.instances.get_mut(r.instance)
+    {
+        instance.refresh_streaks.begin();
+    }
     if let ResponseBody::Error { request, error } = &r.body {
         crate::handlers::errors::note_failure(model, r.instance, request, error, background);
         if let (RequestKey::Today { .. }, Some(instance)) =

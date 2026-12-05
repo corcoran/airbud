@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 
 use crate::logic::errors::What;
+use crate::services::instance::RequestKey;
 
 /// The log holds at most this many entries; the oldest are dropped.
 pub const KEPT: usize = 100;
@@ -91,6 +92,37 @@ impl ErrorLog {
     }
 }
 
+/// How many DAG list refreshes in a row each step of a refresh failed in: the
+/// DAG list itself, the import errors, the runs and the 24 h failures. A
+/// refresh begins when its DAG list, or the DAG list's error, arrives.
+#[derive(Debug, Default)]
+pub struct RefreshStreaks {
+    before: HashMap<RequestKey, u32>,
+    open: HashSet<RequestKey>,
+}
+
+impl RefreshStreaks {
+    /// Closes the open refresh and opens the next. A step that ran and did not
+    /// fail ends its streak. After a failed DAG list no other step ran, so
+    /// their streaks carry on.
+    pub fn begin(&mut self) {
+        let open = std::mem::take(&mut self.open);
+        if !open.contains(&RequestKey::RefreshDagList) {
+            self.before.retain(|step, _| open.contains(step));
+        }
+        for step in open {
+            *self.before.entry(step).or_default() += 1;
+        }
+    }
+
+    /// Records a failed step of the open refresh. Returns its streak, this
+    /// refresh included.
+    pub fn failed(&mut self, step: &RequestKey) -> u32 {
+        self.open.insert(step.clone());
+        self.before.get(step).copied().unwrap_or(0) + 1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +200,48 @@ mod tests {
         assert_eq!(log.entries().len(), KEPT);
         assert_eq!(log.entries()[0].what.text, format!("req {}", KEPT + 4));
         assert_eq!(log.entries()[KEPT - 1].what.text, "req 5");
+    }
+
+    #[test]
+    fn a_step_failing_in_refreshes_in_a_row_counts_each_one() {
+        let mut s = RefreshStreaks::default();
+        for n in 1..=3 {
+            s.begin();
+            assert_eq!(s.failed(&RequestKey::DagRuns), n);
+        }
+    }
+
+    #[test]
+    fn a_refresh_where_a_step_did_not_fail_ends_its_streak() {
+        let mut s = RefreshStreaks::default();
+        s.begin();
+        s.failed(&RequestKey::DagRuns);
+        s.begin();
+        s.begin();
+        assert_eq!(s.failed(&RequestKey::DagRuns), 1);
+    }
+
+    #[test]
+    fn a_failed_dag_list_keeps_the_streaks_of_the_steps_that_did_not_run() {
+        let mut s = RefreshStreaks::default();
+        s.begin();
+        s.failed(&RequestKey::ImportErrors);
+        s.begin();
+        assert_eq!(s.failed(&RequestKey::RefreshDagList), 1);
+        s.begin();
+        assert_eq!(s.failed(&RequestKey::ImportErrors), 2);
+    }
+
+    #[test]
+    fn a_dag_list_that_arrives_ends_the_dag_list_streak() {
+        let mut s = RefreshStreaks::default();
+        s.begin();
+        s.failed(&RequestKey::RefreshDagList);
+        s.begin();
+        assert_eq!(s.failed(&RequestKey::RefreshDagList), 2);
+        s.begin();
+        s.begin();
+        assert_eq!(s.failed(&RequestKey::RefreshDagList), 1);
     }
 
     #[test]

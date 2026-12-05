@@ -41,7 +41,7 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
 - **Copy for an LLM.** `Y` copies a short Markdown summary of a DAG or a broken file, to paste into an LLM chat. See [Copy for an LLM](#copy-for-an-llm).
-- **Errors page.** A failed load shows a toast that says what failed and why, and a slow one says so after 10 seconds. `!` lists every error since airbud started.
+- **Errors page.** A failed load shows a toast that says what failed and why. A load in the regular refresh shows a toast only when it fails two times in a row. A banner shows each failure at once. A slow load says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
 ## Screenshots

@@ -138,6 +138,30 @@ async fn failing_import_errors_airflow() -> MockServer {
     server
 }
 
+/// An import errors load that fails with HTTP 500 once, then answers.
+async fn import_errors_fail_once_airflow() -> MockServer {
+    let server = one_dag_airflow().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/importErrors"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    get(
+        &server,
+        "/importErrors",
+        json!({"import_errors": [], "total_entries": 0}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(RUNS_BATCH))
+        .respond_with(ok(json!({"dag_runs": [], "total_entries": 0})))
+        .mount(&server)
+        .await;
+    server
+}
+
 /// A pause that takes 20 s to answer.
 async fn slow_pause_airflow() -> MockServer {
     let server = one_dag_airflow().await;
@@ -165,13 +189,24 @@ async fn slow_pause_airflow() -> MockServer {
 
 /// The app against `server` as the one instance `fake`, with its own cache.
 fn spawn(server: &MockServer, name: &str, cols: u16, rows: u16) -> (Tui, PathBuf) {
+    spawn_with(server, name, cols, rows, "")
+}
+
+/// `spawn` with `extra` appended to the config.
+fn spawn_with(
+    server: &MockServer,
+    name: &str,
+    cols: u16,
+    rows: u16,
+    extra: &str,
+) -> (Tui, PathBuf) {
     let dir = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("fake.yaml");
     std::fs::write(
         &config,
         format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
+            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n{extra}",
             server.uri()
         ),
     )
@@ -313,6 +348,45 @@ fn the_error_count_shows_at_80_columns_for_a_loaded_instance() {
             .contains("fake   1 error   UTC"),
         "{screen}"
     );
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_import_errors_load_that_fails_once_raises_no_toast() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(import_errors_fail_once_airflow());
+    let (mut tui, dir) = spawn_with(&server, "fail-once", 100, 24, "refresh_seconds: 1\n");
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.wait_for("1 error", Duration::from_secs(5)).unwrap();
+    assert!(
+        tui.wait_for("Couldn't load", Duration::from_secs(4))
+            .is_err(),
+        "{}",
+        tui.screen()
+    );
+    let asked = runtime
+        .block_on(server.received_requests())
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.url.path() == "/api/v1/importErrors")
+        .count();
+    assert!(asked >= 3, "import errors asked {asked} times");
+    drop(tui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_import_errors_load_that_keeps_failing_toasts() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(failing_import_errors_airflow());
+    let (mut tui, dir) = spawn_with(&server, "fail-again", 100, 24, "refresh_seconds: 1\n");
+    tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
+    tui.wait_for(
+        "Couldn't load the import errors: Airflow returned an error (HTTP 500).",
+        Duration::from_secs(6),
+    )
+    .unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(&dir);
 }
