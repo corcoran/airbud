@@ -1,8 +1,8 @@
 # airbud
 
-A keyboard-driven terminal app for Apache Airflow. It watches several Airflow instances, such as production and staging on Amazon MWAA, and puts failures, schedules, logs and code a few keys away.
+A keyboard-driven terminal app for Apache Airflow. It watches several Airflow instances, such as production and staging, putting a focus on failures and errors, unique schedules view, logs and accessing DAG code.
 
-airbud can also pause, clear, trigger and mark DAGs, and edit variables and connections. Every change asks first. On a `production: true` instance, only `y` confirms.
+airbud can also pause, clear, trigger and mark DAGs, and edit variables and connections. 
 
 ![Tests](https://github.com/corcoran/airbud/actions/workflows/tests.yml/badge.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)
@@ -11,19 +11,19 @@ airbud can also pause, clear, trigger and mark DAGs, and edit variables and conn
 
 ## Features
 
-### Failures first, then the cause
+### Failures are a priority
 
 Failing DAGs sit at the top of the list, each with its latest error on the line below. A DAG file that fails to import is a row there too, and `Enter` shows its traceback. In the DAG view, a failed task shows its error and traceback in a box under its details. On a mapped task, the box follows the cursor in the instance list. A task log opens at its first error. Paths in a traceback point to your local DAG files, and `Enter` on one opens the file in your editor at that line.
 
-### Every DAG on one time axis
+### DAGs on one time axis
 
-The Schedule tab shows today for every DAG on one timeline: what ran, what failed and what is still expected. Its Daily view shows the last 7 to 28 days, as many as fit. For each DAG and day, it shows whether each scheduled run happened, was late, failed or never started.
+The Schedule tab shows today for every DAG on one timeline: what ran, what failed and what is still expected. Its Daily view shows the last 7 to 28 days, with your total runs for each. For every DAG and day, it shows whether each scheduled run happened, was late, failed or never started.
 
 ### Several instances, with production safety
 
-`i` moves to the next instance and keeps you on the same screen and DAG. `I` lists every instance with its status. An instance with `production: true` shows its name in red. Its dialogs are red, and only `y` confirms a change there.
+`i` switches to the next instance and keeps you on the same screen and DAG. `I` lists every instance with its status. An instance with `production: true` shows its name in red. Its dialogs are red, and only `y` confirms a change there.
 
-### Changes that ask first
+### DAG actions
 
 `p` pauses a DAG, `x` clears a task or run so it runs again, and `t` triggers a run from a form built from the DAG's params. Clear shows the tasks from Airflow's dry run before you confirm. `m` marks a task or run as success or failed, and shows first which tasks Airflow will run again. Variables and connections have add, edit and delete, each with a review of the change. See [Changing DAGs](#changing-dags).
 
@@ -33,15 +33,15 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 
 ### And more
 
-- **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
-- **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first. `R` shows only the running DAGs.
-- **Instances.** An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
-- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log, the docs and earlier tries each have their own view. The docs view shows a DAG's or a task's `doc_md` as formatted Markdown.
-- **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command.
-- **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
+- `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
+- **DAG list.** Paused DAGs never count as failing. Tags can be from both Airflow and locally added. Step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first. `R` shows only the running DAGs and P filters out paused DAGs.
+- An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
+- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a Gantt-style bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log, the docs and earlier tries each have their own view. The docs view shows a DAG's or a task's `doc_md` as formatted Markdown.
+- **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or drop to terminal and tail it with your own command.
+- **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports. Load any source file in your editor with a single command.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
 - **Copy for an LLM.** `Y` copies a short Markdown summary of a DAG or a broken file, to paste into an LLM chat. See [Copy for an LLM](#copy-for-an-llm).
-- **Errors page.** A failed load shows a toast that says what failed and why. A load in the regular refresh shows a toast only when it fails two times in a row. A banner shows each failure at once. A slow load says so after 10 seconds. `!` lists every error since airbud started.
+- **Errors page.** A failed load shows a toast that says what failed and why. A banner shows each failure at once. A slow load says so after 10 seconds. `!` lists every error since airbud started.
 - **Fast start.** The last data is cached, so the app opens at once and refreshes in the background. After the DAG list loads, the app also loads the schedule, variables, connections and the DAG under your cursor, so those screens open with data.
 
 ## Screenshots
@@ -106,9 +106,9 @@ sudo cp target/release/airbud /usr/local/bin/
 
 ### Requirements
 
-- Airflow 2.10. Older 2.x versions may work, with some fields missing. Airflow 3 is not supported
+- Airflow 2.10. Older 2.x versions may work, with some fields missing. Airflow 3 is not supported (yet) 
 - For MWAA: AWS credentials from your usual login tool
-- macOS first. Linux should work. Windows is not supported
+- macOS and Linux, Windows not tested
 - Rust 1.89 or newer, only to build from source
 
 `airbud --version` shows the version, the commit and the build date.
@@ -144,14 +144,14 @@ instances:
 The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red, and only `y` confirms a change there. With `read_only: true`, airbud changes nothing on that instance.
 
 | Setting | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `default_instance` | the first one | Instance to open first |
 | `timezone` | `UTC` | `UTC`, `local` or an IANA name. `z` switches between UTC and local |
 | `refresh_seconds` | `15` | How often the screen you are looking at refreshes |
 | `late_after_minutes` | `10` | A run is late when it starts this long after it was due |
 | `vim_mode` | `false` | `h j k l` and friends. `--vim` does the same for one run |
 | `editor` | `$VISUAL`, then `$EDITOR` | Opens files inside the app's window |
-| `open_command` | `open` or `xdg-open` | Opens a page in your browser with `W` |
+| `open_command` | `open` or `xdg-open` | Jumps to the Airflow GUI in your browser with `W` |
 | `clipboard_command` | the terminal (OSC 52) | A command that reads text on stdin |
 | `hide_tags`, `hide_tags_matching` | none | Tags to keep out of the tag row, by name or by pattern |
 | `logins` | none | Named login commands. `A` runs the instance's login. With one login, every MWAA instance uses it; with more, an instance picks one with `login:` |
@@ -161,9 +161,9 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 
 The app asks AWS for a web login token, trades it for a session cookie, and then calls Airflow's REST API. It never asks for or stores AWS credentials. It may run a login command from config, only when you press `A`, and an instance's `tail_command`, only when you press `t` on a running task's log. It uses the standard AWS chain, or `aws_profile` when you set it.
 
-The session lasts 12 hours and is renewed on its own. If your AWS login has expired, a banner says so. Press `A` to run the instance's login command, or log in with your usual tool and press `r`.
+If your AWS login has expired, a banner says so. Press `A` to run the instance's login command, or log in with your usual tool and press `r` to refresh.
 
-`A` pauses the app and runs the command with `sh -c` in your terminal. When it succeeds, every instance with the same login is checked again. When it fails, its output stays on screen until you press Enter.
+`A` pauses the app and runs the command (e.g. saml2aws) with `sh -c` in your terminal. When it succeeds, every instance with the same login is checked again. When it fails, its output stays on screen until you press Enter.
 
 `airbud --probe NAME` checks one instance and prints what it found.
 
@@ -189,7 +189,7 @@ Basic auth. Write the password with `password:` or read it from an environment v
 
 ### Local DAG files
 
-`source.dags` is the folder on your machine that matches Airflow's dags folder. `source.remote_dags` is Airflow's path for it (MWAA default: `/usr/local/airflow/dags`). With both, traceback paths in logs map to your files, and the code view compares the deployed source with your copy. A path that does not exist locally is shown but not underlined. The app never creates files.
+`source.dags` is the folder on your machine that matches Airflow's dags folder. `source.remote_dags` is Airflow's path for it (MWAA default: `/usr/local/airflow/dags`). With both, traceback paths in logs map to your files, and the code view compares the deployed source with your copy. A path that does not exist locally is shown but not underlined.
 
 ### Watching a running task
 
@@ -258,8 +258,6 @@ Every change opens a dialog first. On a `production: true` instance the dialog i
 The screen is a stack of boxes. The top box has the tabs, the instance and the time zone. While there are errors you have not seen, it also shows how many, as "2 errors". An error in the regular refresh leaves that count once the load works again, and `!` still lists it. The big box holds the screen. The Keys box at the bottom lists this screen's keys first, then a divider, then the keys that work everywhere. When the keys do not fit, `I` goes first, then the screen's least important keys, from the end of its list. `?` and the way back (`Esc`, or `q` on a tab) always stay.
 
 Press `?` for the full list for the screen you are on, then the keys that work everywhere.
-
-`^` means Control: `^E` is Control and E.
 
 **Everywhere on a tab** (DAGs, Schedule, Variables, Connections)
 
@@ -398,11 +396,9 @@ In the add and edit dialog:
 
 A connection's type is picked from a list. The list holds the types Airflow 2.10.1 ships with, plus any type already used on the instance. From 110 columns a panel beside the form shows the sample extra. The sample holds the web UI's example values, and any key you leave in it is saved.
 
-The review shows what will change. On a `production: true` instance only `y` saves, and any other key goes back to the form. If that key isn't `Esc`, a toast says so. On other instances `y` or `Enter` saves and `Esc` goes back.
+The variable delete dialog shows the key, the description and the first lines of the value. The connection delete dialog shows the id, the type, the host and the login. The exception is `^R` in a variable's dialog, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
 
-The variable delete dialog shows the key, the description and the first lines of the value. The connection delete dialog shows the id, the type, the host and the login. On a `production: true` instance only `y` deletes, and any other key cancels. If that key isn't `Esc`, a toast says so. The exception is `^R` in a variable's dialog, which shows a hidden value. On other instances `y` or `Enter` deletes, `Esc` cancels and other keys do nothing.
-
-`^D` and `^U` move half as far as `PgDn` and `PgUp`, wherever those work.
+`^D` and `^U` (vim style) move half as far as `PgDn` and `PgUp`, wherever those work.
 
 With `vim_mode`, `h j k l` also move.
 
@@ -428,7 +424,7 @@ It never has the text of your DAG files or the modules they import. It names the
 - **A mark can change mapped instances it doesn't show.** Before it marks, Airflow can add or remove instances of a mapped task. The dialog doesn't show how many instances a mapped task has after that.
 - **Bars show the latest try.** A task that retried shows the time of its last try only. A task that you clear and then mark before it runs again keeps the times of its earlier try, and its bar shows that earlier time.
 - **Editing a value with `^E`.** The value sits in a private file while your editor is open. Your editor may keep its own copies.
-- **A secrets backend wins.** A variable or connection kept in a secrets backend wins over one edited here.
+- **A secrets backend will always be used.** A variable or connection kept in a secrets backend wins over one edited here.
 - **Connection passwords** are never shown, because Airflow's API does not return them. You can set a new one here, but not clear one. Use `W` to clear it.
 - **Hidden values in a connection's extra** show as `***`. You can't save the extra while it still holds them. Type the real values, or use `W` to change it in Airflow's web UI.
 - **Search is on two screens.** `/` filters the DAG list and searches the open log. Other screens have no search, and `#` is a list you move through.
@@ -437,10 +433,10 @@ It never has the text of your DAG files or the modules they import. It names the
 - **Variable values arrive in plain text.** The app hides values whose key looks secret (`password`, `token`, `api_key` and so on), but anyone with your Airflow role can read them.
 - **Connection extras** are hidden until you reveal them, because Airflow only redacts extras that are valid JSON.
 - **Your Airflow role** is only known when Airflow refuses something. The app then tells you.
-- **MWAA sessions** last 12 hours. The app renews them. Expired AWS credentials need you to log in again.
+- **MWAA sessions** are renewed by the app.** Expired AWS credentials need you to log in again.
 - **Logs** are whatever Airflow serves. On MWAA they come through CloudWatch, so very long logs can be slow.
 - **Missed runs** are not flagged for DAGs that are paused now, because Airflow does not keep pause history. Days before a DAG's first run don't count as missed.
-- **`W` on MWAA** opens a login link that lands on the home page and expires in about a minute. The app then opens the exact page in a second tab. A second press within 11 hours opens the page directly.
+- **`W` on MWAA** opens a login link that lands on the home page and expires in about a minute. The app then opens the exact page in a second tab.
 
 ## Roadmap
 
