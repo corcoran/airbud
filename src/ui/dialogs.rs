@@ -499,6 +499,9 @@ fn trigger_inner(area: Rect) -> usize {
 /// With less room they start at the left edge and wrap there.
 const HINT_ROOM: usize = 20;
 
+/// The columns the value column leaves for the hints when it can.
+const VALUE_HINT_ROOM: usize = 30;
+
 /// The form's rows (the params, the other-conf line, then the run's fields)
 /// and which of them is the focused field. Hints and descriptions wrap to
 /// `inner` columns under the hint column.
@@ -530,12 +533,11 @@ fn trigger_rows(t: &TriggerForm, inner: usize) -> (Vec<Line<'static>>, Option<us
             FieldKind::Text | FieldKind::Integer | FieldKind::Number | FieldKind::List(_)
         )
     };
-    let value_width = fields
-        .iter()
-        .map(|p| value_of(p).chars().count() + 1)
-        .chain([t.other.chars().count() + 1, 12])
-        .max()
-        .unwrap_or(12);
+    // Sized by the box, not the values, so typing never moves the hints. A
+    // longer value scrolls inside the column.
+    let value_width = (inner / 3)
+        .min(inner.saturating_sub(label_width + 6 + VALUE_HINT_ROOM))
+        .max(12);
     let hanging = |text: &str, inner: usize| -> Vec<String> {
         let at = label_width + value_width + 6;
         if text.is_empty() {
@@ -560,6 +562,16 @@ fn trigger_rows(t: &TriggerForm, inner: usize) -> (Vec<Line<'static>>, Option<us
             format!("{value}_")
         } else {
             value
+        };
+        let len = value.chars().count();
+        let value = if len <= value_width {
+            value
+        } else if focused {
+            let tail: String = value.chars().skip(len + 1 - value_width).collect();
+            format!("…{tail}")
+        } else {
+            let head: String = value.chars().take(value_width - 1).collect();
+            format!("{head}…")
         };
         let name = format!("{mark} {label:<label_width$}");
         let name = if focused {
@@ -1237,6 +1249,58 @@ mod tests {
             "default: empty list",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+    }
+
+    const LONG_URI: &str = "s3://foo.bar.test.caasdfasfadsfadsfasdfasdfasdfasdfasdfdasf/asdfasdfasdfasdfasdf.fasdfasdf";
+
+    fn with_uri(focused: bool) -> Dialog {
+        let mut params = long_text_params();
+        params["predictions_uri"] = serde_json::json!({
+            "value": null, "description": "S3 URI of the forecast predictions.",
+            "schema": {"type": ["null", "string"], "pattern": "^s3://.+"},
+        });
+        with(trigger_form(false, Some(params)), |f| {
+            let fields = f.fields.as_mut().unwrap();
+            let at = fields
+                .iter()
+                .position(|p| p.name == "predictions_uri")
+                .unwrap();
+            fields[at].text = LONG_URI.into();
+            f.focus = if focused { at } else { 0 };
+        })
+    }
+
+    #[test]
+    fn a_long_value_scrolls_in_its_column_and_moves_no_hint() {
+        for width in [80u16, 160] {
+            let blank = with(with_uri(true), |f| {
+                let fields = f.fields.as_mut().unwrap();
+                fields.iter_mut().for_each(|p| p.text.clear());
+            });
+            let b = render_to_buffer(width, 40, |f| render_dialog(f, f.area(), &blank));
+            let before = find(&b, "integer");
+            let desc_before = find(&b, "S3 URI of the");
+            for (d, shown) in [
+                (
+                    with_uri(true),
+                    format!("{}_ ", &LONG_URI[LONG_URI.len() - 8..]),
+                ),
+                (with_uri(false), LONG_URI[..8].to_string()),
+            ] {
+                let b = render_to_buffer(width, 40, |f| render_dialog(f, f.area(), &d));
+                let out = render_to_string(width, 40, |f| render_dialog(f, f.area(), &d));
+                assert_eq!(find(&b, "integer"), before, "{width} cols:\n{out}");
+                assert_eq!(
+                    find(&b, "S3 URI of the"),
+                    desc_before,
+                    "{width} cols:\n{out}"
+                );
+                let row = out.lines().find(|l| l.contains("predictions_uri")).unwrap();
+                assert!(row.contains(&shown), "{shown:?} at {width} cols:\n{out}");
+                assert!(row.contains('…'), "{width} cols:\n{out}");
+                assert!(row.contains("string (^s3://.+)"), "{width} cols:\n{out}");
+            }
         }
     }
 

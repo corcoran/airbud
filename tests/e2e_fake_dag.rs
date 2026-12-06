@@ -1,6 +1,6 @@
 #![cfg(feature = "e2e")]
-//! Runs the app against a fake Airflow with one DAG whose params are lists, and
-//! triggers it with typed list values.
+//! Runs the app against a fake Airflow with one DAG that has list and S3
+//! path params.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -40,6 +40,12 @@ async fn mount(server: &MockServer) {
     details["params"] = json!({
         "horizons": param(Value::Null, "integer", "Forecast horizons to score, in hours."),
         "isos": param(json!(["PJM"]), "string", "ISO codes to score."),
+        "predictions_uri": {
+            "__class": "airflow.models.param.Param",
+            "value": null,
+            "description": "S3 URI of the forecast predictions.",
+            "schema": {"type": ["null", "string"], "pattern": "^s3://.+"},
+        },
     });
     let none = |key: &str| json!({key: [], "total_entries": 0});
     answer(
@@ -159,8 +165,79 @@ fn typed_lists_are_sent_as_arrays_of_their_item_type() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(
         sent[0]["conf"],
-        json!({"horizons": [1, 24], "isos": ["PJM", "MISO"]})
+        json!({"horizons": [1, 24], "isos": ["PJM", "MISO"], "predictions_uri": null})
     );
+    drop(tui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const LONG_URI: &str =
+    "s3://forecast-bucket-staging/predictions/building_load/v2/run=2026-12-05/part-00000.parquet";
+
+/// The column where `text` starts on the screen's first row that holds it.
+fn column_of(tui: &Tui, text: &str) -> usize {
+    let screen = tui.screen();
+    let line = screen
+        .lines()
+        .find(|l| l.contains(text))
+        .unwrap_or_else(|| panic!("{text:?} missing:\n{screen}"));
+    line[..line.find(text).unwrap()].chars().count()
+}
+
+#[test]
+fn a_long_s3_path_scrolls_in_its_field_and_is_sent_whole() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(mount(&server));
+    let dir = test_dir("trigger-long-uri");
+    let mut tui = spawn(&server, &dir);
+    tui.wait_for(DAG, WAIT).unwrap();
+    tui.send("t").unwrap();
+    tui.wait_for("default: PJM", WAIT).unwrap();
+    let hint = column_of(&tui, "integer list (comma-separated)");
+    let description = column_of(&tui, "S3 URI of the forecast predictions.");
+    tui.send("Down Down").unwrap();
+    tui.paste(LONG_URI).unwrap();
+    tui.wait_for("part-00000.parquet_", WAIT).unwrap();
+    assert!(tui.screen().contains("…"), "{}", tui.screen());
+    assert_eq!(
+        column_of(&tui, "integer list (comma-separated)"),
+        hint,
+        "{}",
+        tui.screen()
+    );
+    assert_eq!(
+        column_of(&tui, "S3 URI of the forecast predictions."),
+        description,
+        "{}",
+        tui.screen()
+    );
+    assert_eq!(
+        column_of(&tui, "string (^s3://.+)"),
+        hint,
+        "{}",
+        tui.screen()
+    );
+    tui.send("Up").unwrap();
+    tui.wait_for("s3://forecast-b", WAIT).unwrap();
+    assert_eq!(
+        column_of(&tui, "string (^s3://.+)"),
+        hint,
+        "{}",
+        tui.screen()
+    );
+    tui.send("Enter").unwrap();
+    tui.wait_for("Triggered list_params", WAIT).unwrap();
+
+    let sent: Vec<Value> = runtime
+        .block_on(server.received_requests())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/list_params/dagRuns"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["conf"]["predictions_uri"], json!(LONG_URI));
     drop(tui);
     let _ = std::fs::remove_dir_all(dir);
 }
