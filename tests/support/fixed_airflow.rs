@@ -3,7 +3,8 @@
 //!
 //! - `reports_ingest` runs daily at 06:00, from 6 days back. Five runs pass,
 //!   then the newest fails at `load_rows` with the recorded demo log.
-//! - `retry_demo` runs every 20 minutes. Its runs fail at `publish` on try 2.
+//! - `retry_demo` runs every 20 minutes. `fetch` passes on try 3 after two
+//!   timeouts, then `publish` fails on try 2.
 //! - `weather_hourly` runs hourly for 9 days, except three hours 3 days back.
 //!   Its newest run started today, on the hour.
 //! - `pacific_prices` runs at 13:30 Los Angeles time. Airflow names its zone
