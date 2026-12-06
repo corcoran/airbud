@@ -1690,9 +1690,9 @@ mod tests {
             zone: "UTC",
             now: utc(30, 9, 12),
             web_url: Some("http://127.0.0.1:18080/dags/reports_ingest/grid"),
-            local_root: Some("~/Peak/airbud/demo/dags"),
+            local_root: Some("~/code/airbud/demo/dags"),
             remote_root: Some("/opt/airflow/dags"),
-            local_file: Some("~/Peak/airbud/demo/dags/reports_ingest.py"),
+            local_file: Some("~/code/airbud/demo/dags/reports_ingest.py"),
             imports: &[],
             comparison: Some(Comparison::Differs),
             needs,
@@ -1732,7 +1732,7 @@ mod tests {
         );
         assert_eq!(
             lines[2],
-            "Paths: local ~/Peak/airbud/demo/dags/, deployed /opt/airflow/dags/"
+            "Paths: local ~/code/airbud/demo/dags/, deployed /opt/airflow/dags/"
         );
     }
 
@@ -1807,7 +1807,7 @@ mod tests {
             "tasks: couldn't load (Forbidden)",
             "task instances: couldn't load (Forbidden)",
             "warnings: couldn't load (Not found)",
-            "file: ~/Peak/airbud/demo/dags/reports_ingest.py (local copy, but airbud couldn't load the deployed source: Not found) · parsed 11-30 08:58",
+            "file: ~/code/airbud/demo/dags/reports_ingest.py (local copy, but airbud couldn't load the deployed source: Not found) · parsed 11-30 08:58",
             "tries: couldn't load (Forbidden)",
             "log: couldn't load (timed out)",
         ] {
@@ -1826,7 +1826,7 @@ mod tests {
         let file = line(&out, "file: ");
         assert_eq!(
             file,
-            "file: ~/Peak/airbud/demo/dags/reports_ingest.py (local copy, but airbud couldn't load the deployed source: Not found) · parsed 11-30 08:58"
+            "file: ~/code/airbud/demo/dags/reports_ingest.py (local copy, but airbud couldn't load the deployed source: Not found) · parsed 11-30 08:58"
         );
         assert!(!out.contains("differs"), "{out}");
         assert!(
@@ -1848,7 +1848,7 @@ mod tests {
         let out = text(&bundle());
         assert_eq!(
             line(&out, "file: "),
-            "file: ~/Peak/airbud/demo/dags/reports_ingest.py (local differs from deployed) · parsed 11-30 08:58"
+            "file: ~/code/airbud/demo/dags/reports_ingest.py (local differs from deployed) · parsed 11-30 08:58"
         );
     }
 

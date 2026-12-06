@@ -4,11 +4,11 @@ expression: text(&bundle())
 ---
 # reports_ingest · demo · Airflow 2.10.1
 airbud read this data from Airflow at 11-30 09:12 UTC and changed nothing. It has no source files. To see the code, open the paths below or ask the user.
-Paths: local ~/Peak/airbud/demo/dags/, deployed /opt/airflow/dags/
+Paths: local ~/code/airbud/demo/dags/, deployed /opt/airflow/dags/
 
 ## DAG
 web: http://127.0.0.1:18080/dags/reports_ingest/grid
-file: ~/Peak/airbud/demo/dags/reports_ingest.py (local differs from deployed) · parsed 11-30 08:58
+file: ~/code/airbud/demo/dags/reports_ingest.py (local differs from deployed) · parsed 11-30 08:58
 schedule: 0 6 * * * UTC (At 06:00) · active · catchup off · max runs 1 · timeout 2h00m
 owner: data-eng · tags: reports
 params: run_date=null
