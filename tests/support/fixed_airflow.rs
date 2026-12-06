@@ -1,13 +1,16 @@
 //! A fake Airflow whose state never changes. Every time is set from the moment
 //! it starts, so a test sees the same DAG list at any hour:
 //!
-//! - `reports_ingest` runs daily at 06:00. Its newest run failed at
-//!   `load_rows` with the recorded demo log.
+//! - `reports_ingest` runs daily at 06:00, from 6 days back. Five runs pass,
+//!   then the newest fails at `load_rows` with the recorded demo log.
 //! - `retry_demo` runs every 20 minutes. Its runs fail at `publish` on try 2.
-//! - `weather_hourly` runs hourly. Its newest run started today, on the hour.
+//! - `weather_hourly` runs hourly for 9 days, except three hours 3 days back.
+//!   Its newest run started today, on the hour.
+//! - `pacific_prices` runs at 13:30 Los Angeles time. Airflow names its zone
+//!   UTC, and only its start date carries the offset.
 //! - `mapped_fanout` runs daily at 03:00. Its task `process` maps over 12
 //!   items, and instance 6 (`item=7`) fails in every run.
-//! - `digest_weekly`'s next run is a day of the month with two digits.
+//! - `billing_monthly`'s next run is on a day of the month with two digits.
 //! - `broken_dag.py` has an import error.
 //!
 //! Nothing is ever running, so no screen waits on a run that may finish.
@@ -16,7 +19,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Duration, DurationRound, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration, DurationRound, NaiveTime, TimeZone, Timelike, Utc};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -24,16 +27,18 @@ const HEALTH: &str = include_str!("../fixtures/v1/health.json");
 const VERSION: &str = include_str!("../fixtures/v1/version.json");
 const IMPORT_ERRORS: &str = include_str!("../fixtures/v1/import_errors.json");
 const LOAD_ROWS_LOG: &str = include_str!("../fixtures/v1/log_failed.txt");
+const START: &str = "2026-10-30T00:00:00+00:00";
 const DAGS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/dags");
 
 struct Dag {
     id: &'static str,
     name: &'static str,
-    cron: &'static str,
+    cron: String,
     every: &'static str,
     tags: &'static [&'static str],
     tasks: &'static [&'static str],
     next: DateTime<Utc>,
+    start_date: &'static str,
 }
 
 struct Run {
@@ -133,7 +138,7 @@ impl World {
         if now < six + Duration::minutes(10) {
             six -= Duration::days(1);
         }
-        for back in (0..3).rev() {
+        for back in (0..6).rev() {
             let end = six - Duration::days(back);
             let failed = back == 0;
             add(
@@ -177,8 +182,13 @@ impl World {
 
         // On the hour, so the newest run is today's at any time of day
         let hour = now.duration_trunc(Duration::hours(1)).unwrap();
-        for back in (0..6).rev() {
+        let gap = (today - Duration::days(3)).date_naive();
+        for back in (0..24 * 9).rev() {
             let end = hour - Duration::hours(back);
+            let logical = end - Duration::hours(1);
+            if logical.date_naive() == gap && (10..=12).contains(&logical.hour()) {
+                continue;
+            }
             add(
                 "weather_hourly",
                 end - Duration::hours(1),
@@ -188,15 +198,41 @@ impl World {
             );
         }
 
-        let mut next_digest = today + Duration::days(2);
-        while next_digest.day() < 10 {
-            next_digest += Duration::days(1);
+        // 13:30 in Los Angeles, in UTC: the newest that has passed by 10 minutes
+        let la = chrono_tz::America::Los_Angeles;
+        let la_fire = |day: chrono::NaiveDate| {
+            la.from_local_datetime(&day.and_hms_opt(13, 30, 0).unwrap())
+                .earliest()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut la_day = now.with_timezone(&la).date_naive();
+        if now < la_fire(la_day) + Duration::minutes(10) {
+            la_day = la_day.pred_opt().unwrap();
         }
-        let next_digest = at(next_digest, 22, 0);
+        for back in (0..6).rev() {
+            let day = la_day - Duration::days(back);
+            add(
+                "pacific_prices",
+                la_fire(day.pred_opt().unwrap()),
+                la_fire(day),
+                "success",
+                &[("fetch", "success", 1)],
+            );
+        }
+        let pacific_next = la_fire(la_day.succ_opt().unwrap());
+
+        // On a two-digit day of the month, the widest next-run label
+        let mut billing_day = today + Duration::days(2);
+        while billing_day.day() < 10 {
+            billing_day += Duration::days(1);
+        }
+        let next_billing = at(billing_day, 22, 0);
+        let billing_cron = format!("0 22 {} * *", billing_day.day());
         add(
-            "digest_weekly",
-            next_digest - Duration::days(14),
-            next_digest - Duration::days(7),
+            "billing_monthly",
+            next_billing - chrono::Months::new(2),
+            next_billing - chrono::Months::new(1),
             "success",
             &[("send", "success", 1)],
         );
@@ -208,49 +244,65 @@ impl World {
 
         let dags = vec![
             Dag {
-                id: "digest_weekly",
-                name: "digest_weekly",
-                cron: "0 22 * * *",
-                every: "At 22:00",
-                tags: &["digest"],
+                id: "billing_monthly",
+                name: "billing_monthly",
+                cron: billing_cron,
+                every: "At 22:00, on one day of the month",
+                tags: &["billing"],
                 tasks: &["send"],
-                next: next_digest,
+                next: next_billing,
+                start_date: START,
             },
             Dag {
                 id: "mapped_fanout",
                 name: "mapped_fanout",
-                cron: "0 3 * * *",
+                cron: "0 3 * * *".into(),
                 every: "At 03:00",
                 tags: &["fanout"],
                 tasks: &["process"],
                 next: three + Duration::days(1),
+                start_date: START,
+            },
+            Dag {
+                id: "pacific_prices",
+                name: "Pacific prices (LA time)",
+                cron: "30 13 * * *".into(),
+                every: "At 13:30",
+                tags: &["prices"],
+                tasks: &["fetch"],
+                next: pacific_next,
+                // Midnight in Los Angeles, in UTC
+                start_date: "2026-11-01T07:00:00+00:00",
             },
             Dag {
                 id: "reports_ingest",
                 name: "Ingest vendor reports",
-                cron: "0 6 * * *",
+                cron: "0 6 * * *".into(),
                 every: "At 06:00",
                 tags: &["DEMO-101", "reports"],
                 tasks: &["extract", "load_rows"],
                 next: six + Duration::days(1),
+                start_date: START,
             },
             Dag {
                 id: "retry_demo",
                 name: "retry_demo",
-                cron: "*/20 * * * *",
+                cron: "*/20 * * * *".into(),
                 every: "Every 20 minutes",
                 tags: &["retries"],
                 tasks: &["fetch", "publish"],
                 next: twenty + Duration::minutes(40),
+                start_date: START,
             },
             Dag {
                 id: "weather_hourly",
                 name: "weather_hourly",
-                cron: "0 * * * *",
+                cron: "0 * * * *".into(),
                 every: "Every hour",
                 tags: &["weather"],
                 tasks: &["fetch"],
                 next: hour + Duration::hours(1),
+                start_date: START,
             },
         ];
         World { dags, runs, tis }
@@ -276,7 +328,8 @@ impl World {
 
     fn interval(dag: &str) -> Duration {
         match dag {
-            "reports_ingest" | "mapped_fanout" => Duration::days(1),
+            "reports_ingest" | "mapped_fanout" | "pacific_prices" => Duration::days(1),
+            "billing_monthly" => Duration::days(30),
             "retry_demo" => Duration::minutes(20),
             "weather_hourly" => Duration::hours(1),
             _ => Duration::days(7),
@@ -488,7 +541,7 @@ impl Respond for World {
                         ("orientation", json!("LR")),
                         ("params", json!({})),
                         ("render_template_as_native_obj", json!(false)),
-                        ("start_date", json!("2026-10-30T00:00:00+00:00")),
+                        ("start_date", json!(dag.start_date)),
                         ("template_searchpath", Value::Null),
                         ("timezone", json!("UTC")),
                     ] {
@@ -684,9 +737,10 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> MockServer {
     })
 }
 
-/// A config with one instance per name, each on `url`. Its source block maps
-/// the remote DAG folder to `demo/dags`, as `demo/airbud.yaml` does.
-pub fn config(dir: &Path, url: &str, names: &[&str]) -> std::path::PathBuf {
+/// A config with one instance per name, each on `url`, then `extra`. Its
+/// source block maps the remote DAG folder to `demo/dags`, as
+/// `demo/airbud.yaml` does.
+pub fn config(dir: &Path, url: &str, names: &[&str], extra: &str) -> std::path::PathBuf {
     let mut text = String::from("instances:\n");
     for name in names {
         text.push_str(&format!(
@@ -694,6 +748,7 @@ pub fn config(dir: &Path, url: &str, names: &[&str]) -> std::path::PathBuf {
         ));
     }
     text.push_str("hide_tags_matching: '^DEMO-\\d+$'\n");
+    text.push_str(extra);
     let path = dir.join("fixed.yaml");
     std::fs::write(&path, text).unwrap();
     path

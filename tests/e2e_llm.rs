@@ -153,19 +153,6 @@ fn the_schedule_line_names_the_zone_a_dag_zoned_by_its_start_date_fires_in() {
 
 #[test]
 #[ignore]
-fn a_streak_of_successes_is_one_row_in_the_runs_table() {
-    let (mut tui, paste) = spawn("fold");
-    tui.wait_for_runs(WAIT).unwrap();
-    select(&mut tui, "reports_ingest");
-    tui.send("Y").unwrap();
-    tui.wait_for("Copied", WAIT).unwrap();
-
-    let text = pasted(&paste);
-    assert!(text.contains("| success ×"), "{text}");
-}
-
-#[test]
-#[ignore]
 fn y_on_the_broken_file_copies_the_import_error() {
     let (mut tui, paste) = spawn("broken");
     tui.wait_for("broken_dag.py", WAIT).unwrap();

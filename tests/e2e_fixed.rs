@@ -29,11 +29,23 @@ impl Drop for App {
 
 /// The app against a new fake, with one instance per name.
 fn app(name: &str, names: &[&str], cols: u16, rows: u16, env: &[(&str, &str)]) -> App {
+    app_with(name, names, cols, rows, env, "")
+}
+
+/// Like `app`, with `extra` lines at the end of the config.
+fn app_with(
+    name: &str,
+    names: &[&str],
+    cols: u16,
+    rows: u16,
+    env: &[(&str, &str)],
+    extra: &str,
+) -> App {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = fixed_airflow::start(&runtime);
     let dir = std::env::temp_dir().join(format!("airbud-e2e-fixed-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let config = fixed_airflow::config(&dir, &server.uri(), names);
+    let config = fixed_airflow::config(&dir, &server.uri(), names, extra);
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let tui = Tui::spawn(
@@ -820,4 +832,120 @@ fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
     tui.wait_for("Tab boxes", WAIT).unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("⏎ pick", WAIT).unwrap();
+}
+
+/// Opens the Schedule tab's Daily view and waits for its loads.
+fn open_daily(tui: &mut Tui) {
+    tui.wait_for("failing now", WAIT).unwrap();
+    tui.send("2").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Daily", WAIT).unwrap();
+    tui.wait_gone("loading…", WAIT).unwrap();
+}
+
+/// Waits until the Daily row of `dag_id` passes `done`. A row shows `missed`
+/// before its DAG's first run and time zone arrive, so the checks wait.
+fn wait_for_daily_row(tui: &mut Tui, dag_id: &str, done: impl Fn(&str) -> bool) {
+    let needle = format!("│ {dag_id} ");
+    tui.wait_until_text(WAIT, |screen| {
+        screen
+            .lines()
+            .find(|l| l.contains(&needle))
+            .is_some_and(|r| !r.contains('…') && done(r))
+    })
+    .unwrap();
+}
+
+#[test]
+fn week_shows_planted_cases() {
+    let mut app = spawn("week", 140, 40);
+    let tui = &mut app.tui;
+    open_daily(tui);
+    // Three hours of weather_hourly are missing on one day
+    tui.wait_for("21 ○3", WAIT).unwrap();
+    // reports_ingest's newest run failed; its zone has to load first
+    tui.wait_for("06:00 ✗", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(screen.contains("✓ ran on time"), "{screen}");
+    assert!(screen.contains("Tab timeline"), "{screen}");
+    tui.send("Tab").unwrap();
+    tui.wait_for("Schedule · Today", WAIT).unwrap();
+}
+
+#[test]
+fn week_expects_nothing_before_a_dags_first_run() {
+    let mut app = spawn("week-first-run", 140, 40);
+    let tui = &mut app.tui;
+    open_daily(tui);
+    // reports_ingest's first run was 6 days back, and the view shows 8 days
+    wait_for_daily_row(tui, "reports_ingest", |row| {
+        row.contains("06:00 ✓")
+            && row.contains('·')
+            && !row.contains('○')
+            && !row.contains("missed")
+    });
+}
+
+#[test]
+fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
+    use chrono::TimeZone;
+    let mut app = spawn("week-zone", 140, 40);
+    let tui = &mut app.tui;
+    open_daily(tui);
+    // pacific_prices fires at 13:30 in Los Angeles, and Airflow reports its zone as UTC
+    let fire = |now: chrono::DateTime<chrono::Utc>| {
+        let la = chrono_tz::America::Los_Angeles;
+        la.from_local_datetime(
+            &now.with_timezone(&la)
+                .date_naive()
+                .and_hms_opt(13, 30, 0)
+                .unwrap(),
+        )
+        .earliest()
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .format("%H:%M")
+        .to_string()
+    };
+    wait_for_daily_row(tui, "pacific_prices", |row| {
+        row.contains(&fire(chrono::Utc::now()))
+            && !row.contains("missed")
+            && !row.contains('~')
+            && !row.contains('?')
+    });
+}
+
+/// The toast appears before the clipboard command has finished writing.
+fn pasted(paste: &Path) -> String {
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(paste)
+            && !text.is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(300));
+            return std::fs::read_to_string(paste).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("nothing was pasted to {}", paste.display());
+}
+
+#[test]
+fn a_streak_of_successes_is_one_row_in_the_runs_table() {
+    let paste = std::env::temp_dir().join(format!(
+        "airbud-e2e-fixed-fold-paste-{}.md",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&paste);
+    let clipboard = format!("clipboard_command: \"sh -c 'cat > {}'\"\n", paste.display());
+    let mut app = app_with("fold", &["fixed"], 140, 40, &[], &clipboard);
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.select_dag("reports_ingest", WAIT).unwrap();
+    tui.send("Y").unwrap();
+    tui.wait_for("Copied", WAIT).unwrap();
+    let text = pasted(&paste);
+    let _ = std::fs::remove_file(&paste);
+    // Five passing runs before the failed one fold into one row
+    assert!(text.contains("| success ×5"), "{text}");
 }
