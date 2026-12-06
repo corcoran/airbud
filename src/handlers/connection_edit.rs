@@ -1449,13 +1449,13 @@ mod tests {
                     sent_save(),
                     ItemWrite::Saved,
                     saved,
-                    "saving connection write_c",
+                    "Saving connection write_c",
                 ),
                 (
                     sent_delete(3),
                     ItemWrite::Deleted,
                     deleted,
-                    "deleting connection write_c",
+                    "Deleting connection write_c",
                 ),
             ] {
                 let case = format!("{stop:?} {write:?}");
@@ -1489,7 +1489,7 @@ mod tests {
             "edits kept"
         );
         assert!(m.ui.toasts.is_empty());
-        assert_eq!(what(&m), ["adding connection write_new"]);
+        assert_eq!(what(&m), ["Adding connection write_new"]);
         assert!(list_reloads(&m).is_empty());
         assert!(!m.instances[0].write_in_flight);
 
@@ -1537,7 +1537,7 @@ mod tests {
             assert_eq!(m.ui.dialog, None, "{fail:?}");
             assert_eq!(toasts(&m), error(text), "{fail:?}");
             assert_eq!(list_reloads(&m), if reloads { vec![0] } else { vec![] });
-            assert_eq!(what(&m), ["saving connection write_c"], "{fail:?}");
+            assert_eq!(what(&m), ["Saving connection write_c"], "{fail:?}");
             assert!(!m.instances[0].write_in_flight, "{fail:?}");
             assert!(refreshes(&m).is_empty(), "{fail:?}: not a DAG");
             assert_eq!(m.instances[0].banner, None, "{fail:?}");
@@ -1557,7 +1557,7 @@ mod tests {
         assert_eq!(d.error.as_deref(), Some(detail));
         assert_eq!(d.host.text(), "db.example2", "edits kept");
         assert!(m.ui.toasts.is_empty());
-        assert_eq!(what(&m), ["saving connection write_c"]);
+        assert_eq!(what(&m), ["Saving connection write_c"]);
         assert!(!m.instances[0].write_in_flight);
 
         let mut m = sent_save();
@@ -1572,7 +1572,7 @@ mod tests {
         let mut m = sent_delete(3);
         answer_failed(&mut m, delete_key, ClientError::Forbidden);
         assert_eq!(m.ui.dialog, None);
-        assert_eq!(what(&m), ["deleting connection write_c"]);
+        assert_eq!(what(&m), ["Deleting connection write_c"]);
         assert!(!m.instances[0].write_in_flight);
     }
 

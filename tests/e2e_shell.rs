@@ -215,9 +215,9 @@ fn bang_shows_the_errors_and_clears_the_count() {
         screen.contains("alpha") && screen.contains("beta"),
         "{screen}"
     );
-    assert!(screen.contains("can't reach Airflow"), "{screen}");
+    assert!(screen.contains("Can't reach Airflow"), "{screen}");
     assert_eq!(
-        tui.fg_at("can't reach Airflow"),
+        tui.fg_at("Can't reach Airflow"),
         Some(vt100::Color::Idx(3)),
         "{screen}"
     );
@@ -292,7 +292,7 @@ fn a_long_instance_name_at_62_columns_gets_the_number_tabs() {
 }
 
 #[test]
-fn a_long_instance_name_is_cut_on_the_errors_page_at_80_columns() {
+fn a_long_instance_name_is_cut_to_a_quarter_of_the_errors_page() {
     let dir = std::env::temp_dir().join(format!(
         "airbud-e2e-errors-longname-{}-{}",
         std::process::id(),
@@ -312,10 +312,18 @@ fn a_long_instance_name_is_cut_on_the_errors_page_at_80_columns() {
     let screen = tui.screen();
     let line = screen
         .lines()
-        .find(|l| l.contains("analytics_platf…"))
+        .find(|l| l.contains("analytics_platform…"))
         .unwrap_or_else(|| panic!("{screen}"));
-    assert!(line.contains("the instance check"), "{screen}");
-    assert!(line.contains("can't reach Airflow"), "{screen}");
+    assert!(line.contains("Instance check"), "{screen}");
+    assert!(line.contains("Can't reach Airflow"), "{screen}");
+    assert!(screen.contains("instance             request"), "{screen}");
+    drop(tui);
+    let mut tui = spawn_with(&config.to_string_lossy(), 140, 24);
+    tui.wait_for("1 error", WAIT).unwrap();
+    tui.send("!").unwrap();
+    tui.wait_for("┌ Errors ", WAIT).unwrap();
+    tui.wait_for("analytics_platform_eu_west_1_st…  Instance check", WAIT)
+        .unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -353,7 +361,7 @@ fn the_debug_log_names_the_instance_of_a_failed_check() {
         text.lines()
             .any(|l| l.split_once(' ').is_some_and(|(at, rest)| {
                 chrono::DateTime::parse_from_rfc3339(at).is_ok()
-                    && rest == "failed: alpha: the instance check: can't reach Airflow"
+                    && rest == "failed: alpha: Instance check: can't reach Airflow"
             })),
         "{text}"
     );

@@ -700,10 +700,10 @@ mod tests {
     #[test]
     fn a_failed_gather_toasts_and_is_recorded() {
         let keys = [
-            (RequestKey::ForLlm("d".into()), "the LLM summary of d"),
+            (RequestKey::ForLlm("d".into()), "d LLM summary"),
             (
                 RequestKey::BrokenFileForLlm("/x/broken.py".into()),
-                "the LLM summary of /x/broken.py",
+                "/x/broken.py LLM summary",
             ),
         ];
         for (request, what) in keys {

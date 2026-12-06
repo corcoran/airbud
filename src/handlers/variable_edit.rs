@@ -751,7 +751,7 @@ mod tests {
         );
         assert_eq!(list_reloads(&m), [0]);
         assert_eq!(m.errors.entries().len(), 1);
-        assert_eq!(m.errors.entries()[0].what.text, "loading variable write_a");
+        assert_eq!(m.errors.entries()[0].what.text, "Variable write_a query");
 
         let mut m = on_variables(false, false);
         open_edit(&mut m);
@@ -1187,13 +1187,13 @@ mod tests {
                     sent_save(),
                     ItemWrite::Saved,
                     saved,
-                    "saving variable write_a",
+                    "Saving variable write_a",
                 ),
                 (
                     sent_delete(0),
                     ItemWrite::Deleted,
                     deleted,
-                    "deleting variable write_a",
+                    "Deleting variable write_a",
                 ),
             ] {
                 let case = format!("{stop:?} {write:?}");
@@ -1234,7 +1234,7 @@ mod tests {
             assert_eq!(m.ui.dialog, None, "{fail:?}");
             assert_eq!(toasts(&m), error(text), "{fail:?}");
             assert_eq!(list_reloads(&m), if reloads { vec![0] } else { vec![] });
-            assert_eq!(what(&m), ["saving variable write_a"], "{fail:?}");
+            assert_eq!(what(&m), ["Saving variable write_a"], "{fail:?}");
             assert!(!m.instances[0].write_in_flight, "{fail:?}");
             assert!(refreshes(&m).is_empty(), "{fail:?}: not a DAG");
             assert_eq!(m.instances[0].banner, None, "{fail:?}");
@@ -1254,7 +1254,7 @@ mod tests {
         assert_eq!(d.error.as_deref(), Some(detail));
         assert_eq!(d.value.text(), "12", "edits kept");
         assert!(m.ui.toasts.is_empty());
-        assert_eq!(what(&m), ["saving variable write_a"]);
+        assert_eq!(what(&m), ["Saving variable write_a"]);
         assert!(list_reloads(&m).is_empty());
         assert!(!m.instances[0].write_in_flight);
 
@@ -1270,7 +1270,7 @@ mod tests {
         let mut m = sent_delete(0);
         answer_failed(&mut m, delete_key, ClientError::Forbidden);
         assert_eq!(m.ui.dialog, None);
-        assert_eq!(what(&m), ["deleting variable write_a"]);
+        assert_eq!(what(&m), ["Deleting variable write_a"]);
         assert!(!m.instances[0].write_in_flight);
     }
 

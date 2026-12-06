@@ -19,8 +19,9 @@ const MARK: usize = 2;
 /// `HH:MM:SS` and two spaces.
 const TIME: usize = 10;
 const GAP: usize = 2;
-/// The instance column is never wider than this. A longer name is cut.
-const INSTANCE_MAX: usize = 16;
+/// The instance column is never wider than this, or than a quarter of the
+/// page. A longer name is cut.
+const INSTANCE_MAX: usize = 32;
 
 /// The page, filling `area` (the inside of the main box). It scrolls when it is taller than the room.
 pub fn render(f: &mut Frame, area: Rect, model: &Model) {
@@ -63,7 +64,10 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         .map(|i| i.name.chars().count())
         .max()
         .unwrap_or(0)
-        .clamp("instance".len(), INSTANCE_MAX);
+        .clamp(
+            "instance".len(),
+            INSTANCE_MAX.min(width / 4).max("instance".len()),
+        );
     let fixed = MARK + TIME + instance_w + GAP;
     let rest = width.saturating_sub(fixed + GAP);
     let widest_what = entries
@@ -71,14 +75,14 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         .map(|e| e.what.text.chars().count())
         .max()
         .unwrap_or(0)
-        .max("what".len());
+        .max("request".len());
     let widest_why = entries.iter().map(why_width).max().unwrap_or(0);
     let what_w = widest_what.min(rest.saturating_sub(widest_why).max(rest / 2));
     let why_w = rest.saturating_sub(what_w);
 
     let header = format!(
         "{:MARK$}{:<TIME$}{:<instance_w$}{:GAP$}{:<what_w$}{:GAP$}why",
-        "", "when", "instance", "", "what", ""
+        "", "when", "instance", "", "request", ""
     );
     f.render_widget(
         Paragraph::new(Line::styled(cut(&header, width), theme::SECONDARY)),
@@ -152,8 +156,13 @@ fn row(
         theme::TOAST_ERROR
     };
     let suffix_w = suffix.chars().count();
+    let mut why = e.why.chars();
+    let why: String = why
+        .next()
+        .map(|c| c.to_uppercase().chain(why).collect())
+        .unwrap_or_default();
     spans.push(Span::styled(
-        cut(&e.why, why_w.saturating_sub(suffix_w)),
+        cut(&why, why_w.saturating_sub(suffix_w)),
         why_style,
     ));
     if suffix_w <= why_w {
@@ -162,19 +171,25 @@ fn row(
     Line::from(spans)
 }
 
-/// `text` with the DAG id in bold, when the cut left it whole. The DAG id
-/// always ends the text, and may also appear earlier in it.
+/// `text` with the DAG id in bold where it starts or ends the text, when the
+/// cut left it whole.
 fn what_spans(text: &str, dag_id: Option<&str>) -> Vec<Span<'static>> {
-    let Some((before, id)) = dag_id.and_then(|id| text.strip_suffix(id).map(|b| (b, id))) else {
-        return vec![Span::raw(text.to_string())];
-    };
-    vec![
-        Span::raw(before.to_string()),
+    let bold = |id: &str| {
         Span::styled(
             id.to_string(),
             Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ]
+        )
+    };
+    let Some(id) = dag_id else {
+        return vec![Span::raw(text.to_string())];
+    };
+    if let Some(after) = text.strip_prefix(id) {
+        return vec![bold(id), Span::raw(after.to_string())];
+    }
+    if let Some(before) = text.strip_suffix(id) {
+        return vec![Span::raw(before.to_string()), bold(id)];
+    }
+    vec![Span::raw(text.to_string())]
 }
 
 #[cfg(test)]
@@ -228,7 +243,7 @@ mod tests {
         m.errors.record(
             at(1),
             0,
-            what("the DAG list", None),
+            what("DAG list query", None),
             "HTTP 500".into(),
             false,
         );
@@ -237,7 +252,7 @@ mod tests {
             m.errors.record(
                 at(secs),
                 1,
-                what("the runs of reports_ingest", Some("reports_ingest")),
+                what("reports_ingest runs query", Some("reports_ingest")),
                 "timed out after 30 s".into(),
                 true,
             );
@@ -248,7 +263,7 @@ mod tests {
         let (header, _, header_row) = cell(&buffer, "instance");
         assert_eq!(header.fg, theme::SECONDARY.fg, "{out}");
         let (_, _, newest) = cell(&buffer, "reports_ingest");
-        let (_, _, older) = cell(&buffer, "the DAG list");
+        let (_, _, older) = cell(&buffer, "DAG list query");
         assert!(header_row < newest && newest < older, "{out}");
 
         let (time, ..) = cell(&buffer, "10:00:04");
@@ -259,9 +274,9 @@ mod tests {
         assert_ne!(dev.fg, Some(Color::Red), "{out}");
         let (id, ..) = cell(&buffer, "reports_ingest");
         assert!(id.add_modifier.contains(Modifier::BOLD), "{out}");
-        let (plain, ..) = cell(&buffer, "the runs of");
+        let (plain, ..) = cell(&buffer, "runs query");
         assert!(!plain.add_modifier.contains(Modifier::BOLD), "{out}");
-        let (timeout, ..) = cell(&buffer, "timed out");
+        let (timeout, ..) = cell(&buffer, "Timed out");
         assert_eq!(timeout.fg, Some(Color::Yellow), "{out}");
         let (http, ..) = cell(&buffer, "HTTP 500");
         assert_eq!(http.fg, theme::TOAST_ERROR.fg, "{out}");
@@ -311,17 +326,21 @@ mod tests {
         m.errors.record(
             at(1),
             1,
-            what("the runs of reports_ingest", Some("reports_ingest")),
+            what("reports_ingest runs query", Some("reports_ingest")),
             "HTTP 500".into(),
             false,
         );
         let buffer = render_to_buffer(80, 8, |f| render(f, f.area(), &m));
         let out = render_to_string(80, 8, |f| render(f, f.area(), &m));
-        let line = out.lines().find(|l| l.contains("the runs of")).unwrap();
-        assert!(line.contains("the runs of reports_ingest"), "{out}");
+        let line = out.lines().find(|l| l.contains("runs query")).unwrap();
+        assert!(line.contains("reports_ingest runs query"), "{out}");
         assert!(line.contains("HTTP 500"), "{out}");
-        let kept: String = LONG.chars().take(15).collect();
-        assert!(line.contains(&format!("{kept}…  the runs")), "{out}");
+        // A quarter of the 76 columns inside the page
+        let kept: String = LONG.chars().take(18).collect();
+        assert!(
+            line.contains(&format!("{kept}…  reports_ingest runs")),
+            "{out}"
+        );
         let (id, ..) = cell(&buffer, "reports_ingest");
         assert!(id.add_modifier.contains(Modifier::BOLD), "{out}");
     }
@@ -332,7 +351,38 @@ mod tests {
         m.errors
             .record(at(1), 0, what("Today", None), "HTTP 500".into(), false);
         let out = render_to_string(80, 8, |f| render(f, f.area(), &m));
-        assert!(out.contains("when      instance  what"), "{out}");
+        assert!(out.contains("when      instance  request"), "{out}");
+    }
+
+    #[test]
+    fn a_wide_page_shows_an_instance_name_of_up_to_32_columns_in_full() {
+        let name = "staging-electivire-airflow";
+        let yaml = format!(
+            "instances:\n  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n"
+        );
+        let config = Config::from_yaml(&yaml, &|_| None).unwrap();
+        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        m.errors.record(
+            at(1),
+            0,
+            what("DAG list query", None),
+            "HTTP 500".into(),
+            false,
+        );
+        let out = render_to_string(120, 8, |f| render(f, f.area(), &m));
+        assert!(out.contains(&format!("{name}  DAG list query")), "{out}");
+
+        let mut m = with_long_instance();
+        m.errors.record(
+            at(1),
+            1,
+            what("DAG list query", None),
+            "HTTP 500".into(),
+            false,
+        );
+        let out = render_to_string(160, 8, |f| render(f, f.area(), &m));
+        let kept: String = LONG.chars().take(31).collect();
+        assert!(out.contains(&format!("{kept}…  DAG list query")), "{out}");
     }
 
     #[test]
@@ -353,6 +403,29 @@ mod tests {
         assert!(id.add_modifier.contains(Modifier::BOLD));
         let cut = what_spans("the log of try 1 of etl in e…", Some("etl"));
         assert_eq!(cut.len(), 1, "a cut line bolds nothing: {cut:?}");
+    }
+
+    #[test]
+    fn the_dag_id_is_bold_where_it_starts_the_line() {
+        let spans = what_spans("weather.load try 1 log query", Some("weather"));
+        assert_eq!(spans[0].content, "weather");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[1].content, ".load try 1 log query");
+        assert!(!spans[1].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn the_why_starts_with_a_capital() {
+        let mut m = model();
+        m.errors.record(
+            at(1),
+            0,
+            what("DAG list query", None),
+            "timed out after 30 s".into(),
+            true,
+        );
+        let out = render_to_string(100, 8, |f| render(f, f.area(), &m));
+        assert!(out.contains("Timed out after 30 s"), "{out}");
     }
 
     #[test]

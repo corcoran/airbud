@@ -109,7 +109,7 @@ pub fn note_failure(
     model
         .ui
         .toasts
-        .push(Toast::error(format!("Couldn't load {text}{place}: {why}.")));
+        .push(Toast::error(format!("{text} failed{place}: {why}.")));
 }
 
 /// Records a failed write and always toasts `text`. A write is something the
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the event log of d: timed out after 30 s."
+            "d event log query failed: timed out after 30 s."
         );
         assert_eq!(m.ui.toasts[0].kind, ToastKind::Error);
         assert_eq!(m.errors.entries().len(), 1);
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the DAG list: timed out after 30 s."
+            "DAG list query failed: timed out after 30 s."
         );
         m.now += TOAST_AGAIN_AFTER;
         fail(&mut m, 0, RequestKey::RefreshDagList, false);
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the DAG list on b: timed out after 30 s."
+            "DAG list query failed on b: timed out after 30 s."
         );
     }
 
@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the import errors: timed out after 30 s."
+            "DAG file parse errors query failed: timed out after 30 s."
         );
     }
 
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the runs of d: timed out after 30 s."
+            "d runs query failed: timed out after 30 s."
         );
         for _ in 0..10 {
             m.now += Duration::seconds(15);
@@ -530,7 +530,7 @@ mod tests {
         assert!(
             m.ui.toasts
                 .iter()
-                .all(|t| !t.message.starts_with("Couldn't load the runs")),
+                .all(|t| !t.message.starts_with("d runs query failed")),
             "{:?}",
             m.ui.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
         );
@@ -599,7 +599,7 @@ mod tests {
         fail(&mut m, 1, event_log(), false);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load the event log of d on b: timed out after 30 s."
+            "d event log query failed on b: timed out after 30 s."
         );
         assert_eq!(m.errors.entries()[0].instance, 1);
     }
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Couldn't load Today: timed out after 30 s."
+            "Today view query failed: timed out after 30 s."
         );
     }
 
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Still waiting on Airflow for the event log of d…"
+            "Still waiting on Airflow for d event log query…"
         );
         assert_eq!(m.ui.toasts[0].kind, ToastKind::Info);
         assert!(m.errors.entries().is_empty(), "slow is not an error");
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 1);
         assert_eq!(
             m.ui.toasts[0].message,
-            "Still waiting on Airflow for the details of d…"
+            "Still waiting on Airflow for d details query…"
         );
     }
 
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(m.ui.toasts.len(), 2);
         assert_eq!(
             m.ui.toasts[1].message,
-            "Still waiting on Airflow for the event log of d on b…"
+            "Still waiting on Airflow for d event log query on b…"
         );
     }
 
@@ -717,7 +717,7 @@ mod tests {
         let [entry] = m.errors.entries() else {
             panic!("one entry")
         };
-        assert_eq!(entry.what.text, "the instance check");
+        assert_eq!(entry.what.text, "Instance check");
         assert_eq!(entry.why, "can't reach Airflow");
         assert!(entry.transient);
         assert_eq!(entry.count, 2);

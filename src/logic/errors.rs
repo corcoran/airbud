@@ -25,20 +25,21 @@ fn of_dag(dag_id: &str, text: String) -> What {
     }
 }
 
-fn task_in_dag(k: &TiKey) -> String {
-    format!("{} in {}", k.task_id, k.dag_id)
+/// `dag.task`, the start of a task request's name.
+fn dag_task(k: &TiKey) -> String {
+    format!("{}.{}", k.dag_id, k.task_id)
 }
 
 fn of_task(k: &TiKey, noun: &str) -> What {
-    of_dag(&k.dag_id, format!("{noun} of {}", task_in_dag(k)))
+    of_dag(&k.dag_id, format!("{} {noun} query", dag_task(k)))
 }
 
 /// Names a variable or connection write, also one stopped before it was sent.
 pub fn item_write(item: Item, write: ItemWrite, key: &str) -> What {
     let verb = match write {
-        ItemWrite::Added => "adding",
-        ItemWrite::Saved => "saving",
-        ItemWrite::Deleted => "deleting",
+        ItemWrite::Added => "Adding",
+        ItemWrite::Saved => "Saving",
+        ItemWrite::Deleted => "Deleting",
     };
     let noun = match item {
         Item::Variable => "variable",
@@ -49,33 +50,27 @@ pub fn item_write(item: Item, write: ItemWrite, key: &str) -> What {
 
 pub fn describe(key: &RequestKey) -> What {
     match key {
-        RequestKey::Check => plain("the instance check"),
-        RequestKey::RefreshDagList => plain("the DAG list"),
-        RequestKey::DagDetails(d) => of_dag(d, format!("the details of {d}")),
-        RequestKey::Runs { dag_id: d, .. } => of_dag(d, format!("the runs of {d}")),
-        RequestKey::GridTis { dag_id: d, .. } => of_dag(d, format!("the task grid of {d}")),
-        RequestKey::Ti(k) => of_task(k, "the task instance"),
-        RequestKey::Mapped(k) => of_task(k, "the mapped tasks"),
-        RequestKey::Tries(k) => of_task(k, "the tries"),
-        RequestKey::Deps(k) => of_task(k, "the blockers"),
-        RequestKey::Xcom(k) => of_task(k, "the XCom values"),
-        RequestKey::XcomValue(k, key) => of_dag(
-            &k.dag_id,
-            format!("the XCom value {key} of {}", task_in_dag(k)),
-        ),
-        RequestKey::EventLog(d) => of_dag(d, format!("the event log of {d}")),
-        RequestKey::DagWarnings(d) => of_dag(d, format!("the warnings of {d}")),
-        RequestKey::Log(k, n) => of_dag(
-            &k.dag_id,
-            format!("the log of try {n} of {}", task_in_dag(k)),
-        ),
-        RequestKey::Source { dag_id: d, .. } => of_dag(d, format!("the source of {d}")),
-        RequestKey::Today { .. } => plain("Today"),
-        RequestKey::WeekRuns { .. } => plain("the daily view"),
-        RequestKey::WeekChanges => plain("the daily view's latest runs"),
-        RequestKey::DayCounts { dag_id: d, .. } => of_dag(d, format!("the day counts of {d}")),
-        RequestKey::Variables => plain("the variables"),
-        RequestKey::Variable(k) => plain(&format!("loading variable {k}")),
+        RequestKey::Check => plain("Instance check"),
+        RequestKey::RefreshDagList => plain("DAG list query"),
+        RequestKey::DagDetails(d) => of_dag(d, format!("{d} details query")),
+        RequestKey::Runs { dag_id: d, .. } => of_dag(d, format!("{d} runs query")),
+        RequestKey::GridTis { dag_id: d, .. } => of_dag(d, format!("{d} task grid query")),
+        RequestKey::Ti(k) => of_task(k, "task instance"),
+        RequestKey::Mapped(k) => of_task(k, "mapped instances"),
+        RequestKey::Tries(k) => of_task(k, "tries"),
+        RequestKey::Deps(k) => of_task(k, "dependencies"),
+        RequestKey::Xcom(k) => of_task(k, "XCom list"),
+        RequestKey::XcomValue(k, key) => of_task(k, &format!("XCom {key}")),
+        RequestKey::EventLog(d) => of_dag(d, format!("{d} event log query")),
+        RequestKey::DagWarnings(d) => of_dag(d, format!("{d} warnings query")),
+        RequestKey::Log(k, n) => of_task(k, &format!("try {n} log")),
+        RequestKey::Source { dag_id: d, .. } => of_dag(d, format!("{d} source query")),
+        RequestKey::Today { .. } => plain("Today view query"),
+        RequestKey::WeekRuns { .. } => plain("Daily view runs query"),
+        RequestKey::WeekChanges => plain("Daily view latest runs query"),
+        RequestKey::DayCounts { dag_id: d, .. } => of_dag(d, format!("{d} day counts query")),
+        RequestKey::Variables => plain("Variable list query"),
+        RequestKey::Variable(k) => plain(&format!("Variable {k} query")),
         RequestKey::AddVariable { variable } => {
             item_write(Item::Variable, ItemWrite::Added, &variable.key)
         }
@@ -96,49 +91,41 @@ pub fn describe(key: &RequestKey) -> What {
         RequestKey::DeleteConnection { opened } => {
             item_write(Item::Connection, ItemWrite::Deleted, &opened.connection_id)
         }
-        RequestKey::Connections => plain("the connections"),
-        RequestKey::Connection(id) => plain(&format!("the connection {id}")),
-        RequestKey::WebLogin => plain("the web login"),
+        RequestKey::Connections => plain("Connection list query"),
+        RequestKey::Connection(id) => plain(&format!("Connection {id} query")),
+        RequestKey::WebLogin => plain("MWAA web login"),
         RequestKey::SetPaused { dag_id: d, paused } => of_dag(
             d,
-            format!("{} {d}", if *paused { "pausing" } else { "unpausing" }),
+            format!("{} {d}", if *paused { "Pausing" } else { "Unpausing" }),
         ),
-        RequestKey::Trigger { dag_id: d, .. } => of_dag(d, format!("triggering {d}")),
+        RequestKey::Trigger { dag_id: d, .. } => of_dag(d, format!("Triggering {d}")),
         RequestKey::Clear { dag_id: d, clear } => match &clear.task_id {
-            Some(t) => of_dag(d, format!("clearing {t} in {d}")),
-            None => of_dag(d, format!("clearing a run of {d}")),
+            Some(t) => of_dag(d, format!("Clearing {t} in {d}")),
+            None => of_dag(d, format!("Clearing a run of {d}")),
         },
-        RequestKey::ClearPreview { dag_id: d, .. } => {
-            of_dag(d, format!("the clear preview for {d}"))
-        }
+        RequestKey::ClearPreview { dag_id: d, .. } => of_dag(d, format!("{d} clear preview")),
         RequestKey::MarkTask { dag_id: d, mark } => match mark.map_index {
-            Some(i) => of_dag(d, format!("marking {} [{i}] in {d}", mark.task_id)),
-            None => of_dag(d, format!("marking {} in {d}", mark.task_id)),
+            Some(i) => of_dag(d, format!("Marking {} [{i}] in {d}", mark.task_id)),
+            None => of_dag(d, format!("Marking {} in {d}", mark.task_id)),
         },
         RequestKey::MarkRun {
             dag_id: d, run_id, ..
-        } => of_dag(d, format!("marking the run {run_id} of {d}")),
-        RequestKey::MarkPreview { dag_id: d, .. } => of_dag(d, format!("the mark preview for {d}")),
+        } => of_dag(d, format!("Marking the run {run_id} of {d}")),
+        RequestKey::MarkPreview { dag_id: d, .. } => of_dag(d, format!("{d} mark preview")),
         RequestKey::Run {
             dag_id: d, run_id, ..
-        } => of_dag(d, format!("the run {run_id} of {d}")),
-        RequestKey::FirstRun(d) => of_dag(d, format!("the first run of {d}")),
+        } => of_dag(d, format!("{d} run {run_id} query")),
+        RequestKey::FirstRun(d) => of_dag(d, format!("{d} first run query")),
         RequestKey::FailedTask {
             dag_id: d, run_id, ..
-        } => of_dag(d, format!("the failed task of run {run_id} of {d}")),
-        RequestKey::FailureError(k, n) => of_dag(
-            &k.dag_id,
-            format!("the error of try {n} of {}", task_in_dag(k)),
-        ),
-        RequestKey::TaskError(k, n) => of_dag(
-            &k.dag_id,
-            format!("the log of try {n} of {}", task_in_dag(k)),
-        ),
-        RequestKey::ForLlm(d) => of_dag(d, format!("the LLM summary of {d}")),
-        RequestKey::BrokenFileForLlm(f) => plain(&format!("the LLM summary of {f}")),
-        RequestKey::ImportErrors => plain("the import errors"),
-        RequestKey::DagRuns => plain("the recent runs"),
-        RequestKey::Failures24h => plain("the failures of the last 24 hours"),
+        } => of_dag(d, format!("{d} run {run_id} failed task query")),
+        RequestKey::FailureError(k, n) => of_task(k, &format!("try {n} error")),
+        RequestKey::TaskError(k, n) => of_task(k, &format!("try {n} log")),
+        RequestKey::ForLlm(d) => of_dag(d, format!("{d} LLM summary")),
+        RequestKey::BrokenFileForLlm(f) => plain(&format!("{f} LLM summary")),
+        RequestKey::ImportErrors => plain("DAG file parse errors query"),
+        RequestKey::DagRuns => plain("Recent runs query"),
+        RequestKey::Failures24h => plain("24 h failures query"),
     }
 }
 
@@ -225,15 +212,15 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
         let d = || Some("d".to_string());
         let cases: Vec<(RequestKey, &str, Option<String>)> = vec![
-            (RequestKey::Check, "the instance check", None),
-            (RequestKey::RefreshDagList, "the DAG list", None),
-            (RequestKey::DagDetails("d".into()), "the details of d", d()),
+            (RequestKey::Check, "Instance check", None),
+            (RequestKey::RefreshDagList, "DAG list query", None),
+            (RequestKey::DagDetails("d".into()), "d details query", d()),
             (
                 RequestKey::Runs {
                     dag_id: "d".into(),
                     before: None,
                 },
-                "the runs of d",
+                "d runs query",
                 d(),
             ),
             (
@@ -241,32 +228,28 @@ mod tests {
                     dag_id: "d".into(),
                     run_ids: vec![],
                 },
-                "the task grid of d",
+                "d task grid query",
                 d(),
             ),
-            (RequestKey::Ti(ti()), "the task instance of t in d", d()),
-            (RequestKey::Mapped(ti()), "the mapped tasks of t in d", d()),
-            (RequestKey::Tries(ti()), "the tries of t in d", d()),
-            (RequestKey::Deps(ti()), "the blockers of t in d", d()),
-            (RequestKey::Xcom(ti()), "the XCom values of t in d", d()),
+            (RequestKey::Ti(ti()), "d.t task instance query", d()),
+            (RequestKey::Mapped(ti()), "d.t mapped instances query", d()),
+            (RequestKey::Tries(ti()), "d.t tries query", d()),
+            (RequestKey::Deps(ti()), "d.t dependencies query", d()),
+            (RequestKey::Xcom(ti()), "d.t XCom list query", d()),
             (
                 RequestKey::XcomValue(ti(), "k".into()),
-                "the XCom value k of t in d",
+                "d.t XCom k query",
                 d(),
             ),
-            (RequestKey::EventLog("d".into()), "the event log of d", d()),
-            (
-                RequestKey::DagWarnings("d".into()),
-                "the warnings of d",
-                d(),
-            ),
-            (RequestKey::Log(ti(), 2), "the log of try 2 of t in d", d()),
+            (RequestKey::EventLog("d".into()), "d event log query", d()),
+            (RequestKey::DagWarnings("d".into()), "d warnings query", d()),
+            (RequestKey::Log(ti(), 2), "d.t try 2 log query", d()),
             (
                 RequestKey::Source {
                     dag_id: "d".into(),
                     file_token: "x".into(),
                 },
-                "the source of d",
+                "d source query",
                 d(),
             ),
             (
@@ -276,7 +259,7 @@ mod tests {
                     band_dag_ids: vec![],
                     full: true,
                 },
-                "Today",
+                "Today view query",
                 None,
             ),
             (
@@ -285,7 +268,7 @@ mod tests {
                     from: now,
                     to: now,
                 },
-                "the daily view",
+                "Daily view runs query",
                 None,
             ),
             (
@@ -294,19 +277,28 @@ mod tests {
                     day: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
                     zone: chrono_tz::UTC,
                 },
-                "the day counts of d",
+                "d day counts query",
                 d(),
             ),
-            (RequestKey::Variables, "the variables", None),
-            (RequestKey::Connections, "the connections", None),
-            (RequestKey::Connection("c".into()), "the connection c", None),
-            (RequestKey::WebLogin, "the web login", None),
+            (
+                RequestKey::WeekChanges,
+                "Daily view latest runs query",
+                None,
+            ),
+            (RequestKey::Variables, "Variable list query", None),
+            (RequestKey::Connections, "Connection list query", None),
+            (
+                RequestKey::Connection("c".into()),
+                "Connection c query",
+                None,
+            ),
+            (RequestKey::WebLogin, "MWAA web login", None),
             (
                 RequestKey::SetPaused {
                     dag_id: "d".into(),
                     paused: true,
                 },
-                "pausing d",
+                "Pausing d",
                 d(),
             ),
             (
@@ -314,7 +306,7 @@ mod tests {
                     dag_id: "d".into(),
                     paused: false,
                 },
-                "unpausing d",
+                "Unpausing d",
                 d(),
             ),
             (
@@ -322,7 +314,7 @@ mod tests {
                     dag_id: "d".into(),
                     body: String::new(),
                 },
-                "triggering d",
+                "Triggering d",
                 d(),
             ),
             (
@@ -330,7 +322,7 @@ mod tests {
                     dag_id: "d".into(),
                     clear: clear(Some("t")),
                 },
-                "clearing t in d",
+                "Clearing t in d",
                 d(),
             ),
             (
@@ -338,7 +330,7 @@ mod tests {
                     dag_id: "d".into(),
                     clear: clear(None),
                 },
-                "clearing a run of d",
+                "Clearing a run of d",
                 d(),
             ),
             (
@@ -346,7 +338,7 @@ mod tests {
                     dag_id: "d".into(),
                     clear: clear(None),
                 },
-                "the clear preview for d",
+                "d clear preview",
                 d(),
             ),
             (
@@ -354,7 +346,7 @@ mod tests {
                     dag_id: "d".into(),
                     mark: mark(None),
                 },
-                "marking t in d",
+                "Marking t in d",
                 d(),
             ),
             (
@@ -362,7 +354,7 @@ mod tests {
                     dag_id: "d".into(),
                     mark: mark(Some(3)),
                 },
-                "marking t [3] in d",
+                "Marking t [3] in d",
                 d(),
             ),
             (
@@ -371,7 +363,7 @@ mod tests {
                     run_id: "r".into(),
                     state: crate::airflow::client::MarkState::Success,
                 },
-                "marking the run r of d",
+                "Marking the run r of d",
                 d(),
             ),
             (
@@ -380,7 +372,7 @@ mod tests {
                     run_id: "r".into(),
                     task_id: "t".into(),
                 },
-                "the mark preview for d",
+                "d mark preview",
                 d(),
             ),
             (
@@ -388,40 +380,36 @@ mod tests {
                     dag_id: "d".into(),
                     run_id: "r".into(),
                 },
-                "the run r of d",
+                "d run r query",
                 d(),
             ),
-            (RequestKey::FirstRun("d".into()), "the first run of d", d()),
+            (RequestKey::FirstRun("d".into()), "d first run query", d()),
             (
                 RequestKey::FailedTask {
                     dag_id: "d".into(),
                     run_id: "r".into(),
                 },
-                "the failed task of run r of d",
+                "d run r failed task query",
                 d(),
             ),
             (
                 RequestKey::FailureError(ti(), 1),
-                "the error of try 1 of t in d",
+                "d.t try 1 error query",
                 d(),
             ),
-            (
-                RequestKey::TaskError(ti(), 1),
-                "the log of try 1 of t in d",
-                d(),
-            ),
-            (RequestKey::ForLlm("d".into()), "the LLM summary of d", d()),
+            (RequestKey::TaskError(ti(), 1), "d.t try 1 log query", d()),
+            (RequestKey::ForLlm("d".into()), "d LLM summary", d()),
             (
                 RequestKey::BrokenFileForLlm("f.py".into()),
-                "the LLM summary of f.py",
+                "f.py LLM summary",
                 None,
             ),
-            (RequestKey::Variable("k".into()), "loading variable k", None),
+            (RequestKey::Variable("k".into()), "Variable k query", None),
             (
                 RequestKey::AddVariable {
                     variable: variable("k"),
                 },
-                "adding variable k",
+                "Adding variable k",
                 None,
             ),
             (
@@ -433,14 +421,14 @@ mod tests {
                         description: None,
                     },
                 },
-                "saving variable k",
+                "Saving variable k",
                 None,
             ),
             (
                 RequestKey::DeleteVariable {
                     opened: variable("k"),
                 },
-                "deleting variable k",
+                "Deleting variable k",
                 None,
             ),
             (
@@ -457,7 +445,7 @@ mod tests {
                         extra: None,
                     },
                 },
-                "adding connection c",
+                "Adding connection c",
                 None,
             ),
             (
@@ -467,23 +455,23 @@ mod tests {
                         changes: vec![crate::airflow::client::ConnChange::Host(None)],
                     },
                 },
-                "saving connection c",
+                "Saving connection c",
                 None,
             ),
             (
                 RequestKey::DeleteConnection {
                     opened: connection("c"),
                 },
-                "deleting connection c",
+                "Deleting connection c",
                 None,
             ),
-            (RequestKey::ImportErrors, "the import errors", None),
-            (RequestKey::DagRuns, "the recent runs", None),
             (
-                RequestKey::Failures24h,
-                "the failures of the last 24 hours",
+                RequestKey::ImportErrors,
+                "DAG file parse errors query",
                 None,
             ),
+            (RequestKey::DagRuns, "Recent runs query", None),
+            (RequestKey::Failures24h, "24 h failures query", None),
         ];
         for (key, text, dag_id) in cases {
             let what = describe(&key);

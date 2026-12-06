@@ -400,7 +400,7 @@ fn an_import_errors_load_that_fails_once_raises_no_toast() {
         "{screen}"
     );
     assert!(
-        tui.wait_for("Couldn't load", Duration::from_secs(4))
+        tui.wait_for("query failed", Duration::from_secs(4))
             .is_err(),
         "{}",
         tui.screen()
@@ -423,7 +423,7 @@ fn an_import_errors_load_that_keeps_failing_toasts() {
     let (mut tui, dir) = spawn_with(&server, "fail-again", 100, 24, "refresh_seconds: 1\n");
     tui.wait_for("slow_dag", Duration::from_secs(5)).unwrap();
     tui.wait_for(
-        "Couldn't load the import errors: Airflow returned an error (HTTP 500).",
+        "DAG file parse errors query failed: Airflow returned an error (HTTP 500).",
         Duration::from_secs(6),
     )
     .unwrap();
@@ -454,7 +454,7 @@ fn a_details_runs_reload_that_fails_once_raises_no_toast() {
         "{screen}"
     );
     assert!(
-        tui.wait_for("Couldn't load", Duration::from_secs(4))
+        tui.wait_for("query failed", Duration::from_secs(4))
             .is_err(),
         "{}",
         tui.screen()
@@ -478,7 +478,7 @@ fn a_details_runs_reload_that_keeps_failing_toasts() {
     tui.wait_for("only_task", Duration::from_secs(5)).unwrap();
     runtime.block_on(fail_runs(&server, None));
     tui.wait_for(
-        "Couldn't load the runs of slow_dag: Airflow returned an error (HTTP 500).",
+        "slow_dag runs query failed: Airflow returned an error (HTTP 500).",
         Duration::from_secs(6),
     )
     .unwrap();
