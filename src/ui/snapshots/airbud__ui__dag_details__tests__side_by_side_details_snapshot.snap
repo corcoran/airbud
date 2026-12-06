@@ -29,6 +29,6 @@ expression: "draw(&reports_ingest(), 160, 30)"
 │                                                                                              ││ Max active runs                 —                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘
 ┌ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ L log  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates  X xcom  E events  [ ] tries  Tab boxes             │
+│ L log  x clear  m mark  p pause  t trigger  ←→ run  ↑↓ task  b bars  c code  Y copy for LLM  R templates  X xcom  E events  D docs  [ ] tries  Tab boxes     │
 │ Esc back  i instance  I instances  z time zone  W web UI  ? help                                                                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

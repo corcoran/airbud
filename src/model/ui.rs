@@ -418,6 +418,8 @@ pub enum Overlay {
     XcomValue { key: String },
     /// The DAG's event log.
     Events,
+    /// The `doc_md` of `task`, or of the DAG when `None`.
+    Docs { task: Option<String> },
 }
 
 /// Something a handler asks the main loop to do with the terminal

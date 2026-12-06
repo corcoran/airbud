@@ -36,7 +36,7 @@ airbud logs in to MWAA with the web login token and never asks for or stores AWS
 - **Four tabs.** `1 DAGs`, `2 Schedule`, `3 Variables` and `4 Connections` sit in a box at the top. The same box shows the instance, the time zone and how old the data is.
 - **DAG list.** Paused DAGs never count as failing. Tags come from Airflow and from a local file, and you step through them with Tab and Shift-Tab. `/` filters the list with a fuzzy search, best match first. `R` shows only the running DAGs.
 - **Instances.** An instance with a problem shows as `⚠ name` next to the current one. When the other instance doesn't have the DAG you are on, you land on the nearest screen that exists, and a note says why.
-- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log and earlier tries each have their own view.
+- **DAG details.** Run columns with duration bars sit above a grid of every task in every run. One cell sums up each mapped task. `b` turns each cell into a bar for the time the task waited in the queue and ran. Each mapped instance gets its own row. A panel shows every field Airflow shows for the DAG, run or task, plus a mapped instance's full label. Rendered templates, XCom values, the event log, the docs and earlier tries each have their own view. The docs view shows a DAG's or a task's `doc_md` as formatted Markdown.
 - **Task logs.** `/` searches the log, and long lines wrap. Follow a running task, or tail it in your terminal with your own command.
 - **DAG code.** The source Airflow is running, with Python highlighting, a note on whether it matches your local copy, and the local modules it imports.
 - **Variables and connections.** Read them, copy values, and reveal the ones the app hides.
@@ -324,6 +324,7 @@ The tabs do not take `1`-`4` on a screen you opened from a tab. Press `Esc` firs
 | `c` | Deployed source code |
 | `Y` | Copy a summary of this DAG for an LLM |
 | `R` / `X` / `E` | Rendered templates / XCom / event log |
+| `D` | Docs of the selected task, or of the DAG when the task has none |
 | `[` `]` | Earlier or later try |
 | `Tab` | Move to the next box: the details, then the error box (`Shift-Tab` goes back, `Esc` returns to the grid). The box with focus has a cyan border and scrolls with the arrows. On a mapped task, the arrows move through its instances, and `Enter` shows the one you pick in the details until you go back to the grid |
 | `PgUp` `PgDn` | Scroll the details box |

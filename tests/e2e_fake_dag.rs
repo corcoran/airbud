@@ -1,6 +1,6 @@
 #![cfg(feature = "e2e")]
-//! Runs the app against a fake Airflow with one DAG that has list and S3
-//! path params.
+//! Runs the app against a fake Airflow with one DAG that has docs and list and
+//! S3 path params.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +37,9 @@ async fn mount(server: &MockServer) {
         })
     };
     let mut details = dag.clone();
+    details["doc_md"] = json!(
+        "# Load forecast\n\nScores **forecasts** against actual load.\n\n- gold data\n- run `score.py`\n"
+    );
     details["params"] = json!({
         "horizons": param(Value::Null, "integer", "Forecast horizons to score, in hours."),
         "isos": param(json!(["PJM"]), "string", "ISO codes to score."),
@@ -111,6 +114,10 @@ fn test_dir(name: &str) -> PathBuf {
 }
 
 fn spawn(server: &MockServer, dir: &Path) -> Tui {
+    spawn_rows(server, dir, 30)
+}
+
+fn spawn_rows(server: &MockServer, dir: &Path, rows: u16) -> Tui {
     let config = dir.join("fake.yaml");
     std::fs::write(
         &config,
@@ -130,7 +137,7 @@ fn spawn(server: &MockServer, dir: &Path) -> Tui {
             &cache.to_string_lossy(),
         ],
         140,
-        30,
+        rows,
         &[],
     )
     .unwrap()
@@ -238,6 +245,36 @@ fn a_long_s3_path_scrolls_in_its_field_and_is_sent_whole() {
         .collect();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["conf"]["predictions_uri"], json!(LONG_URI));
+    drop(tui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn d_shows_the_dags_docs_as_formatted_markdown() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(mount(&server));
+    let dir = test_dir("docs");
+    let mut tui = spawn_rows(&server, &dir, 60);
+    tui.wait_for(DAG, WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    tui.wait_for("Load forecast · D to read", WAIT).unwrap();
+    tui.send("D").unwrap();
+    tui.wait_for(&format!("Docs · DAG {DAG}"), WAIT).unwrap();
+    let screen = tui.screen();
+    for text in [
+        "Scores forecasts against actual load.",
+        "• gold data",
+        "• run score.py",
+    ] {
+        assert!(screen.contains(text), "{text:?} missing:\n{screen}");
+    }
+    assert!(
+        !screen.contains("**") && !screen.contains("# Load"),
+        "{screen}"
+    );
+    tui.send("Esc").unwrap();
+    tui.wait_gone(&format!("Docs · DAG {DAG}"), WAIT).unwrap();
     drop(tui);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1049,6 +1049,7 @@ impl Model {
                 .map(|s| vec![RequestKey::XcomValue(s.key, key.clone())])
                 .unwrap_or_default(),
             Some(Overlay::Events) => vec![RequestKey::EventLog(dag_id.clone())],
+            Some(Overlay::Docs { .. }) => Vec::new(),
         };
         keys.iter().find_map(|k| state.panel_errors.get(k)).cloned()
     }
@@ -1086,7 +1087,7 @@ impl Model {
             Overlay::XcomValue { key } => self
                 .selected_ti()
                 .map(|s| Request::LoadXcomValue(s.key, key)),
-            Overlay::Rendered { .. } => None,
+            Overlay::Rendered { .. } | Overlay::Docs { .. } => None,
         };
         if let Some(request) = request {
             self.send_selected(request);

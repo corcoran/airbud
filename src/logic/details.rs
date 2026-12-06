@@ -123,7 +123,7 @@ pub fn dag_fields(
     );
     add("Total tasks", tasks.len().to_string());
     add("Tasks by operator", operator_counts(tasks));
-    add("DAG docs", text(d.doc_md.as_deref()));
+    add("DAG docs", docs(d.doc_md.as_deref()));
     f
 }
 
@@ -244,7 +244,7 @@ pub fn ti_fields(ti: &TaskInstance, task: &Task, tz: Tz, now: DateTime<Utc>) -> 
             json_time(job, "latest_heartbeat", tz),
         ));
     }
-    f.push(("Task docs".into(), text(task.doc_md.as_deref())));
+    f.push(("Task docs".into(), docs(task.doc_md.as_deref())));
     f
 }
 
@@ -267,7 +267,7 @@ pub fn mapped_fields(task: &Task, tis: &[&TaskInstance]) -> Fields {
         ),
         ("Operator".into(), text(task.operator_name.as_deref())),
         ("Trigger rule".into(), text(task.trigger_rule.as_deref())),
-        ("Task docs".into(), text(task.doc_md.as_deref())),
+        ("Task docs".into(), docs(task.doc_md.as_deref())),
     ]
 }
 
@@ -458,6 +458,12 @@ fn timezone(d: &DagDetails, zone: &Zone) -> String {
         Zone::Unmatched => format!("{reported} (no zone fits its next run)"),
         Zone::Loading | Zone::Failed => reported,
     }
+}
+
+/// The first line of Markdown docs and the key that shows them all.
+fn docs(md: Option<&str>) -> String {
+    md.and_then(crate::logic::markdown::first_line)
+        .map_or_else(|| "—".into(), |line| format!("{line} · D to read"))
 }
 
 fn text(s: Option<&str>) -> String {
@@ -783,6 +789,29 @@ mod tests {
         let keys: Vec<String> = rendered_rows(&v).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, vec!["a", "b"]);
         assert_eq!(rendered_rows(&serde_json::json!("x"))[0].0, "value");
+    }
+
+    #[test]
+    fn docs_rows_show_the_first_line_and_the_key() {
+        let mut d = details();
+        d.doc_md = Some("\n# Building **load** forecast\n\nMore text.".into());
+        let f = dag_fields(&d, &[], &[], &utc_zone(), Tz::UTC, now());
+        assert_eq!(value(&f, "DAG docs"), "Building load forecast · D to read");
+        d.doc_md = Some("  ".into());
+        let f = dag_fields(&d, &[], &[], &utc_zone(), Tz::UTC, now());
+        assert_eq!(value(&f, "DAG docs"), "—");
+
+        let mut t = task("t");
+        t.doc_md = Some("Loads *rows*.".into());
+        let ti = ti(serde_json::json!({}));
+        assert_eq!(
+            value(&ti_fields(&ti, &t, Tz::UTC, now()), "Task docs"),
+            "Loads rows. · D to read"
+        );
+        assert_eq!(
+            value(&mapped_fields(&t, &[]), "Task docs"),
+            "Loads rows. · D to read"
+        );
     }
 
     #[test]

@@ -805,7 +805,7 @@ fn render_clear(f: &mut Frame, area: Rect, d: &ClearDialog) {
 /// `line` cut at spaces into pieces at most `width` columns wide. Each piece
 /// keeps the line's style and its spans' own. A word wider than `width` is cut
 /// anywhere.
-fn one_row_each(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub(super) fn one_row_each(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     let columns = |c: char| Span::raw(c.to_string()).width();
     let mut rest: Vec<(char, Style)> = line
         .spans

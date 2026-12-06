@@ -25,7 +25,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
             Overlay::Rendered { .. } => "↑↓ move  r reveal  Esc close".into(),
             Overlay::Xcom { .. } => "⏎ show value  ↑↓ move  Esc close".into(),
             Overlay::XcomValue { .. } => "↑↓ scroll  r reveal  Esc back".into(),
-            Overlay::Events => "↑↓ scroll  PgUp/PgDn page  Esc close".into(),
+            Overlay::Events | Overlay::Docs { .. } => "↑↓ scroll  PgUp/PgDn page  Esc close".into(),
         }
     } else if model.error_focused()
         && model.ui.dialog.is_none()

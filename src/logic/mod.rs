@@ -22,6 +22,7 @@ pub mod llm;
 pub mod log_search;
 pub mod mapped;
 pub mod mark;
+pub mod markdown;
 pub mod nav;
 pub mod paths;
 pub mod review;

@@ -231,6 +231,7 @@ pub fn screen_keys(kind: ScreenKind, vim: bool) -> Vec<KeyHint> {
             hint("R", "templates", "show the task's rendered templates"),
             hint("X", "xcom", "show the task's XCom values"),
             hint("E", "events", "show the DAG's event log"),
+            hint("D", "docs", "read the task's docs, or the DAG's"),
             hint("[ ]", "tries", "show an earlier or later try"),
             hint(
                 "Tab",

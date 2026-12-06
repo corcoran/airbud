@@ -267,7 +267,7 @@ fn handle_screen_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
         | KeyCode::BackTab
         | KeyCode::PageUp
         | KeyCode::PageDown
-        | KeyCode::Char('R' | 'X' | 'E' | '[' | ']')
+        | KeyCode::Char('R' | 'X' | 'E' | 'D' | '[' | ']')
             if in_details =>
         {
             details::key(model, key.code)

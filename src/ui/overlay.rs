@@ -91,7 +91,70 @@ fn build(model: &Model, overlay: &Overlay, width: usize) -> View {
         Overlay::Xcom { selected } => xcom(model, &task, *selected),
         Overlay::XcomValue { key } => xcom_value(model, key, width),
         Overlay::Events => events(model, dag_id, width),
+        Overlay::Docs { task } => docs(model, dag_id, task.as_deref(), width),
     }
+}
+
+fn docs(model: &Model, dag_id: &str, task: Option<&str>, width: usize) -> View {
+    let state = model.details(dag_id);
+    let (title, md) = match task {
+        Some(t) => (
+            format!("Docs · {t}"),
+            state.and_then(|s| s.task(t)).and_then(|t| t.doc_md.clone()),
+        ),
+        None => (
+            format!("Docs · DAG {dag_id}"),
+            state
+                .and_then(|s| s.details.as_ref())
+                .and_then(|d| d.doc_md.clone()),
+        ),
+    };
+    let mut lines = Vec::new();
+    for doc in crate::logic::markdown::lines(md.as_deref().unwrap_or_default()) {
+        let spans: Vec<Span<'static>> = doc
+            .pieces
+            .iter()
+            .map(|p| Span::styled(p.text.clone(), doc_style(p.mark)))
+            .collect();
+        let room = width.saturating_sub(1 + doc.rest.chars().count()).max(1);
+        for (i, row) in super::dialogs::one_row_each(Line::from(spans), room)
+            .into_iter()
+            .enumerate()
+        {
+            let lead = if i == 0 { &doc.first } else { &doc.rest };
+            let mut spans = vec![Span::raw(format!(" {lead}"))];
+            spans.extend(row.spans);
+            lines.push(Line::from(spans));
+        }
+    }
+    View {
+        title,
+        lines,
+        selected: None,
+    }
+}
+
+fn doc_style(mark: crate::logic::markdown::Mark) -> Style {
+    let mut style = Style::new();
+    if mark.heading {
+        style = style.patch(theme::HEADER);
+    }
+    if mark.strong {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if mark.emphasis {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    if mark.code {
+        style = style.fg(ratatui::style::Color::Green);
+    }
+    if mark.link {
+        style = style.add_modifier(Modifier::UNDERLINED);
+    }
+    if mark.quiet {
+        style = style.patch(theme::SECONDARY);
+    }
+    style
 }
 
 fn text_view(title: &str, lines: &[String]) -> View {
@@ -504,5 +567,67 @@ mod tests {
             press(&mut m, KeyCode::Up);
         }
         assert!(draw(&m).contains("key_00"));
+    }
+
+    const DOCS: &str = "# Load forecast\n\nScores **forecasts** against actual load.\n\n\
+        - gold load data from the curated bucket, refreshed every night at two\n\
+        - run `score.py` by hand\n";
+
+    fn with_docs(m: &mut Model, dag: Option<&str>, plain: Option<&str>) {
+        let state = m.instances[0].details.get_mut("d").unwrap();
+        state.details.as_mut().unwrap().doc_md = dag.map(Into::into);
+        let task = state
+            .tasks
+            .iter_mut()
+            .find(|t| t.task_id == "plain")
+            .unwrap();
+        task.doc_md = plain.map(Into::into);
+    }
+
+    #[test]
+    fn the_docs_view_renders_markdown() {
+        use ratatui::style::{Color, Modifier};
+        let mut m = details_model();
+        with_docs(&mut m, Some(DOCS), None);
+        press(&mut m, KeyCode::Char('D'));
+        let b = crate::ui::testing::render_to_buffer(60, 30, |f| crate::ui::render(f, &m));
+        let out = render_to_string(60, 30, |f| crate::ui::render(f, &m));
+        assert!(out.contains("Docs · DAG d"), "{out}");
+        assert!(!out.contains('#') && !out.contains("**"), "{out}");
+        let at = |needle: &str| {
+            (0..b.area.height)
+                .find_map(|y| {
+                    let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                    row.find(needle)
+                        .map(|i| (row[..i].chars().count() as u16, y))
+                })
+                .unwrap_or_else(|| panic!("{needle:?} missing:\n{out}"))
+        };
+        let (x, y) = at("Load forecast");
+        assert!(b[(x, y)].modifier.contains(Modifier::BOLD), "{out}");
+        let (x, y) = at("forecasts");
+        assert!(b[(x, y)].modifier.contains(Modifier::BOLD), "{out}");
+        let (x, y) = at("score.py");
+        assert_eq!(b[(x, y)].fg, Color::Green, "{out}");
+        // The long bullet wraps under its text, not under the bullet
+        let (bullet, first) = at("• gold");
+        let (x, y) = at("night at two");
+        assert!(y > first, "{out}");
+        let before: String = (bullet..x).map(|x| b[(x, y)].symbol()).collect();
+        assert_eq!(before.trim(), "", "{out}");
+        assert_eq!(x, bullet + 2, "{out}");
+    }
+
+    #[test]
+    fn the_docs_view_shows_the_tasks_docs_when_a_task_has_them() {
+        let mut m = details_model();
+        with_docs(&mut m, Some(DOCS), Some("Loads *rows*."));
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Down);
+        press(&mut m, KeyCode::Char('D'));
+        let out = draw(&m);
+        assert!(out.contains("Docs · plain"), "{out}");
+        assert!(out.contains("Loads rows."), "{out}");
+        assert!(!out.contains("Load forecast"), "{out}");
     }
 }

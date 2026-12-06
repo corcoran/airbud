@@ -73,6 +73,7 @@ pub fn key(model: &mut Model, code: KeyCode) {
         KeyCode::Char('R') => open_for_ti(model, Overlay::Rendered { selected: 0 }),
         KeyCode::Char('X') => open_for_ti(model, Overlay::Xcom { selected: 0 }),
         KeyCode::Char('E') => open(model, Overlay::Events),
+        KeyCode::Char('D') => open_docs(model),
         KeyCode::Char('[') => step_try(model, -1),
         KeyCode::Char(']') => step_try(model, 1),
         _ => {}
@@ -87,6 +88,25 @@ fn open(model: &mut Model, overlay: Overlay) {
     model.ui.overlay_scroll.set(0);
     model.ui.overlay = Some(overlay);
     model.request_overlay();
+}
+
+/// Opens the selected task's docs, or the DAG's when the task has none.
+fn open_docs(model: &mut Model) {
+    let crate::model::Screen::DagDetails { dag_id, .. } = model.nav.base().clone() else {
+        return;
+    };
+    let has = |d: Option<&String>| d.is_some_and(|d| !d.trim().is_empty());
+    let selected = model.selected_ti().map(|s| s.key.task_id);
+    let Some(state) = model.details(&dag_id) else {
+        return;
+    };
+    let task = selected.filter(|t| has(state.task(t).and_then(|t| t.doc_md.as_ref())));
+    let dag_docs = has(state.details.as_ref().and_then(|d| d.doc_md.as_ref()));
+    if task.is_none() && !dag_docs {
+        model.ui.toasts.push(Toast::info("This DAG has no docs."));
+        return;
+    }
+    open(model, Overlay::Docs { task });
 }
 
 /// Opens an overlay that shows one task instance. A mapped cell needs one of its instances picked first.
@@ -346,7 +366,7 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
     let rows = match overlay {
         Overlay::Xcom { .. } => model.xcom_entries().len(),
         Overlay::Rendered { .. } => model.rendered_fields().len(),
-        Overlay::XcomValue { .. } | Overlay::Events => 0,
+        Overlay::XcomValue { .. } | Overlay::Events | Overlay::Docs { .. } => 0,
     };
     // `j` and `k` move here without vim mode too
     if let Some(step) = list_step(code, true, model.ui.page(OVERLAY_PAGE)) {
@@ -357,7 +377,7 @@ pub fn overlay_key(model: &mut Model, code: KeyCode) {
             Overlay::Rendered { selected } => Overlay::Rendered {
                 selected: cursor::land(selected, rows, step),
             },
-            Overlay::XcomValue { .. } | Overlay::Events => {
+            Overlay::XcomValue { .. } | Overlay::Events | Overlay::Docs { .. } => {
                 scroll(&model.ui.overlay_scroll, scroll_by(step));
                 overlay
             }
@@ -1438,6 +1458,58 @@ mod tests {
         press(&mut m, KeyCode::Up);
         assert_eq!(m.ui.mapped_pick, None);
         assert_eq!(m.ui.instance_list, None);
+    }
+
+    fn with_docs(m: &mut Model, dag: Option<&str>, plain: Option<&str>) {
+        let state = m.instances[0].details.get_mut("d").unwrap();
+        state.details.as_mut().unwrap().doc_md = dag.map(Into::into);
+        let task = state
+            .tasks
+            .iter_mut()
+            .find(|t| t.task_id == "plain")
+            .unwrap();
+        task.doc_md = plain.map(Into::into);
+    }
+
+    #[test]
+    fn d_opens_the_selected_tasks_docs_or_else_the_dags() {
+        let mut m = model();
+        with_docs(&mut m, Some("# DAG"), Some("# Task"));
+        press(&mut m, KeyCode::Char('D'));
+        assert_eq!(m.ui.overlay, Some(Overlay::Docs { task: None }));
+        assert!(sent(&mut m).is_empty(), "docs are already loaded");
+        press(&mut m, KeyCode::Esc);
+
+        on_plain(&mut m);
+        press(&mut m, KeyCode::Char('D'));
+        assert_eq!(
+            m.ui.overlay,
+            Some(Overlay::Docs {
+                task: Some("plain".into())
+            })
+        );
+        press(&mut m, KeyCode::Esc);
+
+        with_docs(&mut m, Some("# DAG"), Some("  "));
+        press(&mut m, KeyCode::Char('D'));
+        assert_eq!(m.ui.overlay, Some(Overlay::Docs { task: None }));
+    }
+
+    #[test]
+    fn d_without_docs_says_so() {
+        let mut m = model();
+        press(&mut m, KeyCode::Char('D'));
+        assert_eq!(m.ui.overlay, None);
+        assert_eq!(m.ui.toasts.last().unwrap().message, "This DAG has no docs.");
+    }
+
+    #[test]
+    fn the_docs_scroll() {
+        let mut m = model();
+        with_docs(&mut m, Some(&"line\n\n".repeat(200)), None);
+        press(&mut m, KeyCode::Char('D'));
+        press(&mut m, KeyCode::PageDown);
+        assert!(m.ui.overlay_scroll.get() > 0);
     }
 
     #[test]
