@@ -19,3 +19,13 @@ with DAG(
     },
 ) as dag:
     PythonOperator(task_id="run", python_callable=lambda: work(2))
+
+dag.doc_md = """
+# Run by hand with params
+
+Trigger it with `t` and fill in the form:
+
+- **customer**: a lowercase customer code, such as `acme`
+- **batch_size**: rows per batch, 1 to 1000
+- **mode**: `fast`, `full` or `audit`
+"""
