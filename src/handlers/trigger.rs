@@ -83,7 +83,9 @@ fn typed_text(form: &mut TriggerForm) -> Option<&mut String> {
         Row::Param(i) => {
             let field = &mut form.fields.as_mut()?[i];
             match field.kind {
-                FieldKind::Text | FieldKind::Integer | FieldKind::Number => Some(&mut field.text),
+                FieldKind::Text | FieldKind::Integer | FieldKind::Number | FieldKind::List(_) => {
+                    Some(&mut field.text)
+                }
                 _ => None,
             }
         }
@@ -666,6 +668,20 @@ mod tests {
         typed(&mut m, "x");
         key(&mut m, KeyCode::Backspace);
         assert_eq!(field_text(&m, "list"), "[1,2]");
+    }
+
+    #[test]
+    fn a_list_field_takes_typing() {
+        let mut m = model();
+        with_params(
+            &mut m,
+            0,
+            "a",
+            json!({"isos": {"value": ["PJM"], "schema": {"type": "array", "items": {"type": "string"}}}}),
+        );
+        open_trigger(&mut m);
+        typed(&mut m, ", MISO");
+        assert_eq!(field_text(&m, "isos"), "PJM, MISO");
     }
 
     #[test]

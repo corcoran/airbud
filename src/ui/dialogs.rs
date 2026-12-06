@@ -527,7 +527,7 @@ fn trigger_rows(t: &TriggerForm, inner: usize) -> (Vec<Line<'static>>, Option<us
     let typable = |p: &crate::logic::trigger::ParamField| {
         matches!(
             p.kind,
-            FieldKind::Text | FieldKind::Integer | FieldKind::Number
+            FieldKind::Text | FieldKind::Integer | FieldKind::Number | FieldKind::List(_)
         )
     };
     let value_width = fields
@@ -593,10 +593,14 @@ fn trigger_rows(t: &TriggerForm, inner: usize) -> (Vec<Line<'static>>, Option<us
         if let Some(d) = &p.description {
             lines.extend(under(d).into_iter().map(|l| Line::styled(l, gray)));
         }
-        let default = match &p.default {
-            serde_json::Value::Null => "none".to_string(),
-            serde_json::Value::String(s) => s.clone(),
-            v => v.to_string(),
+        let default = match (&p.kind, &p.default) {
+            (_, serde_json::Value::Null) => "none".to_string(),
+            (_, serde_json::Value::String(s)) => s.clone(),
+            (_, serde_json::Value::Array(items)) if items.is_empty() => "empty list".to_string(),
+            (FieldKind::List(item), serde_json::Value::Array(items)) => {
+                crate::logic::trigger::list_text(*item, items).unwrap_or_default()
+            }
+            (_, v) => v.to_string(),
         };
         lines.extend(
             under(&format!("default: {default}"))
@@ -1211,6 +1215,29 @@ mod tests {
             !b[(x, y)].modifier.contains(Modifier::REVERSED),
             "the value stays plain:\n{out}"
         );
+    }
+
+    #[test]
+    fn a_list_field_shows_its_items_and_default_comma_separated() {
+        let d = trigger_form(
+            false,
+            Some(serde_json::json!({
+                "isos": {
+                    "value": ["PJM", "ERCOT"],
+                    "schema": {"type": "array", "items": {"type": "string"}},
+                },
+                "sites": {"value": [], "schema": {"type": "array", "items": {"type": "string"}}},
+            })),
+        );
+        let out = render_to_string(140, 20, |f| render_dialog(f, f.area(), &d));
+        for text in [
+            "PJM, ERCOT_",
+            "string list (comma-separated)",
+            "default: PJM, ERCOT",
+            "default: empty list",
+        ] {
+            assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
     }
 
     #[test]

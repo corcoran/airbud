@@ -12,8 +12,83 @@ pub enum FieldKind {
     Number,
     Bool,
     Choice(Vec<String>),
+    /// An array of plain items, typed comma-separated. An item can't hold a comma.
+    List(ItemKind),
     /// Edited only as part of the whole conf, in the editor.
     Json,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Text,
+    Integer,
+    Number,
+}
+
+impl ItemKind {
+    fn of(schema: &Map<String, Value>) -> Option<ItemKind> {
+        let items = schema.get("items")?.as_object()?;
+        match items.get("type")?.as_str()? {
+            "string" => Some(ItemKind::Text),
+            "integer" => Some(ItemKind::Integer),
+            "number" => Some(ItemKind::Number),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            ItemKind::Text => "string",
+            ItemKind::Integer => "integer",
+            ItemKind::Number => "number",
+        }
+    }
+
+    fn plural(self) -> &'static str {
+        match self {
+            ItemKind::Text => "text",
+            ItemKind::Integer => "whole numbers",
+            ItemKind::Number => "numbers",
+        }
+    }
+
+    fn fits(self, v: &Value) -> bool {
+        match (self, v) {
+            (ItemKind::Text, Value::String(_)) => true,
+            (ItemKind::Integer, Value::Number(n)) => n.is_i64() || n.is_u64(),
+            (ItemKind::Number, Value::Number(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn parse(self, piece: &str) -> Option<Value> {
+        match self {
+            ItemKind::Text => Some(Value::String(piece.to_string())),
+            ItemKind::Integer => piece.parse::<i64>().ok().map(Value::from),
+            ItemKind::Number => piece.parse::<i64>().ok().map(Value::from).or_else(|| {
+                piece
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(Number::from_f64)
+                    .map(Value::Number)
+            }),
+        }
+    }
+}
+
+/// `items` as a list field's text, `a, b`. `None` when an item is the wrong
+/// type or holds a comma.
+pub fn list_text(item: ItemKind, items: &[Value]) -> Option<String> {
+    items
+        .iter()
+        .map(|v| match v {
+            Value::String(t) if item.fits(v) && !t.contains(',') => Some(t.clone()),
+            Value::String(_) => None,
+            _ if item.fits(v) => Some(v.to_string()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|pieces| pieces.join(", "))
 }
 
 /// One declared param. `text` holds every kind's value but a Bool's, which is
@@ -76,6 +151,16 @@ fn field_from(name: &str, entry: &Value) -> ParamField {
             .collect()
     });
     let kind = match (ty, choices) {
+        (Some("array"), _) => match ItemKind::of(schema) {
+            Some(item)
+                if default
+                    .as_array()
+                    .is_none_or(|a| list_text(item, a).is_some()) =>
+            {
+                FieldKind::List(item)
+            }
+            _ => FieldKind::Json,
+        },
         (Some("string"), Some(c)) if !c.is_empty() => FieldKind::Choice(c),
         (Some("string"), _) => FieldKind::Text,
         (Some("integer"), _) => FieldKind::Integer,
@@ -122,6 +207,7 @@ fn hint_for(kind: &FieldKind, schema: &Map<String, Value>) -> String {
         FieldKind::Number => format!("number{}", limits()),
         FieldKind::Bool => "boolean".into(),
         FieldKind::Choice(c) => c.join(" · "),
+        FieldKind::List(item) => format!("{} list (comma-separated)", item.name()),
         FieldKind::Json => "JSON (edit with ^E)".into(),
     }
 }
@@ -143,6 +229,15 @@ fn set_value(field: &mut ParamField, value: &Value) -> Result<(), String> {
     let name = &field.name;
     match (&field.kind, value) {
         (FieldKind::Json, v) => field.text = v.to_string(),
+        (FieldKind::List(_), Value::Null) => field.text = String::new(),
+        (FieldKind::List(item), v) => {
+            let items = v.as_array().ok_or_else(|| list_error(name, *item))?;
+            if items.iter().any(|i| !item.fits(i)) {
+                return Err(list_error(name, *item));
+            }
+            field.text = list_text(*item, items)
+                .ok_or_else(|| format!("{name} can't hold an item with a comma."))?;
+        }
         (FieldKind::Bool, Value::Bool(b)) => field.on = *b,
         (FieldKind::Bool, _) => return Err(format!("{name} must be true or false.")),
         (_, Value::Null) => field.text = String::new(),
@@ -156,6 +251,10 @@ fn set_value(field: &mut ParamField, value: &Value) -> Result<(), String> {
         (FieldKind::Number, _) => return Err(format!("{name} must be a number.")),
     }
     Ok(())
+}
+
+fn list_error(name: &str, item: ItemKind) -> String {
+    format!("{name} must be a list of {}.", item.plural())
 }
 
 /// The field's value as JSON, `None` to leave the key out, or the type error.
@@ -188,6 +287,14 @@ fn value_of(field: &ParamField) -> Result<Option<Value>, String> {
                 .map(Value::Number)
                 .ok_or_else(|| format!("{name} must be a number."))?,
         },
+        FieldKind::List(item) => Value::Array(
+            text.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| item.parse(p))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{name} must be {} separated by commas.", item.plural()))?,
+        ),
         FieldKind::Json => {
             serde_json::from_str(text).map_err(|_| format!("{name} must be JSON."))?
         }
@@ -343,6 +450,100 @@ mod tests {
         assert_eq!(list.text, "[1,2]");
         assert_eq!(list.hint, "JSON (edit with ^E)");
         assert_eq!(field(&fields, "none").kind, FieldKind::Json);
+    }
+
+    fn list_params() -> Vec<ParamField> {
+        fields_from_params(&params(json!({
+            "isos": {
+                "value": ["PJM", "ERCOT"],
+                "schema": {"type": ["null", "array"], "items": {"type": "string", "minLength": 1}},
+            },
+            "horizons": {
+                "value": null,
+                "schema": {"type": ["null", "array"], "items": {"type": "integer", "minimum": 1}},
+            },
+            "weights": {"value": [0.5], "schema": {"type": "array", "items": {"type": "number"}}},
+            "nested": {"value": [[1]], "schema": {"type": "array", "items": {"type": "array"}}},
+            "untyped": {"value": [], "schema": {"type": "array"}},
+        })))
+    }
+
+    #[test]
+    fn arrays_of_plain_items_are_comma_separated_lists() {
+        let fields = list_params();
+        let isos = field(&fields, "isos");
+        assert_eq!(isos.kind, FieldKind::List(ItemKind::Text));
+        assert_eq!(isos.text, "PJM, ERCOT");
+        assert_eq!(isos.hint, "string list (comma-separated)");
+        let horizons = field(&fields, "horizons");
+        assert_eq!(horizons.kind, FieldKind::List(ItemKind::Integer));
+        assert_eq!(horizons.text, "");
+        assert_eq!(horizons.hint, "integer list (comma-separated)");
+        assert_eq!(
+            field(&fields, "weights").kind,
+            FieldKind::List(ItemKind::Number)
+        );
+        assert_eq!(field(&fields, "nested").kind, FieldKind::Json);
+        assert_eq!(field(&fields, "untyped").kind, FieldKind::Json);
+    }
+
+    #[test]
+    fn a_list_field_sends_an_array_of_its_item_type() {
+        let mut fields = list_params();
+        let conf = build_conf(&fields, "", true).unwrap();
+        assert_eq!(conf["isos"], json!(["PJM", "ERCOT"]));
+        assert_eq!(conf["horizons"], Value::Null);
+        assert_eq!(conf["weights"], json!([0.5]));
+
+        let set = |fields: &mut Vec<ParamField>, name: &str, text: &str| {
+            fields.iter_mut().find(|f| f.name == name).unwrap().text = text.into();
+        };
+        set(&mut fields, "isos", " CAISO ,, MISO ");
+        set(&mut fields, "horizons", "1, 24,168");
+        set(&mut fields, "weights", "");
+        let conf = build_conf(&fields, "", true).unwrap();
+        assert_eq!(conf["isos"], json!(["CAISO", "MISO"]));
+        assert_eq!(conf["horizons"], json!([1, 24, 168]));
+        assert_eq!(conf["weights"], json!([]), "not nullable, so empty is []");
+
+        set(&mut fields, "horizons", "1, two");
+        assert_eq!(
+            build_conf(&fields, "", true).unwrap_err(),
+            "horizons must be whole numbers separated by commas."
+        );
+        set(&mut fields, "horizons", "");
+        set(&mut fields, "weights", "0.5, x");
+        assert_eq!(
+            build_conf(&fields, "", true).unwrap_err(),
+            "weights must be numbers separated by commas."
+        );
+    }
+
+    #[test]
+    fn the_editor_fills_a_list_field_and_refuses_what_it_cannot_hold() {
+        let mut fields = list_params();
+        let mut other = String::new();
+        apply_json(
+            &mut fields,
+            &mut other,
+            r#"{"isos": ["SPP"], "horizons": [6, 12]}"#,
+        )
+        .unwrap();
+        assert_eq!(field(&fields, "isos").text, "SPP");
+        assert_eq!(field(&fields, "horizons").text, "6, 12");
+        assert_eq!(
+            apply_json(&mut fields, &mut other, r#"{"isos": ["a,b"]}"#).unwrap_err(),
+            "isos can't hold an item with a comma."
+        );
+        assert_eq!(
+            apply_json(&mut fields, &mut other, r#"{"horizons": ["x"]}"#).unwrap_err(),
+            "horizons must be a list of whole numbers."
+        );
+        assert_eq!(
+            field(&fields, "isos").text,
+            "SPP",
+            "an error changes nothing"
+        );
     }
 
     #[test]
