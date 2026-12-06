@@ -32,5 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 🐛 Bug Fixes
 
 - When you zoomed the Today view in to 5-minute cells, it showed only the last few runs of a DAG that runs every 5 or 10 minutes. The reload asked for every run since the earliest day you moved back to, which could take minutes on MWAA. airbud now loads only the window on screen, and it keeps the DAG's zoomed-out row until its runs arrive
+- A refresh that failed once raised a toast at once, even when the next refresh worked. A DNS lookup that failed for a moment was enough. The DAG list, import errors, recent runs, 24 h failures and the newest runs on the DAG view now toast only when they fail twice in a row. Each one toasts once until it works again, and not within five minutes of its last toast. The banner still shows the first failure, and `!` still lists every one. A failed older page of runs still toasts at once
+- The header kept counting an error from the regular refresh until you opened `!`, even after the load worked again. The count now leaves out that error once the load works. `!` still lists it
+- Debug log lines had no time, and a network error lost its cause. Each line now starts with its UTC time to the millisecond. A network error keeps its cause, such as `Connection refused`. A failed MWAA login names its reason, such as `Your AWS credentials have expired`. Lines from two threads no longer mix together
 
 ---
