@@ -49,29 +49,6 @@ fn open(tui: &mut Tui, dag_id: &str) {
 
 #[test]
 #[ignore]
-fn reports_ingest_grid_shows_failed_load_rows() {
-    let (mut tui, cache) = spawn("details-reports");
-    open(&mut tui, "reports_ingest");
-    tui.wait_for("load_rows", WAIT).unwrap();
-    tui.wait_for("duration", WAIT).unwrap();
-    // The newest run is the right-most column of the task row
-    let found = (0..100).any(|_| {
-        let screen = tui.screen();
-        let row = screen
-            .lines()
-            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"));
-        let ok = row.is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
-        if !ok {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        ok
-    });
-    assert!(found, "{}", tui.screen());
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
 fn a_dag_zoned_by_its_start_date_shows_the_zone_it_runs_in() {
     let (mut tui, cache) = spawn("details-zone");
     open(&mut tui, "pacific_prices");
@@ -129,41 +106,6 @@ fn the_details_header_shows_the_tags_without_hidden_ones() {
 
 #[test]
 #[ignore]
-fn mapped_fanout_lists_instances_in_the_panel() {
-    let (mut tui, cache) = spawn_wide("details-mapped", 170);
-    open(&mut tui, "mapped_fanout");
-    tui.wait_for("1✗/12", WAIT).unwrap();
-    tui.wait_for("process [ ]", WAIT).unwrap();
-    tui.send("Down Down").unwrap();
-    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
-    tui.wait_for("item=1", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    // The list cursor starts on the first failed instance, 6
-    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
-    tui.send("Down Enter").unwrap();
-    tui.wait_for("· instance 7 · item=8", WAIT).unwrap();
-    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn bars_show_mapped_instances_under_the_task() {
-    let (mut tui, cache) = spawn_wide("details-bars", 170);
-    open(&mut tui, "mapped_fanout");
-    tui.wait_for("process [ ]", WAIT).unwrap();
-    tui.send("b").unwrap();
-    tui.wait_for("0 item=1", WAIT).unwrap();
-    tui.send("Down Down Down").unwrap();
-    tui.wait_for("· instance 0 · item=1", WAIT).unwrap();
-    tui.wait_for("Label", WAIT).unwrap();
-    tui.send("b").unwrap();
-    tui.wait_gone("0 item=1", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
 fn bars_replace_squares_for_a_retried_task() {
     let (mut tui, cache) = spawn_wide("details-bars-retry", 170);
     open(&mut tui, "retry_demo");
@@ -185,102 +127,6 @@ fn bars_replace_squares_for_a_retried_task() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
-    let cache =
-        std::env::temp_dir().join(format!("airbud-e2e-mapped-short-{}", std::process::id()));
-    std::fs::create_dir_all(&cache).unwrap();
-    let arg = cache.to_string_lossy().into_owned();
-    let mut tui = Tui::spawn(
-        Path::new(BIN),
-        &["--config", CONFIG, "--cache-dir", &arg],
-        100,
-        20,
-        &[("AIRBUD_DEMO_PASSWORD", "admin")],
-    )
-    .unwrap();
-    // The DAG list's runs marker is below the fold at 20 rows, so filter to the DAG
-    tui.wait_for("mapped_fanout", WAIT).unwrap();
-    tui.send("/ m a p p e d _ f a n o u t Enter Enter").unwrap();
-    tui.wait_for("DAGs ▸ mapped_fanout", WAIT).unwrap();
-    tui.wait_for_grid_runs(WAIT).unwrap();
-    tui.wait_for("process [ ]", WAIT).unwrap();
-    tui.send("Down Down").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!tui.screen().contains("Instances"), "{}", tui.screen());
-    tui.send("Tab").unwrap();
-    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
-    tui.wait_for("item=1", WAIT).unwrap();
-    let screen = tui.screen();
-    assert!(!screen.contains("Tab to scroll"), "{screen}");
-    assert!(screen.contains("PgUp/PgDn page"), "{screen}");
-    // Twelve rows do not fit: End scrolls the heading away, Home brings it back
-    tui.send("End").unwrap();
-    tui.wait_for("item=12", WAIT).unwrap();
-    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
-    tui.send("Home").unwrap();
-    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
-    tui.send("Esc").unwrap();
-    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-/// Opens `reports_ingest` and moves to the newest run's `load_rows` cell, which failed.
-fn on_failed_load_rows(name: &str) -> (Tui, std::path::PathBuf) {
-    let (mut tui, cache) = spawn(name);
-    to_failed_load_rows(&mut tui);
-    (tui, cache)
-}
-
-fn to_failed_load_rows(tui: &mut Tui) {
-    open(tui, "reports_ingest");
-    tui.wait_for("load_rows", WAIT).unwrap();
-    let found = (0..100).any(|_| {
-        let screen = tui.screen();
-        let row = screen
-            .lines()
-            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"));
-        let ok = row.is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'));
-        if !ok {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        ok
-    });
-    assert!(found, "{}", tui.screen());
-    tui.send("Down Down Down").unwrap();
-}
-
-#[test]
-#[ignore]
-fn cell_shows_task_instance_fields() {
-    let (mut tui, cache) = on_failed_load_rows("details-cell");
-    tui.wait_for("Try number", WAIT).unwrap();
-    tui.wait_for("Hostname", WAIT).unwrap();
-    // The full task instance has arrived once the panel stops saying it is loading
-    tui.wait_gone("loading the rest", WAIT).unwrap();
-    let screen = tui.screen();
-    assert!(
-        screen.contains("┌ Run 20") && screen.contains(" · load_rows"),
-        "{screen}"
-    );
-    assert!(screen.contains("failed"), "{screen}");
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn rendered_templates_open() {
-    let (mut tui, cache) = on_failed_load_rows("details-rendered");
-    tui.wait_gone("loading the rest", WAIT).unwrap();
-    tui.send("R").unwrap();
-    tui.wait_for("Rendered templates", WAIT).unwrap();
-    tui.wait_for("op_kwargs", WAIT).unwrap();
-    tui.send("Esc").unwrap();
-    tui.wait_gone("Rendered templates", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -394,22 +240,6 @@ fn i_on_the_code_screen_switches_instance_and_keeps_the_code() {
 
 #[test]
 #[ignore]
-fn i_on_the_log_screen_switches_instance_and_keeps_the_log() {
-    let (mut tui, cache) = spawn_two("switch-log");
-    to_failed_load_rows(&mut tui);
-    tui.wait_for("Try number", WAIT).unwrap();
-    tui.send("L").unwrap();
-    tui.wait_for("DAGs ▸ reports_ingest ▸", WAIT).unwrap();
-    tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
-    assert!(!tui.screen().contains("demo2"), "{}", tui.screen());
-    tui.send("i").unwrap();
-    tui.wait_for("demo2", WAIT).unwrap();
-    tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
 fn switching_instance_keeps_the_open_dag() {
     let (mut tui, cache) = spawn_two("switch");
     open(&mut tui, "reports_ingest");
@@ -429,118 +259,6 @@ fn moves_typed_while_the_grid_loads_land_once_it_has() {
     select(&mut tui, "reports_ingest");
     tui.send("Enter Down Down Down").unwrap();
     tui.wait_for("· load_rows", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn a_failed_task_shows_its_error_in_a_box_of_its_own() {
-    let (mut tui, cache) = spawn_wide("details-error-box", 170);
-    open(&mut tui, "retry_demo");
-    // The newest run can still be running, so use the one before it
-    tui.send("Down Left Down Down").unwrap();
-    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
-    // The box is narrower than the line, so it wraps
-    tui.wait_for("ValueError: publish target rejected the batch", WAIT)
-        .unwrap();
-    tui.wait_for("retry_demo.py:16 in publish", WAIT).unwrap();
-    // The details come first, then the error box
-    tui.send("Tab Tab").unwrap();
-    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
-    tui.send("Esc").unwrap();
-    tui.wait_gone("L log  Tab/Esc back", WAIT).unwrap();
-    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn an_earlier_failed_try_of_a_green_task_shows_its_error() {
-    let (mut tui, cache) = spawn_wide("details-error-try", 170);
-    open(&mut tui, "retry_demo");
-    tui.send("Down Left Down").unwrap();
-    tui.wait_for("· fetch", WAIT).unwrap();
-    tui.wait_gone("┌ Error", WAIT).unwrap();
-    tui.send("[").unwrap();
-    tui.wait_for("ConnectionError: price API timed out (try 2 of 3)", WAIT)
-        .unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn the_run_row_shows_the_first_failed_tasks_error() {
-    let (mut tui, cache) = spawn_wide("details-error-run", 170);
-    open(&mut tui, "retry_demo");
-    tui.send("Down Left").unwrap();
-    tui.wait_for("┌ Error · publish · try 2", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn the_error_box_follows_the_instance_list_cursor() {
-    let (mut tui, cache) = spawn_wide("details-error-mapped", 170);
-    open(&mut tui, "mapped_fanout");
-    tui.wait_for("process [ ]", WAIT).unwrap();
-    tui.send("Down Down").unwrap();
-    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
-    tui.wait_for("ValueError: item 7 could not be processed", WAIT)
-        .unwrap();
-    tui.send("Down").unwrap();
-    tui.wait_for("This instance has no error.", WAIT).unwrap();
-    tui.send("Up Tab").unwrap();
-    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
-    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn a_short_terminal_shows_the_error_row_and_tab_opens_the_box() {
-    let cache = std::env::temp_dir().join(format!("airbud-e2e-error-short-{}", std::process::id()));
-    std::fs::create_dir_all(&cache).unwrap();
-    let arg = cache.to_string_lossy().into_owned();
-    let mut tui = Tui::spawn(
-        Path::new(BIN),
-        &["--config", CONFIG, "--cache-dir", &arg],
-        100,
-        24,
-        &[("AIRBUD_DEMO_PASSWORD", "admin")],
-    )
-    .unwrap();
-    tui.wait_for("retry_demo", WAIT).unwrap();
-    tui.send("/ r e t r y _ d e m o Enter Enter").unwrap();
-    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
-    tui.wait_for_grid_runs(WAIT).unwrap();
-    tui.send("Down Left Down Down").unwrap();
-    tui.wait_for("ValueError: publish target", WAIT).unwrap();
-    assert!(!tui.screen().contains("┌ Error"), "{}", tui.screen());
-    tui.send("Tab Tab").unwrap();
-    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn tab_steps_through_the_boxes() {
-    let (mut tui, cache) = spawn_wide("details-box-focus", 170);
-    open(&mut tui, "retry_demo");
-    // The newest run can still be running, so use the one before it
-    tui.send("Down Left Down Down").unwrap();
-    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for(
-        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
-        WAIT,
-    )
-    .unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("Tab boxes", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -569,46 +287,6 @@ fn arrows_scroll_the_focused_details_to_the_end() {
     tui.wait_gone("Runs shown", WAIT).unwrap();
     tui.send("Home").unwrap();
     tui.wait_for("Runs shown", WAIT).unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
-    let (mut tui, cache) = spawn_wide("details-pick-focus", 170);
-    open(&mut tui, "mapped_fanout");
-    tui.wait_for("process [ ]", WAIT).unwrap();
-    tui.send("Down Down").unwrap();
-    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
-    tui.send("Enter").unwrap();
-    // The details show instance 6 and keep the focus
-    tui.wait_for("· instance 6 · item=7", WAIT).unwrap();
-    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
-    tui.wait_for(
-        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
-        WAIT,
-    )
-    .unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
-    tui.send("BackTab").unwrap();
-    tui.wait_for(
-        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
-        WAIT,
-    )
-    .unwrap();
-    assert!(
-        !tui.screen().contains("Instances · Tab to pick"),
-        "{}",
-        tui.screen()
-    );
-    // Back to the grid, then Tab brings the list back
-    tui.send("Esc").unwrap();
-    tui.wait_for("Tab boxes", WAIT).unwrap();
-    tui.send("Tab").unwrap();
-    tui.wait_for("⏎ pick", WAIT).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 

@@ -547,3 +547,277 @@ fn slash_finds_text_and_n_steps_with_a_count() {
     );
     assert!(!tui.screen().contains("Back to the"), "{}", tui.screen());
 }
+
+#[test]
+fn reports_ingest_grid_shows_failed_load_rows() {
+    let mut app = spawn("grid-failed", 140, 40);
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    open(tui, "reports_ingest");
+    tui.wait_for("duration", WAIT).unwrap();
+    // The newest run is the right-most column of the task row
+    tui.wait_until_text(WAIT, |screen| {
+        screen
+            .lines()
+            .find(|l| l.trim_start_matches(['│', ' ']).starts_with("load_rows"))
+            .is_some_and(|l| l.trim_end_matches(['│', ' ']).ends_with('✗'))
+    })
+    .unwrap();
+}
+
+/// Opens `reports_ingest` and picks the newest `load_rows`, which failed.
+fn to_failed_load_rows(tui: &mut Tui) {
+    tui.wait_for_runs(WAIT).unwrap();
+    open(tui, "reports_ingest");
+    tui.wait_for("│ extract", WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· load_rows", WAIT).unwrap();
+}
+
+#[test]
+fn cell_shows_task_instance_fields() {
+    let mut app = spawn("cell", 140, 40);
+    let tui = &mut app.tui;
+    to_failed_load_rows(tui);
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.wait_for("Hostname", WAIT).unwrap();
+    // The full task instance has arrived once the panel stops saying it is loading
+    tui.wait_gone("loading the rest", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(
+        screen.contains("┌ Run 20") && screen.contains(" · load_rows"),
+        "{screen}"
+    );
+    assert!(screen.contains("failed"), "{screen}");
+}
+
+#[test]
+fn rendered_templates_open() {
+    let mut app = spawn("rendered", 140, 40);
+    let tui = &mut app.tui;
+    to_failed_load_rows(tui);
+    tui.wait_gone("loading the rest", WAIT).unwrap();
+    tui.send("R").unwrap();
+    tui.wait_for("Rendered templates", WAIT).unwrap();
+    tui.wait_for("op_kwargs", WAIT).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Rendered templates", WAIT).unwrap();
+}
+
+#[test]
+fn i_on_the_log_screen_switches_instance_and_keeps_the_log() {
+    let mut app = app("switch-log", &["fixed", "fixed2"], 140, 40, &[]);
+    let tui = &mut app.tui;
+    to_failed_load_rows(tui);
+    tui.wait_for("Try number", WAIT).unwrap();
+    tui.send("L").unwrap();
+    tui.wait_for("DAGs ▸ reports_ingest ▸", WAIT).unwrap();
+    tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
+    assert!(!tui.screen().contains("fixed2"), "{}", tui.screen());
+    tui.send("i").unwrap();
+    tui.wait_for("fixed2", WAIT).unwrap();
+    tui.wait_for("▸ load_rows ▸ try", WAIT).unwrap();
+}
+
+/// Opens `retry_demo`, whose runs all fail at `publish` on try 2 after
+/// `fetch` passed on try 3.
+fn open_retry_demo(tui: &mut Tui) {
+    tui.wait_for_runs(WAIT).unwrap();
+    open(tui, "retry_demo");
+}
+
+#[test]
+fn a_failed_task_shows_its_error_in_a_box_of_its_own() {
+    let mut app = spawn("error-box", 170, 40);
+    let tui = &mut app.tui;
+    open_retry_demo(tui);
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+    // The box is narrower than the line, so it wraps
+    tui.wait_for("ValueError: publish target rejected the batch", WAIT)
+        .unwrap();
+    tui.wait_for("retry_demo.py:16 in publish", WAIT).unwrap();
+    // The details come first, then the error box
+    tui.send("Tab Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("L log  Tab/Esc back", WAIT).unwrap();
+    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
+}
+
+#[test]
+fn an_earlier_failed_try_of_a_green_task_shows_its_error() {
+    let mut app = spawn("error-try", 170, 40);
+    let tui = &mut app.tui;
+    open_retry_demo(tui);
+    tui.send("Down Left Down").unwrap();
+    tui.wait_for("· fetch", WAIT).unwrap();
+    tui.wait_gone("┌ Error", WAIT).unwrap();
+    tui.send("[").unwrap();
+    tui.wait_for("ConnectionError: price API timed out (try 2 of 3)", WAIT)
+        .unwrap();
+}
+
+#[test]
+fn the_run_row_shows_the_first_failed_tasks_error() {
+    let mut app = spawn("error-run", 170, 40);
+    let tui = &mut app.tui;
+    open_retry_demo(tui);
+    tui.send("Down Left").unwrap();
+    tui.wait_for("┌ Error · publish · try 2", WAIT).unwrap();
+}
+
+#[test]
+fn a_short_terminal_shows_the_error_row_and_tab_opens_the_box() {
+    let mut app = spawn("error-short", 100, 24);
+    let tui = &mut app.tui;
+    tui.wait_for("retry_demo", WAIT).unwrap();
+    tui.send("/ r e t r y _ d e m o Enter Enter").unwrap();
+    tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("ValueError: publish target", WAIT).unwrap();
+    assert!(!tui.screen().contains("┌ Error"), "{}", tui.screen());
+    tui.send("Tab Tab").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+}
+
+#[test]
+fn tab_steps_through_the_boxes() {
+    let mut app = spawn("box-focus", 170, 40);
+    let tui = &mut app.tui;
+    open_retry_demo(tui);
+    tui.send("Down Left Down Down").unwrap();
+    tui.wait_for("┌ Error · try 2", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab boxes", WAIT).unwrap();
+}
+
+fn open_mapped(tui: &mut Tui) {
+    tui.wait_for_runs(WAIT).unwrap();
+    open(tui, "mapped_fanout");
+    tui.wait_for("process [ ]", WAIT).unwrap();
+}
+
+#[test]
+fn mapped_fanout_lists_instances_in_the_panel() {
+    let mut app = spawn("mapped", 170, 40);
+    let tui = &mut app.tui;
+    open_mapped(tui);
+    tui.wait_for("1✗/12", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for("item=1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    // The list cursor starts on the first failed instance, 6
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
+    tui.send("Down Enter").unwrap();
+    tui.wait_for("· instance 7 · item=8", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+}
+
+#[test]
+fn bars_show_mapped_instances_under_the_task() {
+    let mut app = spawn("bars", 170, 40);
+    let tui = &mut app.tui;
+    open_mapped(tui);
+    tui.send("b").unwrap();
+    tui.wait_for("0 item=1", WAIT).unwrap();
+    tui.send("Down Down Down").unwrap();
+    tui.wait_for("· instance 0 · item=1", WAIT).unwrap();
+    tui.wait_for("Label", WAIT).unwrap();
+    tui.send("b").unwrap();
+    tui.wait_gone("0 item=1", WAIT).unwrap();
+}
+
+#[test]
+fn mapped_list_takes_the_grids_place_in_a_short_terminal() {
+    let mut app = spawn("mapped-short", 100, 20);
+    let tui = &mut app.tui;
+    tui.wait_for("mapped_fanout", WAIT).unwrap();
+    tui.send("/ m a p p e d _ f a n o u t Enter Enter").unwrap();
+    tui.wait_for("DAGs ▸ mapped_fanout", WAIT).unwrap();
+    tui.wait_for_grid_runs(WAIT).unwrap();
+    tui.wait_for("process [ ]", WAIT).unwrap();
+    tui.send("Down Down").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!tui.screen().contains("Instances"), "{}", tui.screen());
+    tui.send("Tab").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for("item=1", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("Tab to scroll"), "{screen}");
+    assert!(screen.contains("PgUp/PgDn page"), "{screen}");
+    // Twelve rows do not fit: End scrolls the heading away, Home brings it back
+    tui.send("End").unwrap();
+    tui.wait_for("item=12", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+    tui.send("Home").unwrap();
+    tui.wait_for("Instances · Tab to pick", WAIT).unwrap();
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+}
+
+#[test]
+fn the_error_box_follows_the_instance_list_cursor() {
+    let mut app = spawn("error-mapped", 170, 40);
+    let tui = &mut app.tui;
+    open_mapped(tui);
+    tui.send("Down Down").unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
+    tui.wait_for("ValueError: item 7 could not be processed", WAIT)
+        .unwrap();
+    tui.send("Down").unwrap();
+    tui.wait_for("This instance has no error.", WAIT).unwrap();
+    tui.send("Up Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+}
+
+#[test]
+fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
+    let mut app = spawn("pick-focus", 170, 40);
+    let tui = &mut app.tui;
+    open_mapped(tui);
+    tui.send("Down Down").unwrap();
+    tui.wait_for("┌ Error · instance 6 · try 1", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("Tab error  Esc back", WAIT).unwrap();
+    tui.send("Enter").unwrap();
+    // The details show instance 6 and keep the focus
+    tui.wait_for("· instance 6 · item=7", WAIT).unwrap();
+    tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
+    tui.send("BackTab").unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
+    assert!(
+        !tui.screen().contains("Instances · Tab to pick"),
+        "{}",
+        tui.screen()
+    );
+    // Back to the grid, then Tab brings the list back
+    tui.send("Esc").unwrap();
+    tui.wait_for("Tab boxes", WAIT).unwrap();
+    tui.send("Tab").unwrap();
+    tui.wait_for("⏎ pick", WAIT).unwrap();
+}

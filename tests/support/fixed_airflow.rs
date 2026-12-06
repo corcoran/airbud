@@ -5,6 +5,8 @@
 //!   `load_rows` with the recorded demo log.
 //! - `retry_demo` runs every 20 minutes. Its runs fail at `publish` on try 2.
 //! - `weather_hourly` runs hourly. Its newest run started today, on the hour.
+//! - `mapped_fanout` runs daily at 03:00. Its task `process` maps over 12
+//!   items, and instance 6 (`item=7`) fails in every run.
 //! - `digest_weekly`'s next run is a day of the month with two digits.
 //! - `broken_dag.py` has an import error.
 //!
@@ -49,11 +51,16 @@ struct Ti {
     dag: &'static str,
     run_id: String,
     task: &'static str,
+    map_index: i64,
     state: &'static str,
     try_number: u32,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 }
+
+/// `mapped_fanout`'s instances, and the one that fails.
+const MAPPED: i64 = 12;
+const MAPPED_FAILS: i64 = 6;
 
 struct World {
     dags: Vec<Dag>,
@@ -85,15 +92,28 @@ impl World {
             let start = interval_end + Duration::seconds(1);
             let mut t = start;
             for &(task, task_state, try_number) in tasks {
-                tis.push(Ti {
-                    dag,
-                    run_id: run_id.clone(),
-                    task,
-                    state: task_state,
-                    try_number,
-                    start: t,
-                    end: t + Duration::seconds(2),
-                });
+                let indexes = if dag == "mapped_fanout" {
+                    0..MAPPED
+                } else {
+                    -1..0
+                };
+                for map_index in indexes {
+                    let state = match map_index {
+                        -1 => task_state,
+                        MAPPED_FAILS => "failed",
+                        _ => "success",
+                    };
+                    tis.push(Ti {
+                        dag,
+                        run_id: run_id.clone(),
+                        task,
+                        map_index,
+                        state,
+                        try_number,
+                        start: t,
+                        end: t + Duration::seconds(2),
+                    });
+                }
                 t += Duration::seconds(2);
             }
             runs.push(Run {
@@ -140,6 +160,21 @@ impl World {
             );
         }
 
+        let mut three = at(now, 3, 0);
+        if now < three + Duration::minutes(10) {
+            three -= Duration::days(1);
+        }
+        for back in (0..3).rev() {
+            let end = three - Duration::days(back);
+            add(
+                "mapped_fanout",
+                end - Duration::days(1),
+                end,
+                "failed",
+                &[("process", "failed", 1)],
+            );
+        }
+
         // On the hour, so the newest run is today's at any time of day
         let hour = now.duration_trunc(Duration::hours(1)).unwrap();
         for back in (0..6).rev() {
@@ -180,6 +215,15 @@ impl World {
                 tags: &["digest"],
                 tasks: &["send"],
                 next: next_digest,
+            },
+            Dag {
+                id: "mapped_fanout",
+                name: "mapped_fanout",
+                cron: "0 3 * * *",
+                every: "At 03:00",
+                tags: &["fanout"],
+                tasks: &["process"],
+                next: three + Duration::days(1),
             },
             Dag {
                 id: "reports_ingest",
@@ -232,7 +276,7 @@ impl World {
 
     fn interval(dag: &str) -> Duration {
         match dag {
-            "reports_ingest" => Duration::days(1),
+            "reports_ingest" | "mapped_fanout" => Duration::days(1),
             "retry_demo" => Duration::minutes(20),
             "weather_hourly" => Duration::hours(1),
             _ => Duration::days(7),
@@ -261,9 +305,14 @@ impl World {
             .iter()
             .find(|r| r.dag == ti.dag && r.run_id == ti.run_id)
             .unwrap();
+        let kwargs = if ti.map_index >= 0 {
+            json!({"item": ti.map_index + 1})
+        } else {
+            json!({})
+        };
         json!({
             "dag_id": ti.dag, "dag_run_id": ti.run_id, "task_id": ti.task,
-            "task_display_name": ti.task, "map_index": -1, "state": ti.state,
+            "task_display_name": ti.task, "map_index": ti.map_index, "state": ti.state,
             "try_number": ti.try_number, "max_tries": ti.try_number.max(1) - 1,
             "execution_date": stamp(run.logical),
             "start_date": stamp(ti.start), "end_date": stamp(ti.end),
@@ -271,7 +320,7 @@ impl World {
             "operator": "PythonOperator", "hostname": "9a0e0e523e51", "unixname": "airflow",
             "pid": 283, "pool": "default_pool", "pool_slots": 1, "priority_weight": 1,
             "queue": "default", "executor": null, "executor_config": "{}", "note": null,
-            "rendered_fields": {"op_args": [], "op_kwargs": {}, "templates_dict": null},
+            "rendered_fields": {"op_args": [], "op_kwargs": kwargs, "templates_dict": null},
             "rendered_map_index": null, "sla_miss": null, "trigger": null,
             "triggerer_job": null,
         })
@@ -280,6 +329,18 @@ impl World {
     fn log(&self, ti: &Ti, try_number: u32) -> String {
         match (ti.dag, ti.task, ti.state) {
             ("reports_ingest", "load_rows", "failed") => LOAD_ROWS_LOG.to_string(),
+            ("mapped_fanout", "process", "failed") => format!(
+                "9a0e0e523e51\n\
+                 [{0}] {{taskinstance.py:2865}} INFO - Starting attempt {1} of 1\n\
+                 [{0}] {{taskinstance.py:3310}} ERROR - Task failed with exception\n\
+                 Traceback (most recent call last):\n  \
+                 File \"/opt/airflow/dags/mapped_fanout.py\", line 9, in process\n    \
+                 raise ValueError(f\"item {{item}} could not be processed\")\n\
+                 ValueError: item {2} could not be processed\n",
+                stamp(ti.start),
+                try_number,
+                ti.map_index + 1,
+            ),
             ("retry_demo", "publish", _) => format!(
                 "9a0e0e523e51\n\
                  [{0}] {{taskinstance.py:2865}} INFO - Starting attempt {1} of 2\n\
@@ -449,7 +510,8 @@ impl Respond for World {
                             json!({
                                 "task_id": t, "task_display_name": t,
                                 "operator_name": "PythonOperator", "downstream_task_ids": down,
-                                "is_mapped": false, "trigger_rule": "all_success", "doc_md": null,
+                                "is_mapped": dag.id == "mapped_fanout", "trigger_rule": "all_success",
+                                "doc_md": null,
                             })
                         })
                         .collect();
@@ -536,11 +598,31 @@ impl Respond for World {
                 ok(json!({"task_instances": tis, "total_entries": total}))
             }
             ("GET", ["dags", id, "dagRuns", run, "taskInstances", task, rest @ ..]) => {
-                let Some(ti) = self
-                    .tis
-                    .iter()
-                    .find(|t| t.dag == *id && t.run_id == *run && t.task == *task)
-                else {
+                // A mapped instance is `{task}/{map_index}/…`, but its log and
+                // XComs take `?map_index=`
+                let (map_index, rest) = match rest.split_first() {
+                    Some((first, tail)) if first.parse::<i64>().is_ok() => {
+                        (first.parse().unwrap(), tail)
+                    }
+                    _ => {
+                        let asked = query.get("map_index").and_then(|v| v.parse().ok());
+                        (asked.unwrap_or(-1), rest)
+                    }
+                };
+                if rest == ["listMapped"] {
+                    let tis: Vec<Value> = self
+                        .tis
+                        .iter()
+                        .filter(|t| t.dag == *id && t.run_id == *run && t.task == *task)
+                        .filter(|t| t.map_index >= 0)
+                        .map(|t| self.ti_json(t))
+                        .collect();
+                    let total = tis.len();
+                    return ok(json!({"task_instances": tis, "total_entries": total}));
+                }
+                let Some(ti) = self.tis.iter().find(|t| {
+                    t.dag == *id && t.run_id == *run && t.task == *task && t.map_index == map_index
+                }) else {
                     return ResponseTemplate::new(404);
                 };
                 match rest {
@@ -560,7 +642,6 @@ impl Respond for World {
                         ok(json!({"task_instances": tries, "total_entries": total}))
                     }
                     ["dependencies"] => ok(json!({"dependencies": []})),
-                    ["listMapped"] => none("task_instances"),
                     ["xcomEntries"] => none("xcom_entries"),
                     ["logs", n] => {
                         let n: u32 = n.parse().unwrap_or(1);
