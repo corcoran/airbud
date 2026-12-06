@@ -123,15 +123,54 @@ impl Tui {
         }
     }
 
-    /// Waits until the DAG list has its runs: a `■` is drawn on the `weather_hourly`
-    /// row. Before that the list is in name order, and the runs reorder it.
+    /// Waits until the DAG list has its runs: some row's last-10 strip shows a
+    /// `■`, or two `✗` in a row. A broken file's single `✗` shows before them.
+    /// The runs come in one batch, and they set the list's order.
     pub fn wait_for_runs(&mut self, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| {
-            screen
-                .lines()
-                .any(|l| l.contains("weather_hourly") && l.contains('■'))
+            screen.lines().any(|l| l.contains('■') || l.contains("✗✗"))
         })
         .map_err(|screen| anyhow!("timed out waiting for runs. Screen:\n{screen}"))
+    }
+
+    /// Moves the DAG list's cursor onto `dag_id`, a whole word on screen. Each
+    /// step heads for the row it is on now, so a refresh that reorders the list
+    /// cannot carry it past.
+    pub fn select_dag(&mut self, dag_id: &str, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let step = {
+                let parser = self.parser.lock().unwrap();
+                let screen = parser.screen();
+                let (_, cols) = screen.size();
+                let rows: Vec<String> = screen.rows(0, cols.get()).collect();
+                let found = rows.iter().enumerate().find_map(|(r, text)| {
+                    word_at(text, dag_id).map(|i| (r as u16, text[..i].chars().count() as u16))
+                });
+                match found {
+                    Some((row, col)) => {
+                        let inverse = |r: u16| screen.cell(r, col).is_some_and(|c| c.inverse());
+                        if inverse(row) {
+                            return Ok(());
+                        }
+                        let cursor = (0..rows.len() as u16).find(|&r| inverse(r));
+                        Some(if cursor.is_some_and(|c| c > row) {
+                            "Up"
+                        } else {
+                            "Down"
+                        })
+                    }
+                    None => Some("Down"),
+                }
+            };
+            if Instant::now() >= deadline {
+                bail!("could not select {dag_id:?}. Screen:\n{}", self.screen());
+            }
+            if let Some(key) = step {
+                self.send(key)?;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Waits until the DAG view's `run` row has runs in it, or the `·` of a
@@ -139,6 +178,16 @@ impl Tui {
     pub fn wait_for_grid_runs(&mut self, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| screen.lines().any(has_runs_in_run_row))
             .map_err(|screen| anyhow!("timed out waiting for the grid's runs. Screen:\n{screen}"))
+    }
+
+    /// Waits until `done` holds for the screen text.
+    pub fn wait_until_text(
+        &mut self,
+        timeout: Duration,
+        done: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        self.wait_until(timeout, done)
+            .map_err(|screen| anyhow!("timed out waiting for the screen. Screen:\n{screen}"))
     }
 
     pub fn wait_gone(&mut self, needle: &str, timeout: Duration) -> Result<()> {
@@ -314,9 +363,19 @@ fn has_runs_in_run_row(line: &str) -> bool {
         .is_some_and(|cells| !cells.trim().is_empty())
 }
 
+/// The byte index of `word` in `text` where it stands alone: no letter, digit
+/// or `_` right before or after it.
+fn word_at(text: &str, word: &str) -> Option<usize> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).map(|(i, _)| i).find(|&i| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + word.len()..].chars().next().is_some_and(part)
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Tui, has_runs_in_run_row};
+    use super::{Tui, has_runs_in_run_row, word_at};
     use std::path::Path;
     use std::time::Duration;
 
@@ -349,5 +408,16 @@ mod tests {
         ));
         assert!(!has_runs_in_run_row("│ run_rows             ■     ✗     │"));
         assert!(!has_runs_in_run_row("│ load_rows            ■     ✗     │"));
+    }
+
+    #[test]
+    fn word_at_finds_a_name_only_where_it_stands_alone() {
+        assert_eq!(
+            word_at("  write_clear_wide  write_clear  ", "write_clear"),
+            Some(20)
+        );
+        assert_eq!(word_at("✗ write_clear", "write_clear"), Some(4));
+        assert_eq!(word_at("write_clear_wide", "write_clear"), None);
+        assert_eq!(word_at("my_write_clear", "write_clear"), None);
     }
 }

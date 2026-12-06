@@ -33,17 +33,10 @@ fn spawn_sized(name: &str, cols: u16, rows: u16) -> (Tui, std::path::PathBuf) {
     (tui, cache)
 }
 
-/// Walks the DAG list down to `dag_id`.
+/// Moves the DAG list cursor onto `dag_id` once the runs have ordered the list.
 fn select(tui: &mut Tui, dag_id: &str) {
     tui.wait_for_runs(WAIT).unwrap();
-    for _ in 0..60 {
-        if tui.inverse_at(dag_id) == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
+    tui.select_dag(dag_id, WAIT).unwrap();
 }
 
 /// Walks the DAG list down to `dag_id` and opens it.

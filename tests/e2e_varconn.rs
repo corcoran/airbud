@@ -234,20 +234,21 @@ fn wait_selected(tui: &mut Tui, needle: &str) {
     panic!("{needle} never got the cursor:\n{}", tui.screen());
 }
 
-/// The variables in the order the tab shows them.
-fn variables_on_screen(tui: &mut Tui) -> Vec<&'static str> {
+/// The variable keys in the order the tab shows them: the rows between the
+/// `key` header and the first blank row. Leftovers from other tests count too.
+fn variables_on_screen(tui: &mut Tui) -> Vec<String> {
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
     let screen = tui.screen();
-    let mut keys = [
-        "alert_channel",
-        "demo_api_key",
-        "reports_sites",
-        "season_end",
-    ];
-    keys.sort_by_key(|k| screen.lines().position(|l| l.contains(k)));
-    keys.to_vec()
+    screen
+        .lines()
+        .skip_while(|l| !l.starts_with("│ key "))
+        .skip(1)
+        .map(|l| l.trim_matches(['│', ' ']))
+        .take_while(|l| !l.is_empty())
+        .map(|l| l.split_whitespace().next().unwrap().to_string())
+        .collect()
 }
 
 #[test]
@@ -256,7 +257,8 @@ fn gg_goes_to_the_first_variable_and_one_g_waits() {
     let (mut tui, cache) = spawn("variables-gg");
     tui.wait_for("failing now", WAIT).unwrap();
     let keys = variables_on_screen(&mut tui);
-    let (first, last) = (keys[0], keys[keys.len() - 1]);
+    assert!(keys.len() > 1, "{keys:?}");
+    let (first, last) = (keys[0].as_str(), keys[keys.len() - 1].as_str());
     wait_selected(&mut tui, first);
     tui.send("G").unwrap();
     wait_selected(&mut tui, last);

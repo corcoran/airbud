@@ -85,14 +85,7 @@ fn select(tui: &mut Tui) {
 
 fn select_dag(tui: &mut Tui, dag_id: &str) {
     tui.wait_for_runs(WAIT).unwrap();
-    for _ in 0..60 {
-        if tui.inverse_at(dag_id) == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
+    tui.select_dag(dag_id, WAIT).unwrap();
 }
 
 const TRIGGER_DAG: &str = "write_trigger";

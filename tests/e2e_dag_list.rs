@@ -113,20 +113,7 @@ fn enter_opens_details() {
     let mut tui = spawn("details", 120, 40);
     tui.wait_for("failing now", WAIT).unwrap();
     tui.wait_for_runs(WAIT).unwrap();
-    // Which DAGs fail now varies with the demo's history, so walk down to it.
-    for _ in 0..10 {
-        if tui.inverse_at("reports_ingest") == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    assert_eq!(
-        tui.inverse_at("reports_ingest"),
-        Some(true),
-        "{}",
-        tui.screen()
-    );
+    tui.select_dag("reports_ingest", WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     tui.wait_gone("failing now", WAIT).unwrap();
@@ -223,7 +210,6 @@ fn a_paste_goes_into_the_filter_without_its_line_break() {
 #[test]
 #[ignore]
 fn slash_filters_and_ranks_dags() {
-    // `wait_for_runs` needs `weather_hourly` on screen, and 30 rows don't reach it
     let mut tui = spawn("filter", 120, 30);
     tui.wait_for("failing now", WAIT).unwrap();
     tui.send("/ backup").unwrap();
@@ -260,12 +246,12 @@ fn slash_filters_and_ranks_dags() {
         tui.screen()
     );
     tui.send("Esc").unwrap();
-    tui.wait_for("reports_ingest", WAIT).unwrap();
+    tui.wait_for("broken_dag.py", WAIT).unwrap();
     tui.wait_gone("match \"backup\"", WAIT).unwrap();
 
-    // The first tag is `ops`, which holds no backup DAG
+    // The first tag is `ops`, which holds no backup DAG. A tag hides broken files.
     tui.send("Tab").unwrap();
-    tui.wait_gone("reports_ingest", WAIT).unwrap();
+    tui.wait_gone("broken_dag.py", WAIT).unwrap();
     tui.send("/ backup").unwrap();
     tui.wait_for("No DAG matches \"backup\".", WAIT).unwrap();
     tui.wait_for(

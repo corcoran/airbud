@@ -187,7 +187,12 @@ fn tab_cycles_tags_on_the_dag_list() {
 
     tui.send("BackTab").unwrap();
     tui.send("BackTab").unwrap();
-    tui.wait_for_runs(SHORT).unwrap();
+    for _ in 0..50 {
+        if tui.inverse_at("all  ") == Some(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(tui.inverse_at("all  "), Some(true), "{}", tui.screen());
 
     tui.send("Tab").unwrap();
@@ -307,19 +312,7 @@ fn local_tags_stand_apart_from_airflow_tags() {
     tui.send("Esc").unwrap();
     tui.wait_gone("Esc closes", SHORT).unwrap();
 
-    for _ in 0..60 {
-        if tui.inverse_at("reports_ingest") == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    assert_eq!(
-        tui.inverse_at("reports_ingest"),
-        Some(true),
-        "{}",
-        tui.screen()
-    );
+    tui.select_dag("reports_ingest", WAIT).unwrap();
     tui.send("T").unwrap();
     tui.wait_for("From the DAG file:", SHORT).unwrap();
     let screen = tui.screen();

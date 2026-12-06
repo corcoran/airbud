@@ -313,16 +313,28 @@ fn daily_fills_a_wide_screen_with_more_days() {
     tui.send("Tab").unwrap();
     tui.wait_for("Schedule · Daily", WAIT).unwrap();
     // 340 columns hold 26 days, ending today in the demo's UTC
-    let today = chrono::Utc::now().date_naive();
     let label = |d: chrono::NaiveDate| d.format("%a %-d").to_string();
-    tui.wait_for(&label(today - chrono::Duration::days(25)), WAIT)
-        .unwrap();
+    // A day label stands alone: `Fri 1` must not match inside `Fri 15`
+    let shows = |screen: &str, label: &str| {
+        screen.match_indices(label).any(|(i, _)| {
+            !screen[i + label.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        })
+    };
+    let first = chrono::Utc::now().date_naive();
+    // Midnight can pass while the test runs, so either date may be today
+    let fits = |screen: &str, today: chrono::NaiveDate| {
+        shows(screen, &label(today))
+            && shows(screen, &label(today - chrono::Duration::days(25)))
+            && !shows(screen, &label(today - chrono::Duration::days(26)))
+    };
+    tui.wait_until_text(WAIT, |screen| {
+        fits(screen, first) || fits(screen, chrono::Utc::now().date_naive())
+    })
+    .unwrap();
     let screen = tui.screen();
-    assert!(screen.contains(&label(today)), "{screen}");
-    assert!(
-        !screen.contains(&label(today - chrono::Duration::days(26))),
-        "{screen}"
-    );
     assert!(screen.contains("│ Today · Daily"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }

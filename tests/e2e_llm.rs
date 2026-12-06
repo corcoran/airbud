@@ -40,14 +40,7 @@ fn spawn(name: &str) -> (Tui, PathBuf) {
 }
 
 fn select(tui: &mut Tui, needle: &str) {
-    for _ in 0..60 {
-        if tui.inverse_at(needle) == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    assert_eq!(tui.inverse_at(needle), Some(true), "{}", tui.screen());
+    tui.select_dag(needle, WAIT).unwrap();
 }
 
 /// The toast appears before the clipboard command has finished writing.

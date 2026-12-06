@@ -120,16 +120,9 @@ fn a_failing_dags_error_sits_under_it() {
         .unwrap();
 }
 
-/// Walks the DAG list down to `dag_id` and opens it.
+/// Selects `dag_id` and opens it.
 fn open(tui: &mut Tui, dag_id: &str) {
-    for _ in 0..60 {
-        if tui.inverse_at(dag_id) == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    assert_eq!(tui.inverse_at(dag_id), Some(true), "{}", tui.screen());
+    tui.select_dag(dag_id, WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_for(&format!("DAGs ▸ {dag_id}"), WAIT).unwrap();
     tui.wait_for_grid_runs(WAIT).unwrap();
