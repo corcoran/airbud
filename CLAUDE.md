@@ -2,15 +2,26 @@
 
 ## Project Overview
 
-A Rust Ratatui terminal client for Apache Airflow 2.10.x, modelled on the sibling project `~/Peak/stui`. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds three DAG actions: pause, clear and trigger; v3 adds editing variables and connections. Search exists only on the DAG list and the task log.**
+A Rust Ratatui terminal client for Apache Airflow 2.10.x. It talks to Amazon MWAA (web login token, then the Airflow REST API) and to plain Airflow with basic auth. **v1 is read-only; v2 adds three DAG actions: pause, clear and trigger; v3 adds editing variables and connections. Search exists only on the DAG list and the task log.**
 
-The approved design is `specs/2026-11-28-airbud-design.md` in the author's dev notes, outside this repo. Project-wide rules also follow `~/Peak/stui/CLAUDE.md` (TDD, formatting, commit style). Where they differ, this file wins.
+The approved design is `specs/2026-11-28-airbud-design.md` in the author's dev notes, outside this repo.
 
 ## Rules
 
 ### Test-Driven Development is mandatory
 
-Write the failing test first, run it and see it fail, write the minimum code to pass, run it and see it pass, then commit. For a bug, write a test that reproduces it first.
+Write the failing test first, run it and see it fail, write the minimum code to pass, run it and see it pass, then commit. For a bug, write a test that reproduces it first. If a test fails, fix the code, not the test.
+
+Cover the happy path, edge cases, error cases and state changes. Unit tests sit inline in a `#[cfg(test)] mod tests` at the bottom of each module. `tests/*.rs` holds the e2e tests, which drive the binary, and a few tests against the demo Airflow.
+
+If a change does not fix the problem, revert it before you try something else. Fixes stacked on a failed attempt hide the real cause.
+
+### Code style
+
+- Never commit code that fails `cargo fmt --check`. Lines stay within 100 characters.
+- Clippy runs with `-D warnings`. Common fixes: `is_some_and` or `is_none_or` in place of `map_or` with a bool, `.first()` in place of `.get(0)`, `saturating_sub()` where a subtraction can go below zero, `if let` for a single pattern, a `Default` impl for a type with `new()`, and a boxed variant for a large enum variant.
+- Ratatui draw functions may use `#[allow(clippy::too_many_arguments)]`.
+- The build has no compiler warnings.
 
 ### Scope
 
