@@ -29,12 +29,32 @@ pub struct DayCounts {
     pub failed: u64,
 }
 
+/// Creates `dir` owner-only if it is missing, but leaves an existing folder as it is, since
+/// `--cache-dir` can name any folder. `cache.db` is always owner-only, and SQLite gives its
+/// journal files the mode of the database file.
+fn make_private(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let path = dir.join("cache.db");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 impl Cache {
     /// Opens `dir/cache.db`, creating it. A file written by another schema
     /// version is emptied. A file that isn't a database is an error.
+    /// The folder and the file are private to the user: a snapshot holds run confs.
     pub fn open(dir: &Path) -> Result<Cache> {
-        std::fs::create_dir_all(dir)?;
-        let conn = Connection::open(dir.join("cache.db"))?;
+        let path = make_private(dir)?;
+        let conn = Connection::open(path)?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS meta (version INTEGER NOT NULL)",
             [],
@@ -261,6 +281,34 @@ mod tests {
             "logical_date": "2026-11-28T01:00:00Z",
         }))
         .unwrap()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_cache_only_its_owner_can_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("airbud");
+        Cache::open(&cache_dir).unwrap();
+        assert_eq!(mode(&cache_dir), 0o700);
+        assert_eq!(mode(&cache_dir.join("cache.db")), 0o600);
+    }
+
+    #[test]
+    fn an_old_cache_file_that_others_can_read_is_made_private_and_its_folder_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("airbud");
+        Cache::open(&cache_dir).unwrap();
+        let db = cache_dir.join("cache.db");
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Cache::open(&cache_dir).unwrap();
+        assert_eq!(mode(&cache_dir), 0o755);
+        assert_eq!(mode(&db), 0o600);
     }
 
     fn at() -> DateTime<Utc> {

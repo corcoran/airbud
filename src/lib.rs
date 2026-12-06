@@ -47,14 +47,32 @@ pub fn debug_log(msg: &str) {
 
 /// One write call per line. In append mode that keeps lines from different
 /// threads whole; `writeln!` makes several calls, and they interleave.
+/// The default path is in a temp folder that other users may share, so the
+/// log is never a symlink, must be the user's own, and only they can read it.
 fn append(path: &std::path::Path, line: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
+    if let Ok(mut file) = open_private_log(path) {
         let _ = file.write_all(format!("{line}\n").as_bytes());
     }
+}
+
+fn open_private_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(std::io::Error::other(
+            "the debug log belongs to another user",
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 #[cfg(feature = "e2e")]
@@ -97,6 +115,43 @@ mod tests {
             broken.len()
         );
         assert_eq!(text.lines().count(), 1600);
+    }
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_debug_log_only_its_owner_can_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("debug.log");
+        super::append(&path, "one");
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn an_old_debug_log_that_others_can_read_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("debug.log");
+        std::fs::write(&path, "old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::append(&path, "new");
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\nnew\n");
+    }
+
+    #[test]
+    fn a_debug_log_path_that_is_a_symlink_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "keep\n").unwrap();
+        let link = dir.path().join("debug.log");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        super::append(&link, "leak");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
     }
 
     #[test]

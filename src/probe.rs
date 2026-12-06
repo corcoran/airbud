@@ -9,6 +9,7 @@ use crate::airflow::types::{ScheduleInterval, TiState};
 use crate::airflow::{build_client, check_instance, mwaa_session};
 use crate::config::{InstanceConfig, InstanceKind};
 use crate::logic::secrets::should_hide;
+use crate::logic::traceback::sanitize;
 
 const SAMPLE_LINES: usize = 5;
 const SAMPLE_WIDTH: usize = 200;
@@ -284,11 +285,12 @@ fn sample(out: &mut String, content: &str) {
 }
 
 /// A line with a sensitive word or the word cookie shows only its length.
+/// Terminal escapes and control characters are dropped.
 fn sample_line(line: &str) -> String {
     if should_hide(line) || line.to_lowercase().contains("cookie") {
         return format!("<{} chars hidden>", line.chars().count());
     }
-    line.chars().take(SAMPLE_WIDTH).collect()
+    sanitize(line).chars().take(SAMPLE_WIDTH).collect()
 }
 
 /// Replaces everything after the `#`, where the web login token lives.
@@ -323,6 +325,22 @@ mod tests {
     use serde_json::Value;
 
     const FAKE_TOKEN: &str = "FAKE-TOKEN-9f8e7d";
+
+    #[test]
+    fn a_sample_line_drops_terminal_escapes_and_control_characters() {
+        let line = "a\x1b]52;c;ZXZpbA==\x07b\x1b[2Jc\x1b]0;title\x1b\\d\re";
+        assert_eq!(sample_line(line), "abcde");
+    }
+
+    #[test]
+    fn a_sample_line_keeps_plain_text_and_its_width_limit() {
+        assert_eq!(
+            sample_line("[t] {x.py:1} INFO - ok"),
+            "[t] {x.py:1} INFO - ok"
+        );
+        let long = "x".repeat(SAMPLE_WIDTH + 10);
+        assert_eq!(sample_line(&long).chars().count(), SAMPLE_WIDTH);
+    }
 
     fn field(file: &str, key: &str) -> Value {
         let v: Value = serde_json::from_str(file).unwrap();
