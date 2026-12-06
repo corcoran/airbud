@@ -67,7 +67,7 @@ jobs:
         run: |
           mkdir -p package/airbud
           cp target/x86_64-unknown-linux-musl/release/airbud package/airbud/
-          cp README.md CHANGELOG.md config.yaml.example package/airbud/
+          cp README.md CHANGELOG.md LICENSE config.yaml.example package/airbud/
           tar -czf airbud-linux-x86_64.tar.gz -C package airbud
 
       - name: Upload artifact
@@ -108,7 +108,7 @@ jobs:
         run: |
           mkdir -p package/airbud
           cp target/aarch64-unknown-linux-musl/release/airbud package/airbud/
-          cp README.md CHANGELOG.md config.yaml.example package/airbud/
+          cp README.md CHANGELOG.md LICENSE config.yaml.example package/airbud/
           tar -czf airbud-linux-aarch64.tar.gz -C package airbud
 
       - name: Upload artifact
@@ -144,7 +144,7 @@ jobs:
         run: |
           mkdir -p package/airbud
           cp target/x86_64-apple-darwin/release/airbud package/airbud/
-          cp README.md CHANGELOG.md config.yaml.example package/airbud/
+          cp README.md CHANGELOG.md LICENSE config.yaml.example package/airbud/
           tar -czf airbud-macos-intel.tar.gz -C package airbud
 
       - name: Upload artifact
@@ -177,7 +177,7 @@ jobs:
         run: |
           mkdir -p package/airbud
           cp target/release/airbud package/airbud/
-          cp README.md CHANGELOG.md config.yaml.example package/airbud/
+          cp README.md CHANGELOG.md LICENSE config.yaml.example package/airbud/
           tar -czf airbud-macos-arm64.tar.gz -C package airbud
 
       - name: Upload artifact

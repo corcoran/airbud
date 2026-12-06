@@ -462,3 +462,7 @@ cargo test
 Every commit subject starts with a type, such as `feat:`, `fix:` or `docs:`. [`CLAUDE.md`](CLAUDE.md#commits) lists the types. The `feat` and `fix` commits since the last release decide the next version.
 
 `scripts/release.sh` makes a release. It suggests the next version and opens the new [CHANGELOG](CHANGELOG.md) section in your editor. Then it runs the checks, commits and tags, and it asks before each push. The tag starts the Release workflow. That workflow builds the four archives and makes a draft release, which you review and publish.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
