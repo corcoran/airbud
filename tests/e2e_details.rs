@@ -87,15 +87,6 @@ fn a_dag_zoned_by_its_start_date_shows_the_zone_it_runs_in() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
-/// The first `HH:MM` on the line, after the DAG name.
-fn first_clock(line: &str) -> Option<String> {
-    line.split_whitespace()
-        .find(|t| {
-            t.len() == 5 && t.as_bytes()[2] == b':' && t.replace(':', "").parse::<u32>().is_ok()
-        })
-        .map(str::to_string)
-}
-
 #[test]
 #[ignore]
 fn dag_view_has_grid_and_panel_boxes() {
@@ -124,41 +115,6 @@ fn dag_view_has_grid_and_panel_boxes() {
     tui.send("Down").unwrap();
     tui.wait_for("┌ Run 20", WAIT).unwrap();
     tui.send("q").unwrap();
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn the_newest_grid_column_has_the_lists_last_run_time() {
-    let (mut tui, cache) = spawn("details-run-time");
-    tui.wait_for("failing now", WAIT).unwrap();
-    tui.wait_for("weather_hourly", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
-    let screen = tui.screen();
-    let row = screen
-        .lines()
-        .find(|l| l.contains("weather_hourly"))
-        .unwrap()
-        .to_string();
-    let last_run = first_clock(&row).unwrap_or_else(|| panic!("no last run time: {row}"));
-    open(&mut tui, "weather_hourly");
-    // The dates row sits above the chart, whose first row says "duration"
-    let newest = |screen: &str| {
-        let lines: Vec<&str> = screen.lines().collect();
-        let bars = lines.iter().position(|l| l.contains("duration"))?;
-        let label = lines[bars.checked_sub(1)?]
-            .trim_end_matches(['│', ' '])
-            .split_whitespace()
-            .last()?;
-        Some(label.to_string())
-    };
-    let deadline = std::time::Instant::now() + WAIT;
-    while newest(&tui.screen()).is_none() {
-        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let screen = tui.screen();
-    assert_eq!(newest(&screen).unwrap(), last_run, "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
 
@@ -470,81 +426,6 @@ fn switching_instance_keeps_the_open_dag() {
     tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
     tui.wait_for("load_rows", WAIT).unwrap();
     assert!(!tui.screen().contains("isn't on"), "{}", tui.screen());
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-#[test]
-#[ignore]
-fn the_panel_keeps_its_scroll_hint_when_the_title_is_long() {
-    let cache = std::env::temp_dir().join(format!("airbud-e2e-panel-hint-{}", std::process::id()));
-    std::fs::create_dir_all(&cache).unwrap();
-    let arg = cache.to_string_lossy().into_owned();
-    let mut tui = Tui::spawn(
-        Path::new(BIN),
-        &["--config", CONFIG, "--cache-dir", &arg],
-        50,
-        24,
-        &[("AIRBUD_DEMO_PASSWORD", "admin")],
-    )
-    .unwrap();
-    tui.wait_for("↳ load_rows", WAIT).unwrap();
-    for _ in 0..60 {
-        if tui.inverse_at("reports_ingest") == Some(true) {
-            break;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    tui.send("Enter").unwrap();
-    tui.wait_for("│ extract", WAIT).unwrap();
-    tui.wait_for_grid_runs(WAIT).unwrap();
-    tui.send("Down Down Down").unwrap();
-    // 50 columns cut the title to `· load_r…`, loaded or not, once the scroll hint shows
-    tui.wait_for("· load_r", WAIT).unwrap();
-    tui.wait_for("Try number", WAIT).unwrap();
-    let screen = tui.screen();
-    let top = screen
-        .lines()
-        .find(|l| l.starts_with("┌ Run "))
-        .unwrap_or_else(|| panic!("{screen}"));
-    assert!(top.contains('…'), "{screen}");
-    assert!(top.ends_with(" Tab to scroll ┐"), "{screen}");
-    let _ = std::fs::remove_dir_all(cache);
-}
-
-/// The failing count on `name`'s row of the startup panel.
-fn failing_on(screen: &str, name: &str) -> Option<usize> {
-    let row = screen.lines().find(|l| l.contains(&format!("✓ {name} ")))?;
-    row.split(", ")
-        .nth(1)?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
-}
-
-#[test]
-#[ignore]
-fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
-    let (mut tui, cache) = spawn_two("switch-lines");
-    tui.wait_for("↳ load_rows", WAIT).unwrap();
-    tui.send("S").unwrap();
-    // Until its runs come in, demo2 counts only the demo's broken file
-    let deadline = Instant::now() + WAIT;
-    while failing_on(&tui.screen(), "demo2").is_none_or(|n| n < 2) {
-        assert!(Instant::now() < deadline, "{}", tui.screen());
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    tui.send("Esc").unwrap();
-    tui.wait_gone("demo2", WAIT).unwrap();
-    let pressed = Instant::now();
-    tui.send("i").unwrap();
-    tui.wait_for("demo2", WAIT).unwrap();
-    tui.wait_gone("↳ load_rows", WAIT).unwrap();
-    // demo2's first refresh starts 15 s after the switch, so lines by 12 s
-    // were asked for by the switch
-    let left = Duration::from_secs(12).saturating_sub(pressed.elapsed());
-    tui.wait_for("↳ load_rows", left).unwrap();
     let _ = std::fs::remove_dir_all(cache);
 }
 

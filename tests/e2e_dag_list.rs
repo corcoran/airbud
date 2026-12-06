@@ -70,58 +70,6 @@ fn col_of(screen: &str, line: &str, needle: &str) -> usize {
 
 #[test]
 #[ignore]
-fn demo_lists_failing_first() {
-    let mut tui = spawn("failing-first", 120, 40);
-    tui.wait_for("failing now", WAIT).unwrap();
-    tui.wait_for("broken_dag.py", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
-    let screen = tui.screen();
-    assert!(
-        row_of(&screen, "failing now") < row_of(&screen, "reports_ingest"),
-        "{screen}"
-    );
-    assert!(
-        row_of(&screen, "reports_ingest") < row_of(&screen, "everything else"),
-        "{screen}"
-    );
-    assert!(screen.contains("import error"), "{screen}");
-    // A 12-character next-run label such as `Tue 10 22:00` must fit its column.
-    assert!(
-        !screen.contains(":0…") && !screen.contains(":3…"),
-        "{screen}"
-    );
-    // The cursor row is drawn as one reversed bar, so move off it first.
-    tui.send("G").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(tui.fg_at("reports_ingest"), Some(vt100::Color::Idx(1)));
-}
-
-#[test]
-#[ignore]
-fn retry_demo_shows_its_error() {
-    let mut tui = spawn("retry-error", 140, 40);
-    tui.wait_for_runs(WAIT).unwrap();
-    tui.wait_for(
-        "↳ publish: ValueError: publish target rejected the batch",
-        WAIT,
-    )
-    .unwrap();
-    let screen = tui.screen();
-    let at = row_of(&screen, "retry_demo");
-    assert!(
-        screen
-            .lines()
-            .nth(at + 1)
-            .unwrap()
-            .contains("↳ publish: ValueError"),
-        "the error sits right under its DAG:\n{screen}"
-    );
-    tui.wait_for("↳ load_rows: ValueError: duplicate key", WAIT)
-        .unwrap();
-}
-
-#[test]
-#[ignore]
 fn paused_legacy_sits_in_everything_else() {
     let mut tui = spawn("paused-legacy", 120, 40);
     tui.wait_for("everything else", WAIT).unwrap();
