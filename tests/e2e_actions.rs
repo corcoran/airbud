@@ -867,3 +867,27 @@ fn read_only_hides_m_and_says_so() {
     tui.wait_for("This instance is read-only.", WAIT).unwrap();
     assert!(!tui.screen().contains("Mark on"));
 }
+
+#[test]
+#[ignore]
+fn the_trigger_form_is_115_columns_wide_shows_each_default_and_marks_the_focus() {
+    let mut tui = spawn("actions-trigger-width");
+    select_dag(&mut tui, TRIGGER_DAG);
+    tui.send("t").unwrap();
+    tui.wait_for("Trigger write_trigger on demo", WAIT).unwrap();
+    tui.wait_for("default: 7", WAIT).unwrap();
+    let screen = tui.screen();
+    let top = screen
+        .lines()
+        .find(|l| l.contains("Trigger write_trigger on demo"))
+        .unwrap();
+    let from = top.chars().position(|c| c == '┌').unwrap();
+    let to = top.chars().position(|c| c == '┐').unwrap();
+    assert_eq!(to - from + 1, 115, "{screen}");
+    assert!(screen.contains("default: 7"), "{screen}");
+    assert!(screen.contains("default: east"), "{screen}");
+    assert_eq!(tui.inverse_at("▸"), Some(true), "{screen}");
+    tui.send("Esc").unwrap();
+    tui.wait_gone("Trigger write_trigger on demo", WAIT)
+        .unwrap();
+}

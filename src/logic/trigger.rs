@@ -107,22 +107,22 @@ fn hint_for(kind: &FieldKind, schema: &Map<String, Value>) -> String {
                 .map(Value::to_string)
         };
         match (num("minimum"), num("maximum")) {
-            (Some(lo), Some(hi)) => format!(" · {lo} to {hi}"),
-            (Some(lo), None) => format!(" · {lo} or more"),
-            (None, Some(hi)) => format!(" · up to {hi}"),
+            (Some(lo), Some(hi)) => format!(" ({lo} to {hi})"),
+            (Some(lo), None) => format!(" ({lo} or more)"),
+            (None, Some(hi)) => format!(" (up to {hi})"),
             (None, None) => String::new(),
         }
     };
     match kind {
         FieldKind::Text => match schema.get("pattern").and_then(Value::as_str) {
-            Some(p) => format!("string · {p}"),
+            Some(p) => format!("string ({p})"),
             None => "string".into(),
         },
         FieldKind::Integer => format!("integer{}", limits()),
         FieldKind::Number => format!("number{}", limits()),
         FieldKind::Bool => "boolean".into(),
         FieldKind::Choice(c) => c.join(" · "),
-        FieldKind::Json => "JSON · edit with ^E".into(),
+        FieldKind::Json => "JSON (edit with ^E)".into(),
     }
 }
 
@@ -304,7 +304,7 @@ mod tests {
         let customer = field(&fields, "customer");
         assert_eq!(customer.kind, FieldKind::Text);
         assert_eq!(customer.text, "acme");
-        assert!(customer.hint.contains("^[a-z]+$"), "{}", customer.hint);
+        assert_eq!(customer.hint, "string (^[a-z]+$)");
         assert_eq!(
             customer.description.as_deref(),
             Some("Lowercase customer code")
@@ -312,7 +312,7 @@ mod tests {
         let batch = field(&fields, "batch_size");
         assert_eq!(batch.kind, FieldKind::Integer);
         assert_eq!(batch.text, "100");
-        assert_eq!(batch.hint, "integer · 1 to 1000");
+        assert_eq!(batch.hint, "integer (1 to 1000)");
         assert_eq!(field(&fields, "ratio").kind, FieldKind::Number);
         let dry = field(&fields, "dry_run");
         assert_eq!(dry.kind, FieldKind::Bool);
@@ -341,7 +341,7 @@ mod tests {
         let list = field(&fields, "list");
         assert_eq!(list.kind, FieldKind::Json);
         assert_eq!(list.text, "[1,2]");
-        assert_eq!(list.hint, "JSON · edit with ^E");
+        assert_eq!(list.hint, "JSON (edit with ^E)");
         assert_eq!(field(&fields, "none").kind, FieldKind::Json);
     }
 

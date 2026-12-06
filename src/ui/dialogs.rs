@@ -342,7 +342,7 @@ fn render_trigger(f: &mut Frame, area: Rect, t: &TriggerForm) {
         lines.extend(conf.lines().map(|l| Line::from(format!("   {l}"))));
         (format!("Trigger on {name}"), lines, None)
     } else {
-        let (lines, focus) = trigger_rows(t);
+        let (lines, focus) = trigger_rows(t, trigger_inner(area));
         (format!("Trigger {} on {name}", t.dag_id), lines, focus)
     };
     let mut pinned = Vec::new();
@@ -368,8 +368,8 @@ fn render_trigger(f: &mut Frame, area: Rect, t: &TriggerForm) {
         }
         _ => {}
     }
-    let width = area.width.saturating_sub(4).clamp(1, 96).min(area.width);
-    let inner = usize::from(width.saturating_sub(2)).max(1);
+    let inner = trigger_inner(area);
+    let width = u16::try_from(inner + 2).unwrap_or(u16::MAX).min(area.width);
     let rows_of = |l: &Line| l.width().max(1).div_ceil(inner);
     // `centered` keeps a dialog two rows short of the screen; two more are its borders
     let room = usize::from(area.height.saturating_sub(4)).max(1);
@@ -489,9 +489,20 @@ pub(super) fn scrolled(
     out
 }
 
+/// The columns inside the trigger form's box on `area`.
+fn trigger_inner(area: Rect) -> usize {
+    let width = area.width.saturating_sub(4).clamp(1, 115).min(area.width);
+    usize::from(width.saturating_sub(2)).max(1)
+}
+
+/// The fewest columns a hint or description keeps under the hint column.
+/// With less room they start at the left edge and wrap there.
+const HINT_ROOM: usize = 20;
+
 /// The form's rows (the params, the other-conf line, then the run's fields)
-/// and which of them is the focused field.
-fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
+/// and which of them is the focused field. Hints and descriptions wrap to
+/// `inner` columns under the hint column.
+fn trigger_rows(t: &TriggerForm, inner: usize) -> (Vec<Line<'static>>, Option<usize>) {
     use crate::logic::trigger::FieldKind;
     let gray = theme::SECONDARY;
     let Some(fields) = &t.fields else {
@@ -525,6 +536,24 @@ fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
         .chain([t.other.chars().count() + 1, 12])
         .max()
         .unwrap_or(12);
+    let hanging = |text: &str, inner: usize| -> Vec<String> {
+        let at = label_width + value_width + 6;
+        if text.is_empty() {
+            return Vec::new();
+        }
+        if inner < at + HINT_ROOM {
+            return vec![text.to_string()];
+        }
+        one_row_each(Line::from(text.to_string()), inner - at)
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let piece: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                let pad = if i == 0 { 0 } else { at };
+                format!("{:pad$}{piece}", "")
+            })
+            .collect()
+    };
     let row = |focused: bool, label: &str, value: String, cursor: bool, hint: &str| {
         let mark = if focused { "▸" } else { " " };
         let value = if focused && cursor {
@@ -532,13 +561,21 @@ fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
         } else {
             value
         };
-        let mut spans = vec![Span::raw(format!(
-            " {mark} {label:<label_width$}  {value:<value_width$} "
-        ))];
-        if !hint.is_empty() {
-            spans.push(Span::styled(hint.to_string(), gray));
-        }
-        Line::from(spans)
+        let name = format!("{mark} {label:<label_width$}");
+        let name = if focused {
+            Span::styled(name, theme::SELECTED)
+        } else {
+            Span::raw(name)
+        };
+        let mut hint = hanging(hint, inner).into_iter();
+        let mut out = vec![Line::from(vec![
+            Span::raw(" "),
+            name,
+            Span::raw(format!("  {value:<value_width$} ")),
+            Span::raw(hint.next().unwrap_or_default()),
+        ])];
+        out.extend(hint.map(Line::from));
+        out
     };
     let indent = " ".repeat(label_width + value_width + 6);
     let mut lines = Vec::new();
@@ -546,10 +583,26 @@ fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
         lines.push(Line::from(" Params"));
     }
     for (i, p) in fields.iter().enumerate() {
-        lines.push(row(t.focus == i, &p.name, value_of(p), typable(p), &p.hint));
+        lines.extend(row(t.focus == i, &p.name, value_of(p), typable(p), &p.hint));
+        let under = |text: &str| {
+            hanging(text, inner)
+                .into_iter()
+                .map(|piece| format!("{indent}{}", piece.trim_start()))
+                .collect::<Vec<_>>()
+        };
         if let Some(d) = &p.description {
-            lines.push(Line::styled(format!("{indent}{d}"), gray));
+            lines.extend(under(d).into_iter().map(|l| Line::styled(l, gray)));
         }
+        let default = match &p.default {
+            serde_json::Value::Null => "none".to_string(),
+            serde_json::Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        lines.extend(
+            under(&format!("default: {default}"))
+                .into_iter()
+                .map(|l| Line::styled(l, gray)),
+        );
     }
     let n = fields.len();
     let other_hint = if fields.is_empty() {
@@ -557,7 +610,7 @@ fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
     } else {
         "keys no param declares"
     };
-    lines.push(row(
+    lines.extend(row(
         t.focus == n,
         other_label,
         t.other.clone(),
@@ -576,18 +629,18 @@ fn trigger_rows(t: &TriggerForm) -> (Vec<Line<'static>>, Option<usize>) {
     } else {
         String::new()
     };
-    lines.push(row(
+    lines.extend(row(
         t.focus == n + 1,
         "logical date",
         date_value,
         true,
         &date_hint,
     ));
-    lines.push(row(t.focus == n + 2, "note", t.note.clone(), true, ""));
+    lines.extend(row(t.focus == n + 2, "note", t.note.clone(), true, ""));
     let focus = lines.iter().position(|l| {
         l.spans
-            .first()
-            .is_some_and(|span| span.content.starts_with(" ▸"))
+            .get(1)
+            .is_some_and(|span| span.content.starts_with('▸'))
     });
     (lines, focus)
 }
@@ -1090,9 +1143,9 @@ mod tests {
             "Trigger a on demo",
             "Params",
             "▸ batch_size",
-            "integer · 1 to 1000",
+            "integer (1 to 1000)",
             "acme",
-            "string · ^[a-z]+$",
+            "string (^[a-z]+$)",
             "Lowercase customer code",
             "[x]",
             "‹fast›",
@@ -1107,6 +1160,88 @@ mod tests {
             "⏎ trigger  Esc cancel",
         ] {
             assert!(out.contains(text), "{text:?} missing:\n{out}");
+        }
+    }
+
+    fn long_text_params() -> serde_json::Value {
+        let words = "Only score these sites. Leave blank for the Variable's value. \
+                     An empty list means no filter at all for this run.";
+        serde_json::json!({
+            "site_tags": {
+                "value": null, "description": words,
+                "schema": {"type": ["null", "string"], "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?!\\n)$"},
+            },
+            "n": {"value": 1, "schema": {"type": "integer"}},
+        })
+    }
+
+    #[test]
+    fn each_param_shows_a_gray_description_and_default_under_a_plain_hint() {
+        let d = trigger_form(false, Some(long_text_params()));
+        let b = render_to_buffer(160, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(160, 30, |f| render_dialog(f, f.area(), &d));
+        let (hint, hint_y) = {
+            let (x, y) = find(&b, "string (");
+            (b[(x, y)].fg, y)
+        };
+        assert_ne!(hint, theme::SECONDARY.fg.unwrap(), "{out}");
+        let (x, desc_y) = find(&b, "Only score");
+        assert_eq!(b[(x, desc_y)].fg, theme::SECONDARY.fg.unwrap(), "{out}");
+        let (x, none_y) = find(&b, "default: none");
+        assert_eq!(b[(x, none_y)].fg, theme::SECONDARY.fg.unwrap(), "{out}");
+        assert!(hint_y < desc_y && desc_y < none_y, "{out}");
+        let (_, n_y) = find(&b, "▸ n ");
+        let (_, one_y) = find(&b, "default: 1");
+        assert_eq!(one_y, n_y + 1, "{out}");
+    }
+
+    #[test]
+    fn the_focused_params_name_is_reversed() {
+        let d = trigger_form(false, Some(long_text_params()));
+        let b = render_to_buffer(160, 30, |f| render_dialog(f, f.area(), &d));
+        let out = render_to_string(160, 30, |f| render_dialog(f, f.area(), &d));
+        let (x, y) = find(&b, "▸ n ");
+        for x in x..x + 3 {
+            assert!(b[(x, y)].modifier.contains(Modifier::REVERSED), "{out}");
+        }
+        let (x, y) = find(&b, "site_tags");
+        assert!(!b[(x, y)].modifier.contains(Modifier::REVERSED), "{out}");
+        let (x, y) = find(&b, "1_");
+        assert!(
+            !b[(x, y)].modifier.contains(Modifier::REVERSED),
+            "the value stays plain:\n{out}"
+        );
+    }
+
+    #[test]
+    fn the_form_is_115_columns_wide_on_a_wide_screen() {
+        let d = trigger_form(false, Some(long_text_params()));
+        let b = render_to_buffer(160, 30, |f| render_dialog(f, f.area(), &d));
+        let (left, y) = find(&b, "┌");
+        let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+        let right = row.chars().position(|c| c == '┐').unwrap();
+        assert_eq!(right as u16 - left + 1, 115, "{row}");
+    }
+
+    #[test]
+    fn long_hints_and_descriptions_wrap_under_the_hint_column() {
+        for width in [70u16, 80, 160] {
+            let d = trigger_form(false, Some(long_text_params()));
+            let b = render_to_buffer(width, 30, |f| render_dialog(f, f.area(), &d));
+            let (left, _) = find(&b, "┌");
+            let (hint_x, _) = find(&b, "string");
+            for word in ["Only", "Variable's", "filter", "(^[A-Za", "default:"] {
+                let (x, y) = find(&b, word);
+                let row: String = (left + 1..x).map(|x| b[(x, y)].symbol()).collect();
+                assert!(x >= hint_x, "{word:?} at {width} cols is left of the hints");
+                if row.contains("site_tags") {
+                    continue;
+                }
+                let start = row
+                    .find(|c: char| c != ' ')
+                    .map_or(x, |i| left + 1 + i as u16);
+                assert_eq!(start, hint_x, "{word:?} at {width} cols starts at {start}");
+            }
         }
     }
 
