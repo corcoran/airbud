@@ -10,7 +10,7 @@ Nothing here touches a real Airflow, MWAA or AWS. It all runs in the `airbud-dem
 ## Requirements
 
 - Docker (Docker Desktop, OrbStack or colima)
-- `brew install vhs` (this also installs ttyd and ffmpeg)
+- `brew install vhs` (this also installs ffmpeg)
 - `brew install --cask font-jetbrains-mono`
 - `jq` and `curl`
 

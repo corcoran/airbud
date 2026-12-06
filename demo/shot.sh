@@ -19,11 +19,10 @@ if [ "${1:-}" = "--config" ]; then
 fi
 
 missing=()
-# The vhs formula pulls in ttyd and ffmpeg, so they are listed only when vhs is already there.
+# The vhs formula pulls in ffmpeg, so it is listed only when vhs is already there.
 if ! command -v vhs >/dev/null 2>&1; then
   missing+=("brew install vhs")
 else
-  command -v ttyd >/dev/null 2>&1 || missing+=("brew install ttyd")
   command -v ffmpeg >/dev/null 2>&1 || missing+=("brew install ffmpeg")
 fi
 

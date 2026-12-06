@@ -62,7 +62,7 @@ else
 fi
 
 missing=()
-for t in docker vhs ttyd ffmpeg jq curl; do
+for t in docker vhs ffmpeg jq curl; do
   command -v "$t" >/dev/null 2>&1 || missing+=("$t")
 done
 if [ "$(uname)" = "Darwin" ]; then
