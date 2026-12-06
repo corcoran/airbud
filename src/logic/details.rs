@@ -112,7 +112,7 @@ pub fn dag_fields(
         if d.params.is_empty() {
             "—".into()
         } else {
-            mask(&Value::Object(d.params.clone())).to_string()
+            param_defaults(&d.params)
         },
     );
     add(
@@ -506,6 +506,29 @@ pub fn mask(v: &Value) -> Value {
     }
 }
 
+/// One `name: default` line per param, secrets masked. A serialized `Param`
+/// shows only its `value`; its description and schema are in the trigger form.
+fn param_defaults(params: &serde_json::Map<String, Value>) -> String {
+    params
+        .iter()
+        .map(|(name, p)| {
+            let default = match p {
+                Value::Object(m) if m.contains_key("__class") => {
+                    m.get("value").unwrap_or(&Value::Null)
+                }
+                other => other,
+            };
+            let shown = if should_hide(name) {
+                HIDDEN.to_string()
+            } else {
+                compact(&mask(default))
+            };
+            format!("{name}: {shown}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Text that holds a JSON object or array, with its secrets masked. Other text stays as it is.
 fn mask_json_text(text: &str) -> String {
     match serde_json::from_str::<Value>(text) {
@@ -633,7 +656,7 @@ mod tests {
             "40m / 26m / 12m"
         );
         assert_eq!(value(&f, "Timezone"), "UTC");
-        assert_eq!(value(&f, "Params"), r#"{"limit":5}"#);
+        assert_eq!(value(&f, "Params"), "limit: 5");
         assert_eq!(value(&f, "Tags"), "reports");
         assert_eq!(value(&f, "Tasks by operator"), "PythonOperator 1");
     }
@@ -760,6 +783,37 @@ mod tests {
         let keys: Vec<String> = rendered_rows(&v).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, vec!["a", "b"]);
         assert_eq!(rendered_rows(&serde_json::json!("x"))[0].0, "value");
+    }
+
+    #[test]
+    fn params_show_each_name_and_default_one_per_line() {
+        let mut d = details();
+        d.params = serde_json::json!({
+            "region": {
+                "__class": "airflow.models.param.Param",
+                "description": "AWS region for S3 reads.",
+                "schema": {"type": ["null", "string"]},
+                "value": null,
+            },
+            "mode": {"__class": "airflow.models.param.Param", "value": "variable"},
+            "isos": {"__class": "airflow.models.param.Param", "value": ["PJM", "ERCOT"]},
+            "api_token": {"__class": "airflow.models.param.Param", "value": "s3cret"},
+            "auth": {"__class": "airflow.models.param.Param", "value": {"password": "p"}},
+            "plain": 3,
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let f = dag_fields(&d, &[], &[], &utc_zone(), Tz::UTC, now());
+        assert_eq!(
+            value(&f, "Params"),
+            "api_token: *** hidden\n\
+             auth: {\"password\":\"*** hidden\"}\n\
+             isos: [\"PJM\",\"ERCOT\"]\n\
+             mode: variable\n\
+             plain: 3\n\
+             region: —"
+        );
     }
 
     #[test]

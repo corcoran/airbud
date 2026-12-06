@@ -15,6 +15,10 @@ fn spawn(name: &str) -> (Tui, std::path::PathBuf) {
 }
 
 fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
+    spawn_sized(name, cols, 40)
+}
+
+fn spawn_sized(name: &str, cols: u16, rows: u16) -> (Tui, std::path::PathBuf) {
     let cache = std::env::temp_dir().join(format!("airbud-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
     let arg = cache.to_string_lossy().into_owned();
@@ -22,7 +26,7 @@ fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
         Path::new(BIN),
         &["--config", CONFIG, "--cache-dir", &arg],
         cols,
-        40,
+        rows,
         &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
@@ -722,5 +726,23 @@ fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
     tui.wait_for("Tab boxes", WAIT).unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("⏎ pick", WAIT).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+#[ignore]
+fn dag_params_show_one_name_and_default_per_line() {
+    let (mut tui, cache) = spawn_sized("details-params", 140, 80);
+    open(&mut tui, "manual_with_params");
+    tui.wait_for("Params", WAIT).unwrap();
+    let screen = tui.screen();
+    for line in [
+        "Params                          batch_size: 100",
+        "customer: acme",
+        "mode: fast",
+    ] {
+        assert!(screen.contains(line), "{line:?} missing:\n{screen}");
+    }
+    assert!(!screen.contains("__class"), "{screen}");
     let _ = std::fs::remove_dir_all(cache);
 }
