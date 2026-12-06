@@ -28,9 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The last data is cached, so airbud opens at once and refreshes in the background
 - `airbud --version` shows the commit and the build date
 - When you move or zoom the Today view, a `Loading runs…` toast stays up until the runs for the new window arrive
+- `D` on the DAG view shows the docs of the selected task, or of the DAG, as formatted Markdown. The `DAG docs` and `Task docs` rows in the panel show the first line
+- The trigger form shows each param's default under its description, and the name of the focused param is highlighted. A list of text or numbers takes comma-separated items, such as `PJM, ERCOT`
+- The panel lists each DAG param with its default, one per line
+- The errors page names each request, such as `weather_daily runs query`, and each reason starts with a capital letter
 
 ### 🐛 Bug Fixes
 
+- In the trigger form, a long value pushed every hint and description to the right. The value column now has a fixed width, and a long value scrolls inside it
+- In the trigger form, a long description wrapped back to the left edge. It now wraps under the hint column, and the form is up to 115 columns wide
+- The errors page cut instance names at 16 columns. It now fits names up to 32 columns when the page has room
 - When you zoomed the Today view in to 5-minute cells, it showed only the last few runs of a DAG that runs every 5 or 10 minutes. The reload asked for every run since the earliest day you moved back to, which could take minutes on MWAA. airbud now loads only the window on screen, and it keeps the DAG's zoomed-out row until its runs arrive
 - A refresh that failed once raised a toast at once, even when the next refresh worked. A DNS lookup that failed for a moment was enough. The DAG list, import errors, recent runs, 24 h failures and the newest runs on the DAG view now toast only when they fail twice in a row. Each one toasts once until it works again, and not within five minutes of its last toast. The banner still shows the first failure, and `!` still lists every one. A failed older page of runs still toasts at once
 - The header kept counting an error from the regular refresh until you opened `!`, even after the load worked again. The count now leaves out that error once the load works. `!` still lists it
