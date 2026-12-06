@@ -465,6 +465,19 @@ pub enum InstanceStatus {
 }
 
 impl Model {
+    /// What the next `q` does while it would cut a write short. It is drawn over
+    /// every toast, so a toast that lands after the first `q` can't hide it.
+    pub fn quit_warning(&self) -> Option<String> {
+        if !self.ui.quit_armed {
+            return None;
+        }
+        let writing = self.instances.iter().find(|i| i.write_in_flight)?;
+        Some(format!(
+            "A change to {} is still going. Press q again to quit anyway.",
+            writing.name
+        ))
+    }
+
     /// `local_tz` is the machine's zone. `config.timezone` picks the starting zone:
     /// `local` means `local_tz`, anything else is an IANA name (UTC if unparseable).
     pub fn from_config(config: &Config, local_tz: Tz) -> Model {
@@ -1504,6 +1517,27 @@ mod tests {
             "state": "success", "try_number": 1,
         }))
         .unwrap()
+    }
+
+    fn two_instances() -> Model {
+        let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let config = Config::from_yaml(yaml, &|_| None).unwrap();
+        Model::from_config(&config, chrono_tz::Tz::UTC)
+    }
+
+    #[test]
+    fn the_quit_warning_shows_only_while_quit_is_armed_and_a_write_is_going() {
+        let mut m = two_instances();
+        assert_eq!(m.quit_warning(), None);
+        m.instances[1].write_in_flight = true;
+        assert_eq!(m.quit_warning(), None);
+        m.ui.quit_armed = true;
+        assert_eq!(
+            m.quit_warning().as_deref(),
+            Some("A change to b is still going. Press q again to quit anyway.")
+        );
+        m.instances[1].write_in_flight = false;
+        assert_eq!(m.quit_warning(), None);
     }
 
     #[test]

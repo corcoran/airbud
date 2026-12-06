@@ -26,15 +26,13 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     }
     let quit_armed = std::mem::take(&mut model.ui.quit_armed);
     let outcome = handle_press(model, key);
-    if outcome == KeyOutcome::Quit && !quit_armed && !is_ctrl_c(key) {
-        let writing = model.instances.iter().find(|i| i.write_in_flight);
-        if let Some(name) = writing.map(|i| i.name.clone()) {
-            model.ui.quit_armed = true;
-            model.ui.toasts.push(Toast::info(format!(
-                "A change to {name} is still going. Press q again to quit anyway."
-            )));
-            return KeyOutcome::Continue;
-        }
+    if outcome == KeyOutcome::Quit
+        && !quit_armed
+        && !is_ctrl_c(key)
+        && model.instances.iter().any(|i| i.write_in_flight)
+    {
+        model.ui.quit_armed = true;
+        return KeyOutcome::Continue;
     }
     outcome
 }
@@ -3065,10 +3063,6 @@ mod tests {
 
     const STILL_GOING: &str = "A change to b is still going. Press q again to quit anyway.";
 
-    fn toast_texts(m: &Model) -> Vec<&str> {
-        m.ui.toasts.iter().map(|t| t.message.as_str()).collect()
-    }
-
     #[test]
     fn quitting_while_a_write_is_in_flight_warns_first() {
         for first in [KeyCode::Char('q'), KeyCode::Esc] {
@@ -3076,8 +3070,7 @@ mod tests {
                 let mut m = connected(false);
                 m.instances[1].write_in_flight = true;
                 assert_eq!(press(&mut m, first), KeyOutcome::Continue, "{first:?}");
-                assert_eq!(toast_texts(&m), [STILL_GOING]);
-                assert_eq!(m.ui.toasts[0].kind, crate::model::ToastKind::Info);
+                assert_eq!(m.quit_warning().as_deref(), Some(STILL_GOING));
                 assert_eq!(press(&mut m, second), KeyOutcome::Quit, "{second:?}");
             }
         }
@@ -3089,8 +3082,9 @@ mod tests {
         m.instances[1].write_in_flight = true;
         press(&mut m, KeyCode::Char('q'));
         press(&mut m, KeyCode::Down);
+        assert_eq!(m.quit_warning(), None);
         assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Continue);
-        assert_eq!(toast_texts(&m), [STILL_GOING, STILL_GOING]);
+        assert_eq!(m.quit_warning().as_deref(), Some(STILL_GOING));
         assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Quit);
     }
 

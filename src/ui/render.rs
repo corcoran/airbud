@@ -53,7 +53,9 @@ pub fn render(f: &mut Frame, model: &Model) {
             _ => dialogs::render_dialog(f, main, dialog),
         }
     }
-    if let Some(latest) = model.ui.toasts.last() {
+    if let Some(warning) = model.quit_warning() {
+        toast::render(f, f.area(), &crate::model::Toast::info(warning));
+    } else if let Some(latest) = model.ui.toasts.last() {
         toast::render(f, f.area(), latest);
     } else if matches!(model.nav.current(), Screen::Today { .. })
         && model
@@ -308,6 +310,22 @@ mod tests {
             assert_eq!(at, Some(usize::from(height) - 2), "{out}");
             assert!(rows[3].starts_with("┌ "), "{out}");
         }
+    }
+
+    #[test]
+    fn the_quit_warning_stays_over_a_newer_toast() {
+        let mut m = model(false);
+        m.instances[1].write_in_flight = true;
+        m.ui.quit_armed = true;
+        m.ui.toasts.push(crate::model::Toast::info(
+            "Some background loads failed. Press ! to see them.",
+        ));
+        let out = render_to_string(120, 24, |f| render(f, &m));
+        assert!(
+            out.contains("A change to staging is still going. Press q again to quit anyway."),
+            "{out}"
+        );
+        assert!(!out.contains("Some background loads failed"), "{out}");
     }
 
     /// The box whose top border starts `┌ {title} `.

@@ -359,7 +359,12 @@ fn quitting_while_a_pause_is_going_warns_first() {
         .unwrap();
     tui.wait_for("Press q again to quit anyway.", Duration::from_secs(5))
         .unwrap();
-    assert!(tui.wait_exit(Duration::from_millis(300)).is_err());
+    assert!(tui.wait_exit(Duration::from_millis(2000)).is_err());
+    assert!(
+        tui.screen().contains("Press q again to quit anyway."),
+        "{}",
+        tui.screen()
+    );
     tui.send("q").unwrap();
     assert_eq!(tui.wait_exit(Duration::from_secs(2)).unwrap(), 0);
     drop(tui);
