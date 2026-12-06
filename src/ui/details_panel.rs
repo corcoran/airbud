@@ -879,7 +879,7 @@ mod tests {
         let rows = crate::ui::testing::keys_box_rows(&draw(&m));
         assert!(
             rows.iter()
-                .any(|r| r.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  Tab error  Esc back")),
+                .any(|r| r.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  D docs  Tab error  Esc back")),
             "on a failed instance, Tab goes on to its error: {rows:?}"
         );
         m.ui.vim_mode = true;

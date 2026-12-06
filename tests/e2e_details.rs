@@ -658,8 +658,11 @@ fn tab_steps_through_the_boxes() {
     tui.send("Down Left Down Down").unwrap();
     tui.wait_for("┌ Error · try 2", WAIT).unwrap();
     tui.send("Tab").unwrap();
-    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
-        .unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
     tui.send("Tab").unwrap();
@@ -709,13 +712,19 @@ fn a_picked_instance_keeps_the_details_focus_until_the_grid() {
     // The details show instance 6 and keep the focus
     tui.wait_for("· instance 6 · item=7", WAIT).unwrap();
     tui.wait_gone("Instances · Tab to pick", WAIT).unwrap();
-    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
-        .unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
     tui.send("Tab").unwrap();
     tui.wait_for("L log  Tab/Esc back", WAIT).unwrap();
     tui.send("BackTab").unwrap();
-    tui.wait_for("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back", WAIT)
-        .unwrap();
+    tui.wait_for(
+        "↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back",
+        WAIT,
+    )
+    .unwrap();
     assert!(
         !tui.screen().contains("Instances · Tab to pick"),
         "{}",

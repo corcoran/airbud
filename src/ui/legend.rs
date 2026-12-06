@@ -50,7 +50,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         } else {
             "Tab/Esc back"
         };
-        format!("⏎ pick  {moves}  PgUp/PgDn page  {back}").into()
+        format!("⏎ pick  {moves}  PgUp/PgDn page  D docs  {back}").into()
     } else if model.focus() == crate::model::ui::BoxFocus::Details
         && model.ui.dialog.is_none()
         && matches!(model.nav.current(), Screen::DagDetails { .. })
@@ -65,7 +65,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
         } else {
             "Tab/Esc back"
         };
-        format!("{scroll}  PgUp/PgDn page  {back}").into()
+        format!("{scroll}  PgUp/PgDn page  D docs  {back}").into()
     } else if let Some(dialog) = &model.ui.dialog {
         match dialog {
             Dialog::Text { .. } => "Esc close  ↑↓ scroll".into(),
@@ -172,6 +172,51 @@ mod tests {
                 .join("  ")
         })
         .collect()
+    }
+
+    #[test]
+    fn the_details_and_instance_list_keys_name_d_docs_and_d_opens_them() {
+        use crate::handlers::keyboard::handle_key;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let press = |m: &mut Model, code| handle_key(m, KeyEvent::new(code, KeyModifiers::NONE));
+        let mut m = crate::ui::testing::details_model();
+        m.instances[0]
+            .details
+            .get_mut("d")
+            .unwrap()
+            .details
+            .as_mut()
+            .unwrap()
+            .doc_md = Some("# DAG".into());
+        press(&mut m, KeyCode::Tab);
+        let out = render_to_string(120, 30, |f| crate::ui::render(f, &m));
+        assert!(
+            out.contains("↑↓ scroll  PgUp/PgDn page  D docs  Tab/Esc back"),
+            "{out}"
+        );
+        press(&mut m, KeyCode::Char('D'));
+        assert!(matches!(
+            m.ui.overlay,
+            Some(crate::model::Overlay::Docs { .. })
+        ));
+        press(&mut m, KeyCode::Esc);
+
+        // On the mapped task, the details box is its instance list
+        press(&mut m, KeyCode::Esc);
+        for _ in 0..3 {
+            press(&mut m, KeyCode::Down);
+        }
+        press(&mut m, KeyCode::Tab);
+        let out = render_to_string(120, 30, |f| crate::ui::render(f, &m));
+        assert!(
+            out.contains("⏎ pick  ↑↓ move  PgUp/PgDn page  D docs"),
+            "{out}"
+        );
+        press(&mut m, KeyCode::Char('D'));
+        assert!(matches!(
+            m.ui.overlay,
+            Some(crate::model::Overlay::Docs { .. })
+        ));
     }
 
     #[test]

@@ -635,7 +635,7 @@ mod tests {
         let rows = keys_box_rows(&draw(&m, 119, 40));
         assert!(
             rows.iter()
-                .any(|r| r.contains("↑↓ scroll  PgUp/PgDn page  Tab error  Esc back")),
+                .any(|r| r.contains("↑↓ scroll  PgUp/PgDn page  D docs  Tab error  Esc back")),
             "{rows:?}"
         );
         let mut m = details_model();
@@ -644,7 +644,7 @@ mod tests {
         let rows = keys_box_rows(&draw(&m, 119, 40));
         assert!(
             rows.iter()
-                .any(|r| r.contains("↑↓/jk scroll  PgUp/PgDn page  Tab/Esc back")),
+                .any(|r| r.contains("↑↓/jk scroll  PgUp/PgDn page  D docs  Tab/Esc back")),
             "{rows:?}"
         );
     }
