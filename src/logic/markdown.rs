@@ -3,6 +3,18 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+/// `cell` without the spaces at its ends.
+fn trimmed(mut cell: Vec<Piece>) -> Vec<Piece> {
+    if let Some(first) = cell.first_mut() {
+        first.text = first.text.trim_start().to_string();
+    }
+    if let Some(last) = cell.last_mut() {
+        last.text = last.text.trim_end().to_string();
+    }
+    cell.retain(|p| !p.text.is_empty());
+    cell
+}
+
 /// How a piece of text is marked. More than one can be on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mark {
@@ -68,6 +80,8 @@ struct Builder {
     quotes: usize,
     code: bool,
     table_row: Option<Vec<Vec<Piece>>>,
+    /// The rows of the open table, each with whether it is the header.
+    table: Vec<(Vec<Vec<Piece>>, bool)>,
 }
 
 impl Builder {
@@ -300,26 +314,48 @@ impl Builder {
             }
             TagEnd::TableHead | TagEnd::TableRow => {
                 if let Some(cells) = self.table_row.take() {
-                    self.start(String::new(), String::new());
-                    for (i, cell) in cells.into_iter().enumerate() {
-                        if i > 0 {
-                            self.push(" │ ", Mark::default());
-                        }
-                        let n = cell.len();
-                        for (j, mut piece) in cell.into_iter().enumerate() {
-                            if j == 0 {
-                                piece.text = piece.text.trim_start().to_string();
-                            }
-                            if j + 1 == n {
-                                piece.text = piece.text.trim_end().to_string();
-                            }
-                            self.push(&piece.text, piece.mark);
-                        }
-                    }
-                    self.flush();
+                    let cells = cells.into_iter().map(trimmed).collect();
+                    self.table.push((cells, tag == TagEnd::TableHead));
                 }
             }
+            TagEnd::Table => self.draw_table(),
             _ => {}
+        }
+    }
+
+    /// The open table's rows, each cell padded to its column's widest.
+    fn draw_table(&mut self) {
+        let rows = std::mem::take(&mut self.table);
+        let width = |cell: &[Piece]| cell.iter().map(|p| p.text.chars().count()).sum::<usize>();
+        let mut widths: Vec<usize> = Vec::new();
+        for (cells, _) in &rows {
+            for (i, cell) in cells.iter().enumerate() {
+                if widths.len() <= i {
+                    widths.push(0);
+                }
+                widths[i] = widths[i].max(width(cell));
+            }
+        }
+        for (cells, header) in rows {
+            self.start(String::new(), String::new());
+            let last = cells.len().saturating_sub(1);
+            for (i, cell) in cells.into_iter().enumerate() {
+                if i > 0 {
+                    self.push(" │ ", Mark::default());
+                }
+                let pad = widths[i] - width(&cell);
+                for piece in cell {
+                    let mark = Mark {
+                        strong: piece.mark.strong || header,
+                        ..piece.mark
+                    };
+                    self.push(&piece.text, mark);
+                }
+                if i < last {
+                    self.push(&" ".repeat(pad), Mark::default());
+                }
+            }
+            self.flush();
         }
     }
 
@@ -419,10 +455,16 @@ mod tests {
     fn quotes_rules_and_tables_read_as_text() {
         assert_eq!(texts("> Careful here."), vec!["│ Careful here."]);
         assert_eq!(texts("a\n\n---\n\nb"), vec!["a", "", "────────", "", "b"]);
+        let table =
+            "| Field | Value |\n|---|---|\n| Runs | 06:00 UTC |\n| Takes | about `10` s |\n";
         assert_eq!(
-            texts("| col | other |\n|---|---|\n| 1 | 2 |\n"),
-            vec!["col │ other", "1 │ 2"]
+            texts(table),
+            vec!["Field │ Value", "Runs  │ 06:00 UTC", "Takes │ about 10 s",]
         );
+        let l = lines(table);
+        assert!(piece(&l, "Field").mark.strong);
+        assert!(!l[1].pieces[0].mark.strong);
+        assert!(piece(&l, "10").mark.code);
     }
 
     #[test]
