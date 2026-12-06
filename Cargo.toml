@@ -28,7 +28,7 @@ urlencoding = "2.1"
 portable-pty = { version = "0.9", optional = true }
 vt100 = { version = "0.18", optional = true }
 aws-config = { version = "1.8.13", features = ["behavior-version-latest"] }
-aws-sdk-mwaa = "1.99.0"
+aws-sdk-mwaa = { version = "1.99.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 glob = "0.3.4"
 futures-util = "0.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
