@@ -65,7 +65,7 @@ mod tests {
 
     /// `a` and `b` share the login `work`; `c` has none.
     fn model() -> Model {
-        let yaml = "logins:\n  work:\n    command: \"aws-login-op -K\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n    login: work\n  - name: c\n    kind: airflow\n    url: http://c\n    username: u\n    password: p\n";
+        let yaml = "logins:\n  work:\n    command: \"saml2aws login\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n    login: work\n  - name: c\n    kind: airflow\n    url: http://c\n    username: u\n    password: p\n";
         Model::from_config(
             &Config::from_yaml(yaml, &|_| None).unwrap(),
             chrono_tz::Tz::UTC,
@@ -103,7 +103,7 @@ mod tests {
             m.ui.terminal_requests,
             [TerminalRequest::Login {
                 name: "work".into(),
-                command: "aws-login-op -K".into(),
+                command: "saml2aws login".into(),
             }]
         );
     }

@@ -1652,11 +1652,11 @@ mod tests {
 
     #[test]
     fn logins_reach_the_model() {
-        let yaml = "logins:\n  work:\n    command: \"aws-login-op -K\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
+        let yaml = "logins:\n  work:\n    command: \"saml2aws login\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         let m = Model::from_config(&config, chrono_tz::Tz::UTC);
         assert_eq!(m.instances[0].login.as_deref(), Some("work"));
         assert_eq!(m.instances[1].login, None);
-        assert_eq!(m.logins["work"], "aws-login-op -K");
+        assert_eq!(m.logins["work"], "saml2aws login");
     }
 }

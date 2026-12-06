@@ -501,8 +501,8 @@ pub(crate) mod tests {
     mod named {
         use super::*;
 
-        const NAMED: &str = "[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - Vuteq (ncp_index 2): no usable ncp (None), error {'code': 'TELEMETRY_ERROR', 'message': 'timeout'}";
-        const MINE: &str = "/usr/local/airflow/dags/ncp/last_10_days.py";
+        const NAMED: &str = "[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - north (site_index 2): no usable feed (None), error {'code': 'TELEMETRY_ERROR', 'message': 'timeout'}";
+        const MINE: &str = "/usr/local/airflow/dags/reports/last_10_days.py";
 
         fn log(body: &[&str]) -> Vec<String> {
             let mut lines = vec!["header".to_string(), "header".to_string()];
@@ -584,7 +584,7 @@ pub(crate) mod tests {
 
         #[test]
         fn an_init_file_is_never_placed_by_name() {
-            let init = "/usr/local/airflow/dags/ncp/__init__.py";
+            let init = "/usr/local/airflow/dags/reports/__init__.py";
             let lines = log(&["[t] {__init__.py:4} WARNING - x", &frame(init)]);
             let scan = scan_with(&lines, None);
             assert!(on_line(&scan, 2).is_none());

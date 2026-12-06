@@ -405,7 +405,7 @@ mod tests {
     const SPEC_EXAMPLE: &str = r#"
 logins:                          # optional; `A` runs one, only when you press it
   work:
-    command: "aws-login-op -K"   # run with `sh -c`
+    command: "saml2aws login"    # run with `sh -c`
 
 instances:                       # a list, so the order of the instance bar is yours
   - name: production
@@ -508,11 +508,11 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
     #[test]
     fn logins_are_read() {
         let yaml = with_login(
-            "logins:\n  work:\n    command: \"aws-login-op -K\"\n",
+            "logins:\n  work:\n    command: \"saml2aws login\"\n",
             "    login: work\n",
         );
         let config = Config::from_yaml(&yaml, &no_env).unwrap();
-        assert_eq!(config.logins["work"].command, "aws-login-op -K");
+        assert_eq!(config.logins["work"].command, "saml2aws login");
         assert_eq!(config.instances[0].login.as_deref(), Some("work"));
     }
 
@@ -628,7 +628,7 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         );
         assert!(production.production);
         assert_eq!(production.login.as_deref(), Some("work"));
-        assert_eq!(config.logins["work"].command, "aws-login-op -K");
+        assert_eq!(config.logins["work"].command, "saml2aws login");
         assert!(!config.instances[1].production);
         assert_eq!(config.instances[1].login.as_deref(), Some("work"));
         assert_eq!(config.instances[2].login, None);

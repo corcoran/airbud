@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_wide_page_shows_an_instance_name_of_up_to_32_columns_in_full() {
-        let name = "staging-electivire-airflow";
+        let name = "staging-analytics-airflow";
         let yaml = format!(
             "instances:\n  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n"
         );

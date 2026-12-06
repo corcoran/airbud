@@ -903,7 +903,7 @@ mod tests {
         );
     }
 
-    const NAMED: &str = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {db_helpers.py:7} ERROR - no usable ncp\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/lib/db_helpers.py\", line 42, in f\nValueError: no\n";
+    const NAMED: &str = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {db_helpers.py:7} ERROR - no usable feed\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/lib/db_helpers.py\", line 42, in f\nValueError: no\n";
 
     fn named_log(dags: &Path, dag_file: Option<&str>, text: &str) -> Model {
         let mut m = on_cell();
@@ -947,13 +947,13 @@ mod tests {
     #[test]
     fn enter_on_a_name_only_line_opens_the_dag_file_of_that_name() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("ncp")).unwrap();
-        let file = dir.path().join("ncp/last_10_days.py");
+        std::fs::create_dir_all(dir.path().join("reports")).unwrap();
+        let file = dir.path().join("reports/last_10_days.py");
         std::fs::write(&file, "x").unwrap();
-        let text = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - Vuteq: no usable ncp\n";
+        let text = "host\n*** Reading remote log\n[2026-11-27T19:58:38.672+0000] {last_10_days.py:207} ERROR - north: no usable feed\n";
         let mut m = named_log(
             dir.path(),
-            Some("/opt/airflow/dags/ncp/last_10_days.py"),
+            Some("/opt/airflow/dags/reports/last_10_days.py"),
             text,
         );
         press(&mut m, KeyCode::Enter);

@@ -410,13 +410,13 @@ mod tests {
     #[test]
     fn served_log_path_reads_the_timeout_form() {
         let lines = vec![
-            "ip-10-109-16-221.ec2.internal".to_string(),
-            "*** Could not read served logs: HTTPConnectionPool(host='ip-10-109-16-221.ec2.internal', port=8793): Max retries exceeded with url: /log/dag_id=ncp_historical_daily_pipeline/run_id=scheduled__2026-12-01T20_30_00+00_00/task_id=query_daily_ncp_api/attempt=1.log (Caused by ConnectTimeoutError(<urllib3.connection.HTTPConnection object at 0x7fe23cf3ee90>, 'Connection to ip-10-109-16-221.ec2.internal timed out. (connect timeout=5)'))".into(),
+            "ip-10-0-0-2.ec2.internal".to_string(),
+            "*** Could not read served logs: HTTPConnectionPool(host='ip-10-0-0-2.ec2.internal', port=8793): Max retries exceeded with url: /log/dag_id=reports_daily/run_id=scheduled__2026-12-01T20_30_00+00_00/task_id=fetch_reports/attempt=1.log (Caused by ConnectTimeoutError(<urllib3.connection.HTTPConnection object at 0x7fe23cf3ee90>, 'Connection to ip-10-0-0-2.ec2.internal timed out. (connect timeout=5)'))".into(),
         ];
         assert_eq!(
             served_log_path(&lines).as_deref(),
             Some(
-                "dag_id=ncp_historical_daily_pipeline/run_id=scheduled__2026-12-01T20_30_00+00_00/task_id=query_daily_ncp_api/attempt=1.log"
+                "dag_id=reports_daily/run_id=scheduled__2026-12-01T20_30_00+00_00/task_id=fetch_reports/attempt=1.log"
             )
         );
     }
