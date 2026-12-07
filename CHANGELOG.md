@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.1] - 2026-12-06
+
+### 🐛 Bug Fixes
+
+- Drop the AWS SDK's older TLS stack and a yanked crate version
+- Keep the debug log and cache private, and strip escape codes from probe output
+- Keep the quit warning on screen while a write is going, even when another toast lands
+
+---
+
 ## [0.1.0] - 2026-12-06
 
 ### ✨ New Features
