@@ -37,9 +37,43 @@ jobs:
             exit 1
           fi
 
+  # Tags point at a commit already pushed to main, where tests.yml runs. The
+  # tag may arrive before that run ends, so this polls for up to 30 minutes.
+  verify-ci:
+    name: Wait for Tests to pass on this commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the Tests run on this commit
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$(( $(date +%s) + 1800 ))
+          while :; do
+            read -r status conclusion < <(
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+                --jq '.workflow_runs[0] | "\(.status // "none") \(.conclusion // "none")"'
+            )
+            echo "Tests run for $GITHUB_SHA: status $status, conclusion $conclusion"
+            if [ "$status" = completed ]; then
+              if [ "$conclusion" = success ]; then
+                exit 0
+              fi
+              echo "::error::Tests finished with conclusion $conclusion on $GITHUB_SHA. No release."
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::No finished Tests run for $GITHUB_SHA after 30 minutes. Push the commit to main first."
+              exit 1
+            fi
+            sleep 15
+          done
+
   build-linux-x86:
     name: Build Linux x86_64
-    needs: check-version
+    needs: [check-version, verify-ci]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +112,7 @@ jobs:
 
   build-linux-arm:
     name: Build Linux ARM64
-    needs: check-version
+    needs: [check-version, verify-ci]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +153,7 @@ jobs:
 
   build-macos-intel:
     name: Build macOS Intel
-    needs: check-version
+    needs: [check-version, verify-ci]
     # GitHub has no Intel macOS runners, so this cross-compiles on Apple Silicon.
     runs-on: macos-latest
     steps:
@@ -155,7 +189,7 @@ jobs:
 
   build-macos-arm:
     name: Build macOS Apple Silicon
-    needs: check-version
+    needs: [check-version, verify-ci]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

@@ -350,13 +350,13 @@ tag_pushed=true
 print_success "Pushed tag $tag_name."
 
 print_step "Next steps"
-echo "The Release workflow builds four archives:"
+echo "The Release workflow waits for the Tests run on this commit to pass. Then it"
+echo "builds four archives:"
 echo "  Linux x86_64, Linux ARM64, macOS Intel and macOS Apple Silicon."
 echo "Then it makes a draft release with the archives and SHA256SUMS."
 echo
 echo "When it finishes:"
-echo "  1. Check the Tests run for $tag_name. It is the only run that tests macOS while the repo is private."
-echo "  2. Review the draft: https://github.com/$repo/releases"
-echo "  3. Publish it."
+echo "  1. Review the draft: https://github.com/$repo/releases"
+echo "  2. Publish it."
 echo
 print_success "Release $new_version is on its way."
