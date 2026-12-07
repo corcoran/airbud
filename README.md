@@ -109,7 +109,7 @@ sudo cp target/release/airbud /usr/local/bin/
 - Airflow 2.10. Older 2.x versions may work, with some fields missing. Airflow 3 is not supported (yet) 
 - For MWAA: AWS credentials from your usual login tool
 - macOS and Linux, Windows not tested
-- Rust 1.89 or newer, only to build from source
+- Rust 1.91.1 or newer, only to build from source
 
 `airbud --version` shows the version, the commit and the build date.
 

@@ -58,7 +58,7 @@ If a change does not fix the problem, revert it before you try something else. F
 
 ### CI and releases
 
-- `.github/workflows/tests.yml` runs the four checks below, plus `scripts/test-release-lib.sh`, `scripts/test-release.sh` and shellcheck, on pushes to `main` and on pull requests. The macOS test job runs only by hand or on a `v*` tag while the repo is private. CI pins Rust 1.90, the local toolchain. Raise both together.
+- `.github/workflows/tests.yml` runs the four checks below, plus `scripts/test-release-lib.sh`, `scripts/test-release.sh` and shellcheck, on pushes to `main` and on pull requests. The macOS test job runs only by hand or on a `v*` tag while the repo is private. CI pins Rust 1.100, the local toolchain. Raise both together.
 - `.github/workflows/release.yml` builds four archives (Linux x86_64 and ARM64, macOS Intel and Apple Silicon) and a draft release when a `vX.Y.Z` tag is pushed. A manual run builds the archives and makes no release.
 - Only the author runs `scripts/release.sh`. It picks the version from the commit types, edits CHANGELOG.md, commits `chore: Release X.Y.Z`, tags and pushes.
 
