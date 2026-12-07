@@ -25,6 +25,12 @@ pub fn note_failure(
         .map(|i| i.name.clone())
         .unwrap_or_default();
     crate::debug_log(&debug_line(&name, &what.text, error));
+    // The Variables and Connections tabs already say the role can't see them.
+    if matches!(error, ClientError::Forbidden)
+        && matches!(request, RequestKey::Variables | RequestKey::Connections)
+    {
+        return;
+    }
     let now = model.now;
     let text = what.text.clone();
     let dialog_load = matches!(request, RequestKey::Connection(id)
@@ -396,6 +402,33 @@ mod tests {
         fail(&mut m, 0, event_log(), false);
         assert_eq!(m.errors.entries()[0].count, 3);
         assert_eq!(m.ui.toasts.len(), 2);
+    }
+
+    #[test]
+    fn a_refused_variable_or_connection_list_is_not_an_error() {
+        let mut m = model();
+        for request in [RequestKey::Variables, RequestKey::Connections] {
+            for background in [false, true] {
+                let error = ClientError::Forbidden;
+                let request = request.clone();
+                let body = if background {
+                    ResponseBody::BackgroundError { request, error }
+                } else {
+                    ResponseBody::Error { request, error }
+                };
+                send(&mut m, 0, body);
+            }
+        }
+        assert!(m.errors.entries().is_empty());
+        assert_eq!(m.errors.unseen(), 0);
+        assert!(m.ui.toasts.is_empty());
+    }
+
+    #[test]
+    fn a_variable_list_timeout_is_still_an_error() {
+        let mut m = model();
+        fail(&mut m, 0, RequestKey::Variables, false);
+        assert_eq!(m.errors.entries().len(), 1);
     }
 
     #[test]

@@ -1000,6 +1000,20 @@ fn a_viewer_sees_no_write_keys() {
 }
 
 #[test]
+fn a_viewer_refused_the_variable_list_sees_no_error_count() {
+    let mut app = app_as("viewer-vars", "viewer", "");
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.send("3").unwrap();
+    tui.wait_for("You don't have permission to see variables", WAIT)
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let screen = tui.screen();
+    let top: String = screen.lines().take(3).collect();
+    assert!(!top.contains("error"), "{screen}");
+}
+
+#[test]
 fn an_admin_keeps_the_write_keys() {
     let mut app = app_as("admin-keys", "admin", "");
     let tui = &mut app.tui;

@@ -14,7 +14,8 @@
 //! - `billing_monthly`'s next run is on a day of the month with two digits.
 //! - `broken_dag.py` has an import error.
 //!
-//! - User `viewer` gets 403 on every write, as Airflow's Viewer role does.
+//! - User `viewer` gets 403 on every write and on the variable and connection
+//!   lists, as Airflow's Viewer role does.
 //!   Any user's clear dry run gets an empty list.
 //!
 //! Nothing is ever running, so no screen waits on a run that may finish.
@@ -518,6 +519,9 @@ impl Respond for World {
             == Some(VIEWER_AUTH);
         let read_post = parts.last() == Some(&"list");
         if viewer && matches!(method, "POST" | "PATCH" | "DELETE") && !read_post {
+            return ResponseTemplate::new(403);
+        }
+        if viewer && matches!(parts.first(), Some(&("variables" | "connections"))) {
             return ResponseTemplate::new(403);
         }
         let dry_run = serde_json::from_slice::<Value>(&request.body)
