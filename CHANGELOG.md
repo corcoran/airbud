@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.0] - 2026-12-07
+
+### ✨ New Features
+
+- Hide write keys and show view only when the Airflow role can only view
+
+### 🐛 Bug Fixes
+
+- Keep a refused variable or connection list off the errors page
+
+---
+
 ## [0.1.1] - 2026-12-06
 
 ### 🐛 Bug Fixes
