@@ -184,6 +184,7 @@ mod tests {
         let mut m = model();
         finished(&mut m, "work", exit(0));
         let report = CheckReport {
+            first_dag: None,
             ok: false,
             failed_step: Some(CheckStep::Credentials),
             message: "AWS credentials expired. Press A to log in, or log in and press r".into(),

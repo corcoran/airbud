@@ -32,6 +32,8 @@ pub struct CheckReport {
     pub version: Option<String>,
     pub version_warning: Option<String>,
     pub dag_count: Option<usize>,
+    /// The first DAG id the check listed: the role check's target.
+    pub first_dag: Option<String>,
     /// The short reason for the errors page. Empty when `ok`.
     pub why: String,
     /// The failure may pass on its own.

@@ -14,6 +14,9 @@
 //! - `billing_monthly`'s next run is on a day of the month with two digits.
 //! - `broken_dag.py` has an import error.
 //!
+//! - User `viewer` gets 403 on every write, as Airflow's Viewer role does.
+//!   Any user's clear dry run gets an empty list.
+//!
 //! Nothing is ever running, so no screen waits on a run that may finish.
 
 use std::cmp::Ordering;
@@ -29,6 +32,8 @@ const VERSION: &str = include_str!("../fixtures/v1/version.json");
 const IMPORT_ERRORS: &str = include_str!("../fixtures/v1/import_errors.json");
 const LOAD_ROWS_LOG: &str = include_str!("../fixtures/v1/log_failed.txt");
 const START: &str = "2026-10-30T00:00:00+00:00";
+/// Basic auth for `viewer:viewer`.
+const VIEWER_AUTH: &str = "Basic dmlld2VyOnZpZXdlcg==";
 const DAGS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/dags");
 
 struct Dag {
@@ -506,6 +511,24 @@ impl Respond for World {
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         let method = request.method.as_str();
 
+        let viewer = request
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            == Some(VIEWER_AUTH);
+        let read_post = parts.last() == Some(&"list");
+        if viewer && matches!(method, "POST" | "PATCH" | "DELETE") && !read_post {
+            return ResponseTemplate::new(403);
+        }
+        let dry_run = serde_json::from_slice::<Value>(&request.body)
+            .is_ok_and(|body| body["dry_run"] == json!(true));
+        if method == "POST"
+            && matches!(parts.as_slice(), ["dags", _, "clearTaskInstances"])
+            && dry_run
+        {
+            return ok(json!({ "task_instances": [] }));
+        }
+
         match (method, parts.as_slice()) {
             ("GET", ["health"]) => ok(serde_json::from_str(HEALTH).unwrap()),
             ("GET", ["version"]) => ok(serde_json::from_str(VERSION).unwrap()),
@@ -742,10 +765,23 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> MockServer {
 /// source block maps the remote DAG folder to `demo/dags`, as
 /// `demo/airbud.yaml` does.
 pub fn config(dir: &Path, url: &str, names: &[&str], extra: &str) -> std::path::PathBuf {
+    config_as(dir, url, names, "admin", "", extra)
+}
+
+/// Like `config`, logged in as `username` (the password is the same word),
+/// with `instance_lines` added to each instance block.
+pub fn config_as(
+    dir: &Path,
+    url: &str,
+    names: &[&str],
+    username: &str,
+    instance_lines: &str,
+    extra: &str,
+) -> std::path::PathBuf {
     let mut text = String::from("instances:\n");
     for name in names {
         text.push_str(&format!(
-            "  - name: {name}\n    kind: airflow\n    url: {url}\n    username: admin\n    password: admin\n    source:\n      dags: {DAGS_DIR}\n      remote_dags: /opt/airflow/dags\n"
+            "  - name: {name}\n    kind: airflow\n    url: {url}\n    username: {username}\n    password: {username}\n    source:\n      dags: {DAGS_DIR}\n      remote_dags: /opt/airflow/dags\n{instance_lines}"
         ));
     }
     text.push_str("hide_tags_matching: '^DEMO-\\d+$'\n");

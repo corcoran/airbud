@@ -121,6 +121,7 @@ pub async fn check_instance(
             version: None,
             version_warning: None,
             dag_count: None,
+            first_dag: None,
             why: crate::logic::errors::reason(&err),
             transient: crate::logic::errors::transient(&err),
         }
@@ -144,6 +145,7 @@ pub async fn check_instance(
         version_warning: startup::version_warning(&version),
         version: Some(version),
         dag_count: Some(dags.len()),
+        first_dag: dags.first().map(|d| d.dag_id.clone()),
         why: String::new(),
         transient: false,
     }
@@ -289,6 +291,31 @@ mod tests {
         let r = check_instance(&mwaa_cfg(), &fake).await;
         assert_eq!(r.failed_step, Some(CheckStep::Api));
         assert_eq!(r.message, "Logged in, but Airflow refused API access");
+    }
+
+    #[tokio::test]
+    async fn the_check_reports_the_first_dag() {
+        let dag = |id: &str| -> types::Dag {
+            serde_json::from_value(serde_json::json!({
+                "dag_id": id, "is_paused": false, "fileloc": "/x.py", "file_token": "t",
+            }))
+            .unwrap()
+        };
+        let fake = fake::FakeClient::new();
+        fake.set_health(Ok(types::Health {
+            scheduler_status: Some("healthy".into()),
+        }));
+        fake.set_version(Ok(types::Version {
+            version: "2.10.5".into(),
+        }));
+        fake.set_list_dags(Ok(vec![dag("a"), dag("b")]));
+        let r = check_instance(&plain_cfg(), &fake).await;
+        assert_eq!(r.first_dag.as_deref(), Some("a"));
+
+        fake.set_list_dags(Ok(vec![]));
+        let r = check_instance(&plain_cfg(), &fake).await;
+        assert!(r.ok);
+        assert_eq!(r.first_dag, None);
     }
 
     #[tokio::test]

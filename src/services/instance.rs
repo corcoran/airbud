@@ -73,6 +73,8 @@
 //!   write's key holds everything it sends, so the same change asked twice is
 //!   sent once and two different changes never share a request. A worker with
 //!   no writer answers `Error` with `NotAllowed` and calls nothing.
+//! - `RoleCheck` answers one `RoleChecked` and never fails or retries. It is
+//!   not a write, so it stays in the lane it was sent in.
 //! - A foreground request other than `Check` and `RefreshDagList` that has
 //!   not answered `SLOW_AFTER` after the foreground ask sends one `Slow`,
 //!   always before its answer. A background request no foreground ask joined
@@ -292,6 +294,11 @@ pub enum Request {
         run_id: String,
         state: MarkState,
     },
+    /// Asks Airflow whether the role may change `dag_id`, with a clear dry run
+    /// that matches nothing. Needs the writer. Never fails and never retries.
+    RoleCheck {
+        dag_id: String,
+    },
     /// Asks which task instances a mark of one task would touch. Changes
     /// nothing, but needs the writer, because it uses the write endpoint.
     MarkPreview {
@@ -473,6 +480,8 @@ pub enum RequestKey {
     /// The DAG id only, whatever the focus, so a second ask while one runs is a duplicate.
     ForLlm(String),
     BrokenFileForLlm(String),
+    /// One per instance, whatever the DAG.
+    RoleCheck,
     /// The next three only label `Error` responses for one step of a refresh.
     /// No `Request` maps to them, so they are never deduped.
     ImportErrors,
@@ -620,6 +629,7 @@ impl Request {
                 run_id: run_id.clone(),
                 task_id: task_id.clone(),
             },
+            Request::RoleCheck { .. } => RequestKey::RoleCheck,
             Request::LoadFailedTask { dag_id, run_id } => RequestKey::FailedTask {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
@@ -798,6 +808,10 @@ pub enum ResponseBody {
         dag_id: String,
         run: Box<DagRun>,
         state: MarkState,
+    },
+    /// The role check's answer: `view_only` only on a 403.
+    RoleChecked {
+        view_only: bool,
     },
     /// The task instances a mark of one task would touch. Nothing changed.
     MarkPreview {
@@ -1683,6 +1697,9 @@ fn spawn_request(
                         }),
                 ),
             },
+            Request::RoleCheck { dag_id } => ResponseBody::RoleChecked {
+                view_only: role_check(&ctx, &dag_id).await,
+            },
             Request::LoadDayCounts {
                 dag_id,
                 day,
@@ -1775,6 +1792,23 @@ enum ConnectionOp {
 
 /// The answer for a write sent to an instance with no writer. Nothing is
 /// called, not even the read.
+/// True only when Airflow answers the role check with 403. Every answer goes
+/// to the debug log, and none reaches the errors page.
+async fn role_check(ctx: &Ctx, dag_id: &str) -> bool {
+    let Some(writer) = &ctx.writer else {
+        return false;
+    };
+    let answer = ctx.gated(writer.role_check(dag_id)).await;
+    let view_only = matches!(answer, Err(ClientError::Forbidden));
+    let what = match &answer {
+        _ if view_only => "view only".to_string(),
+        Ok(()) => "writable".to_string(),
+        Err(e) => format!("writable ({})", crate::logic::errors::reason(e)),
+    };
+    crate::debug_log(&format!("role check on {dag_id}: {what}"));
+    view_only
+}
+
 fn no_writer(request: RequestKey) -> ResponseBody {
     ResponseBody::Error {
         request,
@@ -3296,6 +3330,84 @@ mod tests {
             map_index: None,
             state: crate::airflow::client::MarkState::Failed,
         }
+    }
+
+    async fn role_check_answer(
+        answer: Option<Result<(), ClientError>>,
+    ) -> (ResponseBody, Vec<String>) {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        let writer = answer.map(|a| {
+            w.answer_role_check(a);
+            w.clone()
+        });
+        let (h, mut rx) = start_with_writer(&f, writer.map(|w| w as _), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send_background(Request::RoleCheck { dag_id: "a".into() });
+        let body = next(&mut rx).await.body;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(rx.try_recv().is_err(), "one answer only");
+        (body, w.calls())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_role_check_403_answers_view_only() {
+        let (body, calls) = role_check_answer(Some(Err(ClientError::Forbidden))).await;
+        assert!(
+            matches!(body, ResponseBody::RoleChecked { view_only: true }),
+            "{body:?}"
+        );
+        assert_eq!(calls, vec!["role_check dag_id=a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn any_other_role_check_answer_is_writable() {
+        for answer in [
+            Ok(()),
+            Err(ClientError::NotFound),
+            Err(ClientError::Timeout),
+            Err(ClientError::Network("down".into())),
+        ] {
+            let label = format!("{answer:?}");
+            let (body, calls) = role_check_answer(Some(answer)).await;
+            assert!(
+                matches!(body, ResponseBody::RoleChecked { view_only: false }),
+                "{label}: {body:?}"
+            );
+            assert_eq!(calls, vec!["role_check dag_id=a"], "{label}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_role_check_without_a_writer_calls_nothing() {
+        let (body, calls) = role_check_answer(None).await;
+        assert!(
+            matches!(body, ResponseBody::RoleChecked { view_only: false }),
+            "{body:?}"
+        );
+        assert!(calls.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_foreground_role_check_survives_a_switch_of_instance() {
+        let f = fake(1);
+        let w = Arc::new(crate::airflow::fake::FakeWriter::default());
+        w.answer_role_check(Err(ClientError::Forbidden));
+        let (h, mut rx) = start_with_writer(&f, Some(w.clone()), Duration::from_secs(3600));
+        check_ok(&f, &h, &mut rx).await;
+        h.send(Request::RoleCheck { dag_id: "a".into() });
+        h.set_active(false);
+        let body = next(&mut rx).await.body;
+        assert!(
+            matches!(body, ResponseBody::RoleChecked { view_only: true }),
+            "{body:?}"
+        );
+        assert_eq!(w.calls(), vec!["role_check dag_id=a"]);
+    }
+
+    #[test]
+    fn a_role_check_is_not_a_write() {
+        assert!(!Request::RoleCheck { dag_id: "a".into() }.is_write());
     }
 
     #[tokio::test(start_paused = true)]

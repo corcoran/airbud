@@ -208,6 +208,9 @@ pub trait AirflowWriter: Send + Sync {
         run_id: &str,
         task_id: &str,
     ) -> Result<Vec<TiRef>, ClientError>;
+    /// A clear dry run with a fixed body and a 1970 window, so it matches
+    /// nothing. A 403 means the role can't change this DAG.
+    async fn role_check(&self, dag_id: &str) -> Result<(), ClientError>;
 }
 
 /// The state a mark sets.

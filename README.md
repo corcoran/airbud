@@ -141,7 +141,7 @@ instances:
     password_env: AIRFLOW_PASSWORD
 ```
 
-The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red, and only `y` confirms a change there. With `read_only: true`, airbud changes nothing on that instance.
+The order of `instances` is the order of the instance list and of `Alt-1` to `Alt-9`. `production: true` shows that instance's name in red, and only `y` confirms a change there. With `read_only: true`, airbud changes nothing on that instance. airbud also checks your Airflow role when it connects. If the role can only view, airbud hides every change on that instance and shows `view only`. The check is one clear dry run. It changes nothing, but Airflow writes an audit log row for it when your role can make changes.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -246,7 +246,7 @@ Tags are Airflow's tags plus your own. Press `T` on a DAG to add or remove local
 
 ## Changing DAGs
 
-Every change opens a dialog first. On a `production: true` instance the dialog is red and only `y` confirms. Another key cancels. If that key isn't `Esc`, a toast says that only `y` confirms. `read_only: true` hides every change.
+Every change opens a dialog first. On a `production: true` instance the dialog is red and only `y` confirms. Another key cancels. If that key isn't `Esc`, a toast says that only `y` confirms. `read_only: true`, or a role that can only view, hides every change.
 
 - **Pause.** `p` on the DAG list or the DAG view pauses or unpauses the DAG.
 - **Clear.** `x` on the DAG view clears the task or run under the cursor, so it runs again. On a task, `1` clears the task and `2` clears it and everything downstream. On the run row, `1` clears the failed tasks and `2` clears every task. Airflow's dry run lists the tasks before you confirm.
@@ -419,7 +419,7 @@ It never has the text of your DAG files or the modules they import. It names the
 
 ## Limits
 
-- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run, and `x` clears a task or run so it runs again. `m` marks a task or run as success or failed. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true` hides every change. Use `W` to open the page in Airflow's web UI for anything else.
+- **Changes.** `p` pauses or unpauses a DAG, `t` triggers a run, and `x` clears a task or run so it runs again. `m` marks a task or run as success or failed. `a`, `e` and `d` on Variables and Connections add, edit and delete a variable or a connection. `read_only: true`, or a role that can only view, hides every change. Use `W` to open the page in Airflow's web UI for anything else.
 - **`m` knows tasks by operator name.** It refuses a task whose operator is named `ExternalTaskMarker` or `SubDagOperator`. It also refuses the run row of a DAG that has a `SubDagOperator` task. It does not detect a subclass or a custom operator name. Marking such a task can change tasks in other DAGs that the dialog did not list.
 - **A mark can change mapped instances it doesn't show.** Before it marks, Airflow can add or remove instances of a mapped task. The dialog doesn't show how many instances a mapped task has after that.
 - **Bars show the latest try.** A task that retried shows the time of its last try only. A task that you clear and then mark before it runs again keeps the times of its earlier try, and its bar shows that earlier time.

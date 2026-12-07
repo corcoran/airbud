@@ -5,7 +5,7 @@ use crate::airflow::client::ClientError;
 use crate::logic::errors::{What, debug_line, describe, reason, transient};
 use crate::logic::startup::CheckReport;
 use crate::model::errors::TOAST_AGAIN_AFTER;
-use crate::model::{Model, Screen, Toast};
+use crate::model::{Access, Model, Screen, Toast};
 use crate::services::instance::RequestKey;
 
 /// Records a failed request and raises a toast when it earns one. A failed
@@ -121,6 +121,7 @@ pub fn note_write_failure(
     error: &ClientError,
     text: String,
 ) {
+    refused_by_role(model, instance, request, error);
     note_named_write_failure(model, instance, describe(request), error, text);
 }
 
@@ -143,7 +144,30 @@ pub fn record_write_failure(
     request: &RequestKey,
     error: &ClientError,
 ) {
+    refused_by_role(model, instance, request, error);
     record_named_write_failure(model, instance, describe(request), error);
+}
+
+/// A 403 on a DAG write means the role can only view: the write keys go for
+/// the rest of the session. A 403 on a variable or connection write does not,
+/// because those need the Op role and a User can still change DAGs.
+pub fn refused_by_role(
+    model: &mut Model,
+    instance: usize,
+    request: &RequestKey,
+    error: &ClientError,
+) {
+    let dag_write = match request {
+        RequestKey::ClearPreview { .. } | RequestKey::MarkPreview { .. } => true,
+        _ => crate::logic::actions::write_action(request).is_some_and(|(a, _)| a.item().is_none()),
+    };
+    if matches!(error, ClientError::Forbidden)
+        && dag_write
+        && let Some(i) = model.instances.get_mut(instance)
+        && i.access == Access::Writable
+    {
+        i.access = Access::ViewOnlyRole;
+    }
 }
 
 fn record_named_write_failure(model: &mut Model, instance: usize, what: What, error: &ClientError) {
@@ -183,8 +207,8 @@ pub fn note_check_failure(model: &mut Model, instance: usize, report: &CheckRepo
 /// error and is not recorded. Schedule asks for the details of every cron DAG,
 /// so a slow `DagDetails` toasts only while that DAG's view is open.
 pub fn note_slow(model: &mut Model, instance: usize, request: &RequestKey) {
-    // The error box already says it is loading
-    if let RequestKey::TaskError(..) = request {
+    // The error box already says it is loading, and the role check is silent
+    if let RequestKey::TaskError(..) | RequestKey::RoleCheck = request {
         return;
     }
     if let RequestKey::DagDetails(dag_id) = request {
@@ -264,6 +288,67 @@ mod tests {
 
     fn event_log() -> RequestKey {
         RequestKey::EventLog("d".into())
+    }
+
+    fn paused_key() -> RequestKey {
+        RequestKey::SetPaused {
+            dag_id: "d".into(),
+            paused: true,
+        }
+    }
+
+    #[test]
+    fn a_403_on_a_dag_write_switches_to_view_only() {
+        let mut m = model();
+        note_write_failure(
+            &mut m,
+            0,
+            &paused_key(),
+            &ClientError::Forbidden,
+            "No.".into(),
+        );
+        assert_eq!(m.instances[0].access, Access::ViewOnlyRole);
+        assert_eq!(m.ui.toasts.len(), 1);
+
+        let mut m = model();
+        let preview = RequestKey::MarkPreview {
+            dag_id: "d".into(),
+            run_id: "r".into(),
+            task_id: "t".into(),
+        };
+        record_write_failure(&mut m, 1, &preview, &ClientError::Forbidden);
+        assert_eq!(m.instances[1].access, Access::ViewOnlyRole);
+        assert_eq!(m.instances[0].access, Access::Writable);
+    }
+
+    #[test]
+    fn a_403_on_a_variable_write_stays_writable() {
+        let mut m = model();
+        let opened: crate::airflow::types::Variable =
+            serde_json::from_value(serde_json::json!({"key": "write_a", "value": "1"})).unwrap();
+        let key = RequestKey::DeleteVariable { opened };
+        note_write_failure(&mut m, 0, &key, &ClientError::Forbidden, "No.".into());
+        assert_eq!(m.instances[0].access, Access::Writable);
+    }
+
+    #[test]
+    fn other_errors_on_a_dag_write_stay_writable() {
+        let mut m = model();
+        note_write_failure(
+            &mut m,
+            0,
+            &paused_key(),
+            &ClientError::Timeout,
+            "Slow.".into(),
+        );
+        assert_eq!(m.instances[0].access, Access::Writable);
+    }
+
+    #[test]
+    fn a_slow_role_check_is_silent() {
+        let mut m = model();
+        note_slow(&mut m, 0, &RequestKey::RoleCheck);
+        assert!(m.ui.toasts.is_empty());
     }
 
     #[test]
@@ -700,6 +785,7 @@ mod tests {
         use crate::logic::startup::{CheckReport, CheckStep};
         let mut m = model();
         let report = |ok: bool| CheckReport {
+            first_dag: None,
             ok,
             failed_step: (!ok).then_some(CheckStep::Webserver),
             message: "a:1 not answering".into(),

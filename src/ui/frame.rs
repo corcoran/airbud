@@ -164,9 +164,10 @@ fn tab_spans(model: &Model, narrow: bool) -> Vec<Span<'static>> {
     spans
 }
 
-/// The selected instance, a mark for each other one with a problem, the count
-/// of unseen errors, then the zone and the age. Parts are dropped until the
-/// rest fits `room`: the age, then the marks, then the count, and the zone last.
+/// The selected instance with its access label, a mark for each other one with
+/// a problem, the count of unseen errors, then the zone and the age. Parts are
+/// dropped until the rest fits `room`: the label, the age, then the marks, then
+/// the count, and the zone last.
 fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
     let mut name = Vec::new();
     if let Some(instance) = model.selected_instance() {
@@ -177,6 +178,11 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
         };
         name.push(Span::styled(instance.name.clone(), style));
     }
+    let label: Vec<Span<'static>> = model
+        .selected_instance()
+        .and_then(|i| crate::logic::banner::access_label(i.access))
+        .map(|text| vec![Span::styled(format!(" · {text}"), theme::SECONDARY)])
+        .unwrap_or_default();
     let mut marks = Vec::new();
     for (index, instance) in model.instances.iter().enumerate() {
         if index == model.selected || !instance.has_problem() {
@@ -208,7 +214,15 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
         let noun = if unseen == 1 { "error" } else { "errors" };
         vec![Span::styled(format!("   {unseen} {noun}"), theme::WARNING)]
     };
-    let options: [Vec<Span<'static>>; 7] = [
+    let options: [Vec<Span<'static>>; 8] = [
+        [
+            name.clone(),
+            label,
+            marks.clone(),
+            count.clone(),
+            vec![tail(format!("{zone}{age}"))],
+        ]
+        .concat(),
         [
             name.clone(),
             marks.clone(),
@@ -237,7 +251,7 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
     options
         .iter()
         .find(|spans| width_of(spans) <= room)
-        .unwrap_or(&options[6])
+        .unwrap_or(&options[7])
         .clone()
 }
 
@@ -521,6 +535,37 @@ mod tests {
         let x = row[..row.find("production").unwrap()].chars().count() as u16;
         assert_eq!(buffer[(x, 1)].fg, Color::Red);
         assert!(!buffer[(x, 1)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn the_top_bar_names_a_view_only_instance() {
+        let mut m = model();
+        m.instances[0].access = crate::model::Access::ViewOnlyRole;
+        assert!(
+            top(&m, 100).contains("demo · view only"),
+            "{}",
+            top(&m, 100)
+        );
+        m.instances[0].access = crate::model::Access::ReadOnlyConfig;
+        assert!(
+            top(&m, 100).contains("demo · read-only"),
+            "{}",
+            top(&m, 100)
+        );
+        m.instances[0].access = crate::model::Access::Writable;
+        assert!(!top(&m, 100).contains("demo ·"), "{}", top(&m, 100));
+    }
+
+    #[test]
+    fn a_narrow_top_bar_drops_the_label_before_the_name() {
+        let mut m = model();
+        m.instances[0].access = crate::model::Access::ViewOnlyRole;
+        let fits = (40..200)
+            .find(|w| top(&m, *w).contains("view only"))
+            .expect("the label fits somewhere");
+        let narrower = top(&m, fits - 1);
+        assert!(narrower.contains("demo"), "{narrower}");
+        assert!(!narrower.contains("view only"), "{narrower}");
     }
 
     #[test]

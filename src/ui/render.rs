@@ -140,6 +140,26 @@ mod tests {
     }
 
     #[test]
+    fn help_says_why_the_write_keys_are_gone() {
+        let note = "Your Airflow role can only view this instance.";
+        let mut m = loaded(false);
+        m.instances[0].access = crate::model::Access::ViewOnlyRole;
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 40, |f| render(f, &m));
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle:?}:\n{out}"))
+        };
+        assert!(at(note) < at("On this screen"));
+
+        let mut m = loaded(false);
+        m.nav.push(Screen::Help);
+        let out = render_to_string(100, 40, |f| render(f, &m));
+        assert!(!out.contains(note), "{out}");
+        assert!(!out.contains("read-only in your config"), "{out}");
+    }
+
+    #[test]
     fn the_list_help_names_the_list_keys_and_the_tabs() {
         let mut m = loaded(false);
         m.nav.push(Screen::Help);

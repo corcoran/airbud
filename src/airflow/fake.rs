@@ -379,6 +379,7 @@ pub struct FakeWriter {
     mark_task: Mutex<Option<Result<(), ClientError>>>,
     mark_run: Mutex<Option<Result<DagRun, ClientError>>>,
     mark_preview: Mutex<Option<Result<Vec<TiRef>, ClientError>>>,
+    role_check: Mutex<Option<Result<(), ClientError>>>,
 }
 
 impl FakeWriter {
@@ -392,6 +393,10 @@ impl FakeWriter {
 
     pub fn answer_mark_preview(&self, result: Result<Vec<TiRef>, ClientError>) {
         *self.mark_preview.lock().unwrap() = Some(result);
+    }
+
+    pub fn answer_role_check(&self, result: Result<(), ClientError>) {
+        *self.role_check.lock().unwrap() = Some(result);
     }
 
     pub fn answer_clear(&self, result: Result<Vec<TiRef>, ClientError>) {
@@ -620,6 +625,19 @@ impl AirflowWriter for FakeWriter {
             Some(r) => r.clone(),
             None => Err(ClientError::Network(
                 "FakeWriter has no result for mark_preview".into(),
+            )),
+        }
+    }
+
+    async fn role_check(&self, dag_id: &str) -> Result<(), ClientError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("role_check dag_id={dag_id}"));
+        match &*self.role_check.lock().unwrap() {
+            Some(r) => r.clone(),
+            None => Err(ClientError::Network(
+                "FakeWriter has no result for role_check".into(),
             )),
         }
     }

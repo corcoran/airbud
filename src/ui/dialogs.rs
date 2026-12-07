@@ -161,7 +161,8 @@ pub fn render_instances(f: &mut Frame, area: Rect, model: &Model, selected: usiz
                     short_duration((model.now - at).num_seconds().max(0) as f64)
                 )
             });
-            let status = instance_status(&i.status, i.failing_count(), stale_age.as_deref());
+            let status =
+                instance_status(&i.status, i.access, i.failing_count(), stale_age.as_deref());
             (i.name.clone(), status, i.production)
         })
         .collect();
@@ -1044,19 +1045,28 @@ pub fn render_help(f: &mut Frame, area: Rect, model: &Model) {
     let width = 68.min(area.width);
     let inner = usize::from(width.saturating_sub(2));
     let kind = ScreenKind::of(model);
-    let lines: Vec<Line> = help_lines(&shown_keys(model), &kind.everywhere())
+    let note = model
+        .selected_instance()
+        .and_then(|i| crate::logic::banner::access_note(i.access))
+        .map(|text| vec![Line::styled(text, theme::SECONDARY), Line::default()])
+        .unwrap_or_default();
+    let lines: Vec<Line> = note
         .into_iter()
-        .flat_map(|line| match line {
-            HelpLine::Heading(text) => vec![Line::styled(
-                text,
-                theme::HEADER.add_modifier(Modifier::BOLD),
-            )],
-            HelpLine::Key(hint) => help_rows(&hint, inner)
+        .chain(
+            help_lines(&shown_keys(model), &kind.everywhere())
                 .into_iter()
-                .map(Line::from)
-                .collect(),
-            HelpLine::Blank => vec![Line::default()],
-        })
+                .flat_map(|line| match line {
+                    HelpLine::Heading(text) => vec![Line::styled(
+                        text,
+                        theme::HEADER.add_modifier(Modifier::BOLD),
+                    )],
+                    HelpLine::Key(hint) => help_rows(&hint, inner)
+                        .into_iter()
+                        .map(Line::from)
+                        .collect(),
+                    HelpLine::Blank => vec![Line::default()],
+                }),
+        )
         .collect();
 
     let height = (lines.len() as u16 + 2).min(area.height);

@@ -46,6 +46,36 @@ fn app_with(
     let dir = std::env::temp_dir().join(format!("airbud-e2e-fixed-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = fixed_airflow::config(&dir, &server.uri(), names, extra);
+    launch(dir, config, server, runtime, cols, rows, env)
+}
+
+/// One instance named `fixed`, logged in as `username`, with `instance_lines`
+/// added to its block.
+fn app_as(name: &str, username: &str, instance_lines: &str) -> App {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = fixed_airflow::start(&runtime);
+    let dir = std::env::temp_dir().join(format!("airbud-e2e-fixed-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = fixed_airflow::config_as(
+        &dir,
+        &server.uri(),
+        &["fixed"],
+        username,
+        instance_lines,
+        "",
+    );
+    launch(dir, config, server, runtime, 120, 30, &[])
+}
+
+fn launch(
+    dir: PathBuf,
+    config: PathBuf,
+    server: MockServer,
+    runtime: tokio::runtime::Runtime,
+    cols: u16,
+    rows: u16,
+    env: &[(&str, &str)],
+) -> App {
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let tui = Tui::spawn(
@@ -948,4 +978,45 @@ fn a_streak_of_successes_is_one_row_in_the_runs_table() {
     let _ = std::fs::remove_file(&paste);
     // Five passing runs before the failed one fold into one row
     assert!(text.contains("| success ×5"), "{text}");
+}
+
+#[test]
+fn a_viewer_sees_no_write_keys() {
+    let mut app = app_as("viewer", "viewer", "");
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for("view only", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("p pause"), "{screen}");
+    assert!(!screen.contains("t trigger"), "{screen}");
+    tui.send("?").unwrap();
+    tui.wait_for("Your Airflow role can only view this instance.", WAIT)
+        .unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("pause or unpause"), "{screen}");
+    for text in ["Airflow says", "role check"] {
+        assert!(!screen.contains(text), "{text}:\n{screen}");
+    }
+}
+
+#[test]
+fn an_admin_keeps_the_write_keys() {
+    let mut app = app_as("admin-keys", "admin", "");
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let screen = tui.screen();
+    assert!(screen.contains("p pause"), "{screen}");
+    assert!(!screen.contains("view only"), "{screen}");
+}
+
+#[test]
+fn read_only_in_the_config_says_so() {
+    let mut app = app_as("read-only", "admin", "    read_only: true\n");
+    let tui = &mut app.tui;
+    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for("read-only", WAIT).unwrap();
+    let screen = tui.screen();
+    assert!(!screen.contains("p pause"), "{screen}");
+    assert!(!screen.contains("view only"), "{screen}");
 }

@@ -112,6 +112,7 @@ pub fn describe(key: &RequestKey) -> What {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("Marking the run {run_id} of {d}")),
         RequestKey::MarkPreview { dag_id: d, .. } => of_dag(d, format!("{d} mark preview")),
+        RequestKey::RoleCheck => plain("Role check"),
         RequestKey::Run {
             dag_id: d, run_id, ..
         } => of_dag(d, format!("{d} run {run_id} query")),

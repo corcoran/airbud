@@ -7,8 +7,10 @@ use crate::logic::errors::describe;
 use crate::logic::grid::{task_order, window_start};
 use crate::logic::runs::{merge_recent, merge_runs};
 use crate::model::week::FirstRun;
-use crate::model::{Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId};
-use crate::services::instance::{RequestKey, Response, ResponseBody};
+use crate::model::{
+    Access, Ask, DetailsState, GridCursor, InstanceStatus, Model, Screen, TiId, WorkerCommand,
+};
+use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
 
 const RUNS_KEPT: usize = 10;
 
@@ -543,6 +545,14 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
                     version: report.version.unwrap_or_default(),
                 };
                 instance.version_warning = report.version_warning;
+                if instance.access == Access::Writable
+                    && let Some(dag_id) = report.first_dag
+                {
+                    model.outbox.push(WorkerCommand::Send {
+                        instance: r.instance,
+                        request: Request::RoleCheck { dag_id },
+                    });
+                }
             } else {
                 if instance.last_refreshed.is_some() {
                     instance.stale = true;
@@ -550,6 +560,11 @@ fn update_instance(model: &mut Model, r: Response, background: bool) -> bool {
                 }
                 instance.status = InstanceStatus::Failed(report.message);
                 instance.version_warning = None;
+            }
+        }
+        ResponseBody::RoleChecked { view_only } => {
+            if view_only {
+                instance.access = Access::ViewOnlyRole;
             }
         }
         ResponseBody::DagList {
@@ -801,7 +816,7 @@ mod tests {
     use crate::airflow::types::{Dag, DagRun};
     use crate::config::Config;
     use crate::logic::startup::{CheckReport, CheckStep};
-    use crate::model::{GridCursor, InstanceStatus, Screen};
+    use crate::model::{Access, GridCursor, InstanceStatus, Screen, WorkerCommand};
     use crate::services::instance::{Request, RequestKey, ResponseBody};
     use chrono::{TimeZone, Utc};
     use std::collections::HashMap;
@@ -835,6 +850,7 @@ mod tests {
 
     fn report(ok: bool) -> CheckReport {
         CheckReport {
+            first_dag: None,
             ok,
             failed_step: (!ok).then_some(CheckStep::Webserver),
             message: if ok { "Connected" } else { "a:1 not answering" }.into(),
@@ -844,6 +860,95 @@ mod tests {
             why: String::new(),
             transient: false,
         }
+    }
+
+    fn checked_with(first_dag: Option<&str>) -> ResponseBody {
+        ResponseBody::Checked(CheckReport {
+            first_dag: first_dag.map(String::from),
+            ..report(true)
+        })
+    }
+
+    fn role_checks(m: &Model) -> Vec<(usize, String)> {
+        m.outbox
+            .iter()
+            .filter_map(|c| match c {
+                WorkerCommand::Send {
+                    instance,
+                    request: Request::RoleCheck { dag_id },
+                } => Some((*instance, dag_id.clone())),
+                // A switch of instance clears the background queue, so a
+                // queued check could be lost
+                WorkerCommand::Background {
+                    request: Request::RoleCheck { .. },
+                    ..
+                } => panic!("the role check goes in the foreground"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_good_check_sends_one_role_check_in_the_foreground() {
+        let mut m = model();
+        send(&mut m, 0, checked_with(Some("a")));
+        assert_eq!(role_checks(&m), vec![(0, "a".to_string())]);
+    }
+
+    #[test]
+    fn no_role_check_when_read_only_view_only_or_no_dags() {
+        for access in [Access::ReadOnlyConfig, Access::ViewOnlyRole] {
+            let mut m = model();
+            m.instances[0].access = access;
+            send(&mut m, 0, checked_with(Some("a")));
+            assert!(role_checks(&m).is_empty(), "{access:?}");
+        }
+        let mut m = model();
+        send(&mut m, 0, checked_with(None));
+        assert!(role_checks(&m).is_empty());
+        send(&mut m, 0, ResponseBody::Checked(report(false)));
+        assert!(role_checks(&m).is_empty());
+    }
+
+    #[test]
+    fn a_reconnect_checks_again_only_while_writable() {
+        let mut m = model();
+        send(&mut m, 0, checked_with(Some("a")));
+        send(&mut m, 0, checked_with(Some("a")));
+        assert_eq!(role_checks(&m).len(), 2);
+        m.outbox.clear();
+        send(&mut m, 0, ResponseBody::RoleChecked { view_only: true });
+        send(&mut m, 0, checked_with(Some("a")));
+        assert!(role_checks(&m).is_empty());
+    }
+
+    #[test]
+    fn view_only_sets_the_role_quietly() {
+        let mut m = model();
+        send(&mut m, 0, checked_with(Some("a")));
+        send(&mut m, 0, ResponseBody::RoleChecked { view_only: true });
+        assert_eq!(m.instances[0].access, Access::ViewOnlyRole);
+        assert!(m.ui.toasts.is_empty(), "{:?}", m.ui.toasts);
+        assert!(m.errors.entries().is_empty());
+        assert_eq!(m.instances[0].banner, None);
+        assert!(!m.instances[0].stale);
+    }
+
+    #[test]
+    fn writable_answer_changes_nothing() {
+        let mut m = model();
+        send(&mut m, 0, ResponseBody::RoleChecked { view_only: false });
+        assert_eq!(m.instances[0].access, Access::Writable);
+        assert!(m.ui.toasts.is_empty());
+    }
+
+    #[test]
+    fn a_late_answer_sets_its_own_instance() {
+        let mut m = model();
+        m.selected = 1;
+        send(&mut m, 0, ResponseBody::RoleChecked { view_only: true });
+        assert_eq!(m.instances[0].access, Access::ViewOnlyRole);
+        assert_eq!(m.instances[1].access, Access::Writable);
     }
 
     fn dag_list(ids: &[&str]) -> ResponseBody {

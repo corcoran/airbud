@@ -5,7 +5,7 @@ use crate::airflow::client::ClientError;
 use crate::airflow::v1::REQUEST_TIMEOUT;
 use crate::logic::format::clock;
 use crate::logic::startup::{CheckError, CheckStep, failure_message};
-use crate::model::InstanceStatus;
+use crate::model::{Access, InstanceStatus};
 
 /// Where an instance is, for messages that name it.
 pub struct Target<'a> {
@@ -40,16 +40,47 @@ pub fn refresh_banner(
 
 /// What the instance list says about one instance. A failed refresh (`stale_age`
 /// is the time since the last good one) wins over a good check.
-pub fn instance_status(status: &InstanceStatus, failing: usize, stale_age: Option<&str>) -> String {
+pub fn instance_status(
+    status: &InstanceStatus,
+    access: Access,
+    failing: usize,
+    stale_age: Option<&str>,
+) -> String {
     if let Some(age) = stale_age {
         return format!("stale · last updated {age}");
     }
     match status {
         InstanceStatus::NotChecked => "not checked yet".to_string(),
         InstanceStatus::Checking(_) => "checking".to_string(),
-        InstanceStatus::Ok { .. } if failing > 0 => format!("connected · {failing} failing"),
-        InstanceStatus::Ok { .. } => "connected".to_string(),
+        InstanceStatus::Ok { .. } => {
+            let mut text = "connected".to_string();
+            if let Some(label) = access_label(access) {
+                text.push_str(&format!(" · {label}"));
+            }
+            if failing > 0 {
+                text.push_str(&format!(" · {failing} failing"));
+            }
+            text
+        }
         InstanceStatus::Failed(reason) => format!("failed · {reason}"),
+    }
+}
+
+/// The short word for an instance airbud can't change: shown after its name.
+pub fn access_label(access: Access) -> Option<&'static str> {
+    match access {
+        Access::Writable => None,
+        Access::ReadOnlyConfig => Some("read-only"),
+        Access::ViewOnlyRole => Some("view only"),
+    }
+}
+
+/// Help's first line when the write keys are hidden, saying why.
+pub fn access_note(access: Access) -> Option<&'static str> {
+    match access {
+        Access::Writable => None,
+        Access::ReadOnlyConfig => Some("This instance is read-only in your config."),
+        Access::ViewOnlyRole => Some("Your Airflow role can only view this instance."),
     }
 }
 
@@ -120,27 +151,82 @@ mod tests {
     };
 
     #[test]
+    fn connected_names_the_access() {
+        let ok = InstanceStatus::Ok {
+            dag_count: 3,
+            version: "2.10.5".into(),
+        };
+        let status = |access, failing| instance_status(&ok, access, failing, None);
+        assert_eq!(status(Access::ViewOnlyRole, 0), "connected · view only");
+        assert_eq!(
+            status(Access::ViewOnlyRole, 2),
+            "connected · view only · 2 failing"
+        );
+        assert_eq!(status(Access::ReadOnlyConfig, 0), "connected · read-only");
+        assert_eq!(status(Access::Writable, 0), "connected");
+        assert_eq!(
+            instance_status(&ok, Access::ViewOnlyRole, 2, Some("5m ago")),
+            "stale · last updated 5m ago"
+        );
+        assert_eq!(
+            instance_status(
+                &InstanceStatus::Failed("no answer".into()),
+                Access::ViewOnlyRole,
+                0,
+                None
+            ),
+            "failed · no answer"
+        );
+    }
+
+    #[test]
+    fn access_note_texts() {
+        assert_eq!(
+            access_note(Access::ViewOnlyRole),
+            Some("Your Airflow role can only view this instance.")
+        );
+        assert_eq!(
+            access_note(Access::ReadOnlyConfig),
+            Some("This instance is read-only in your config.")
+        );
+        assert_eq!(access_note(Access::Writable), None);
+    }
+
+    #[test]
     fn instance_status_copy() {
         let ok = InstanceStatus::Ok {
             dag_count: 3,
             version: "2.10.5".into(),
         };
         assert_eq!(
-            instance_status(&InstanceStatus::NotChecked, 0, None),
+            instance_status(&InstanceStatus::NotChecked, Access::Writable, 0, None),
             "not checked yet"
         );
         assert_eq!(
-            instance_status(&InstanceStatus::Checking(CheckStep::Api), 0, None),
+            instance_status(
+                &InstanceStatus::Checking(CheckStep::Api),
+                Access::Writable,
+                0,
+                None
+            ),
             "checking"
         );
-        assert_eq!(instance_status(&ok, 0, None), "connected");
-        assert_eq!(instance_status(&ok, 2, None), "connected · 2 failing");
+        assert_eq!(instance_status(&ok, Access::Writable, 0, None), "connected");
         assert_eq!(
-            instance_status(&InstanceStatus::Failed("no answer".into()), 0, None),
+            instance_status(&ok, Access::Writable, 2, None),
+            "connected · 2 failing"
+        );
+        assert_eq!(
+            instance_status(
+                &InstanceStatus::Failed("no answer".into()),
+                Access::Writable,
+                0,
+                None
+            ),
             "failed · no answer"
         );
         assert_eq!(
-            instance_status(&ok, 2, Some("5m ago")),
+            instance_status(&ok, Access::Writable, 2, Some("5m ago")),
             "stale · last updated 5m ago"
         );
     }

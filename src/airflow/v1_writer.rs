@@ -282,6 +282,37 @@ impl AirflowWriter for V1Writer {
         let refs: TiRefs = self.client.json(req).await?;
         Ok(refs.task_instances)
     }
+
+    async fn role_check(&self, dag_id: &str) -> Result<(), ClientError> {
+        if dotty(dag_id) {
+            return Err(ClientError::NotAllowed(format!(
+                "a role check on DAG {dag_id:?}"
+            )));
+        }
+        let req = self
+            .client
+            .request(
+                Method::POST,
+                &format!("/dags/{}/clearTaskInstances", seg(dag_id)),
+            )
+            .await?
+            .json(&json!({
+                "dry_run": true,
+                "start_date": "1970-01-01T00:00:00+00:00",
+                "end_date": "1970-01-01T00:00:00+00:00",
+                "only_failed": false,
+                "only_running": false,
+                "include_subdags": false,
+                "include_parentdag": false,
+                "include_upstream": false,
+                "include_downstream": false,
+                "include_future": false,
+                "include_past": false,
+                "reset_dag_runs": false,
+            }));
+        let _: TiRefs = self.client.json(req).await?;
+        Ok(())
+    }
 }
 
 /// Empty, `.` or `..`: ids a URL turns into a different path.
@@ -649,6 +680,69 @@ mod tests {
             got[0].execution_date,
             Some("2026-12-01T06:00:00Z".parse().unwrap())
         );
+    }
+
+    fn role_check_body() -> serde_json::Value {
+        json!({
+            "dry_run": true,
+            "start_date": "1970-01-01T00:00:00+00:00",
+            "end_date": "1970-01-01T00:00:00+00:00",
+            "only_failed": false,
+            "only_running": false,
+            "include_subdags": false,
+            "include_parentdag": false,
+            "include_upstream": false,
+            "include_downstream": false,
+            "include_future": false,
+            "include_past": false,
+            "reset_dag_runs": false
+        })
+    }
+
+    async fn role_check_answering(status: u16) -> (MockServer, Result<(), ClientError>) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/dags/a%20b/clearTaskInstances"))
+            .and(body_json(role_check_body()))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_raw(r#"{"task_instances":[]}"#, "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let got = V1Writer::sharing(&read(&server)).role_check("a b").await;
+        (server, got)
+    }
+
+    #[tokio::test]
+    async fn the_role_check_is_a_dry_run_that_can_match_nothing() {
+        let (_server, got) = role_check_answering(200).await;
+        assert!(got.is_ok(), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_role_check_403_is_forbidden() {
+        let (_server, got) = role_check_answering(403).await;
+        assert!(matches!(got, Err(ClientError::Forbidden)), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_role_check_refuses_a_dotty_dag_id_unsent() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let w = V1Writer::sharing(&read(&server));
+        for id in ["", ".", ".."] {
+            let got = w.role_check(id).await;
+            assert!(
+                matches!(got, Err(ClientError::NotAllowed(_))),
+                "{id:?} {got:?}"
+            );
+        }
     }
 
     #[tokio::test]
