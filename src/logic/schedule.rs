@@ -311,13 +311,10 @@ fn every_intervals(
         k += 1;
     }
     let mut out = Vec::new();
-    loop {
-        let Some(end) = step
-            .checked_mul(i32::try_from(k).unwrap_or(i32::MAX))
-            .and_then(|d| anchor.checked_add_signed(d))
-        else {
-            break;
-        };
+    while let Some(end) = step
+        .checked_mul(i32::try_from(k).unwrap_or(i32::MAX))
+        .and_then(|d| anchor.checked_add_signed(d))
+    {
         if end >= to || out.len() >= limit {
             break;
         }
@@ -421,7 +418,7 @@ pub fn median_duration(runs: &[DagRun]) -> Option<f64> {
             Some((start, (end - start).num_milliseconds() as f64 / 1000.0))
         })
         .collect();
-    done.sort_by(|a, b| b.0.cmp(&a.0));
+    done.sort_by_key(|a| std::cmp::Reverse(a.0));
     done.truncate(10);
     let mut secs: Vec<f64> = done.into_iter().map(|(_, d)| d).collect();
     if secs.is_empty() {
