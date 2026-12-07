@@ -138,7 +138,9 @@ pub fn shown_keys(model: &Model) -> Vec<KeyHint> {
             .map_or(keys.len(), |i| i + 1);
         keys.insert(at, TAIL);
     }
-    let writable = model.selected_instance().is_none_or(|i| !i.read_only);
+    let writable = model
+        .selected_instance()
+        .is_none_or(|i| i.access.can_write());
     shown(keys, writable)
 }
 
@@ -501,6 +503,7 @@ fn lay_out(screen: &[KeyHint], everywhere: &[&KeyHint], width: usize) -> Vec<Row
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Access;
 
     const ALL: [ScreenKind; 12] = [
         ScreenKind::DagList,
@@ -711,6 +714,18 @@ mod tests {
         let read_only = shown(keys.clone(), false);
         assert_eq!(read_only.len(), keys.len() - 2);
         assert!(read_only.iter().all(|k| !k.writes));
+    }
+
+    #[test]
+    fn both_kinds_of_read_only_hide_the_write_keys() {
+        let mut m = crate::handlers::actions::tests::model_with(false, false);
+        for access in [Access::ReadOnlyConfig, Access::ViewOnlyRole] {
+            m.instances[0].access = access;
+            let keys = shown_keys(&m);
+            assert!(keys.iter().all(|k| !k.writes), "{access:?}");
+        }
+        m.instances[0].access = Access::Writable;
+        assert!(shown_keys(&m).iter().any(|k| k.keys == "p"));
     }
 
     #[test]

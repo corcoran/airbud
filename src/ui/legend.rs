@@ -467,7 +467,9 @@ mod tests {
 
     fn read_only_model(read_only: bool) -> Model {
         let mut m = model();
-        m.instances[0].read_only = read_only;
+        if read_only {
+            m.instances[0].access = crate::model::Access::ReadOnlyConfig;
+        }
         m
     }
 

@@ -10,7 +10,7 @@ use crate::logic::actions::{
     Action, PRODUCTION_CANCELLED, failure_text, refresh_after, success_text, write_action,
 };
 use crate::logic::dag_list::ListRow;
-use crate::model::{Dialog, InstanceStatus, Model, PauseDialog, Screen, Toast};
+use crate::model::{Access, Dialog, InstanceStatus, Model, PauseDialog, Screen, Toast};
 use crate::services::instance::{Request, RequestKey};
 
 /// The selected instance, after the checks every write makes. A refused
@@ -19,8 +19,10 @@ pub(crate) fn write_instance(model: &mut Model) -> Option<usize> {
     let index = model.selected;
     let instance = model.instances.get(index)?;
     let name = &instance.name;
-    let refusal = if instance.read_only {
+    let refusal = if instance.access == Access::ReadOnlyConfig {
         Some("This instance is read-only.".to_string())
+    } else if instance.access == Access::ViewOnlyRole {
+        Some(format!("Your Airflow role can only view {name}."))
     } else if !matches!(instance.status, InstanceStatus::Ok { .. }) {
         Some(format!("Not connected to {name}. Press r to check again."))
     } else if instance.write_in_flight || instance.preview_in_flight {
@@ -309,7 +311,7 @@ pub(crate) mod tests {
     use crate::logic::dag_list::ListRow;
     use crate::logic::startup::CheckStep;
     use crate::model::ui::PauseDialog;
-    use crate::model::{Dialog, InstanceStatus, Model, ToastKind, WorkerCommand};
+    use crate::model::{Access, Dialog, InstanceStatus, Model, ToastKind, WorkerCommand};
     use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
     use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -573,6 +575,22 @@ pub(crate) mod tests {
         m.instances[0].status = InstanceStatus::NotChecked;
         open_pause(&mut m);
         assert_eq!(m.ui.dialog, None);
+        assert_eq!(toasts(&m), info("This instance is read-only."));
+        assert!(m.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_write_key_on_a_view_only_instance_names_the_role() {
+        let mut m = model();
+        m.instances[0].access = Access::ViewOnlyRole;
+        open_pause(&mut m);
+        assert_eq!(m.ui.dialog, None);
+        assert_eq!(toasts(&m), info("Your Airflow role can only view demo."));
+        assert!(m.outbox.is_empty());
+
+        let mut m = model();
+        m.instances[0].access = Access::ReadOnlyConfig;
+        open_pause(&mut m);
         assert_eq!(toasts(&m), info("This instance is read-only."));
         assert!(m.outbox.is_empty());
     }

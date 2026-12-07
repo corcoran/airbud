@@ -158,10 +158,27 @@ pub enum WorkerCommand {
     },
 }
 
+/// What airbud may change on an instance. Only `Writable` shows the write keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Writable,
+    /// `read_only: true` in the config.
+    ReadOnlyConfig,
+    /// The role check got a 403. Lasts until airbud quits.
+    ViewOnlyRole,
+}
+
+impl Access {
+    pub fn can_write(self) -> bool {
+        self == Access::Writable
+    }
+}
+
 pub struct InstanceState {
     pub name: String,
     pub production: bool,
-    pub read_only: bool,
+    pub access: Access,
     pub mwaa: bool,
     /// Where the web UI of a plain Airflow instance is, without a trailing slash.
     pub web_base: Option<String>,
@@ -1437,7 +1454,11 @@ impl InstanceState {
         InstanceState {
             name: instance.name.clone(),
             production: instance.production,
-            read_only: instance.read_only,
+            access: if instance.read_only {
+                Access::ReadOnlyConfig
+            } else {
+                Access::Writable
+            },
             mwaa,
             host: detail.clone(),
             detail,
@@ -1523,6 +1544,16 @@ mod tests {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
         Model::from_config(&config, chrono_tz::Tz::UTC)
+    }
+
+    #[test]
+    fn access_comes_from_read_only_in_the_config() {
+        let m = crate::handlers::actions::tests::model_with(false, true);
+        assert_eq!(m.instances[0].access, Access::ReadOnlyConfig);
+        assert_eq!(m.instances[1].access, Access::Writable);
+        assert!(Access::Writable.can_write());
+        assert!(!Access::ReadOnlyConfig.can_write());
+        assert!(!Access::ViewOnlyRole.can_write());
     }
 
     #[test]
