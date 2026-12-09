@@ -440,6 +440,9 @@ const NEW_CONFIG_SETTINGS: &str = r#"
 # Use Vim keys (h, j, k, l and more)
 # vim_mode: false
 
+# When the splash art shows at start: always, first_of_day or never
+# show_splash: first_of_day
+
 # How often the screen on view refreshes, in seconds
 # refresh_seconds: 15
 

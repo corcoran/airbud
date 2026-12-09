@@ -22,6 +22,17 @@ pub struct Config {
     pub hide_tags: Vec<String>,
     pub hide_tags_matching: Option<String>,
     pub logins: BTreeMap<String, LoginConfig>,
+    pub show_splash: ShowSplash,
+}
+
+/// When the splash art shows at start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShowSplash {
+    Always,
+    /// The first start of each local calendar day.
+    #[default]
+    FirstOfDay,
+    Never,
 }
 
 /// A command `A` runs to log in. The app never sees what it produces.
@@ -105,6 +116,7 @@ struct RawConfig {
     hide_tags_matching: Option<String>,
     logins: Option<BTreeMap<String, RawLogin>>,
     tail_command: Option<String>,
+    show_splash: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -272,6 +284,13 @@ impl Config {
             bail!("late_after_minutes can't be negative.");
         }
 
+        let show_splash = match raw.show_splash.as_deref() {
+            None | Some("first_of_day") => ShowSplash::FirstOfDay,
+            Some("always") => ShowSplash::Always,
+            Some("never") => ShowSplash::Never,
+            Some(_) => bail!("show_splash must be always, first_of_day or never."),
+        };
+
         let timezone = raw.timezone.unwrap_or_else(|| "UTC".to_string());
         if timezone != "local" && timezone.parse::<chrono_tz::Tz>().is_err() {
             bail!(
@@ -292,6 +311,7 @@ impl Config {
             hide_tags: raw.hide_tags.unwrap_or_default(),
             hide_tags_matching: raw.hide_tags_matching,
             logins,
+            show_splash,
         })
     }
 }
@@ -756,6 +776,34 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         let yaml = format!("{ONE_AIRFLOW}refresh_seconds: 0\n");
         let err = err_text(&yaml, &no_env);
         assert!(err.contains("refresh_seconds must be at least 1"), "{err}");
+    }
+
+    #[test]
+    fn show_splash_defaults_to_first_of_day() {
+        let config = Config::from_yaml(ONE_AIRFLOW, &no_env).unwrap();
+        assert_eq!(config.show_splash, ShowSplash::FirstOfDay);
+    }
+
+    #[test]
+    fn show_splash_reads_each_value() {
+        for (text, mode) in [
+            ("always", ShowSplash::Always),
+            ("first_of_day", ShowSplash::FirstOfDay),
+            ("never", ShowSplash::Never),
+        ] {
+            let yaml = format!("{ONE_AIRFLOW}show_splash: {text}\n");
+            assert_eq!(Config::from_yaml(&yaml, &no_env).unwrap().show_splash, mode);
+        }
+    }
+
+    #[test]
+    fn show_splash_rejects_other_values() {
+        let yaml = format!("{ONE_AIRFLOW}show_splash: sometimes\n");
+        let err = err_text(&yaml, &no_env);
+        assert!(
+            err.contains("show_splash must be always, first_of_day or never."),
+            "{err}"
+        );
     }
 
     #[test]

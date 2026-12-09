@@ -45,7 +45,7 @@ fn a_failed_instance_is_marked_in_the_bar() {
     let config = dir.join("mixed.yaml");
     std::fs::write(
         &config,
-        "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRBUD_DEMO_PASSWORD\n  - name: staging\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+        "show_splash: never\ninstances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: admin\n    password_env: AIRBUD_DEMO_PASSWORD\n  - name: staging\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
     )
     .unwrap();
     let cache = dir.join("cache");

@@ -782,7 +782,7 @@ pub fn config_as(
     instance_lines: &str,
     extra: &str,
 ) -> std::path::PathBuf {
-    let mut text = String::from("instances:\n");
+    let mut text = String::from("show_splash: never\ninstances:\n");
     for name in names {
         text.push_str(&format!(
             "  - name: {name}\n    kind: airflow\n    url: {url}\n    username: {username}\n    password: {username}\n    source:\n      dags: {DAGS_DIR}\n      remote_dags: /opt/airflow/dags\n{instance_lines}"

@@ -40,7 +40,7 @@ fn spawn(logins: &str, login: &str) -> Session {
     std::fs::write(
         &config,
         format!(
-            "{logins}instances:\n  - name: alpha\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n{login}  - name: beta\n    kind: airflow\n    url: http://127.0.0.1:18998\n    username: x\n    password: x\n"
+            "show_splash: never\n{logins}instances:\n  - name: alpha\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n{login}  - name: beta\n    kind: airflow\n    url: http://127.0.0.1:18998\n    username: x\n    password: x\n"
         ),
     )
     .unwrap();

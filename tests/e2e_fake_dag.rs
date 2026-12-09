@@ -122,7 +122,7 @@ fn spawn_rows(server: &MockServer, dir: &Path, rows: u16) -> Tui {
     std::fs::write(
         &config,
         format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
+            "show_splash: never\ninstances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n",
             server.uri(),
         ),
     )

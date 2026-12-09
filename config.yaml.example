@@ -87,6 +87,9 @@ timezone: UTC
 # Use Vim keys (h, j, k, l and more) (default: false)
 vim_mode: false
 
+# When the splash art shows at start: always, first_of_day or never (default: first_of_day)
+show_splash: first_of_day
+
 # How often the screen on view refreshes, in seconds (default: 15)
 refresh_seconds: 15
 

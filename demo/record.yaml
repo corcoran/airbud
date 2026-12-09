@@ -1,3 +1,4 @@
+show_splash: never
 instances:
   - name: staging
     kind: airflow

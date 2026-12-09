@@ -279,7 +279,7 @@ fn a_long_instance_name_at_62_columns_gets_the_number_tabs() {
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
-        "instances:\n  - name: production-eu\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+        "show_splash: never\ninstances:\n  - name: production-eu\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
     )
     .unwrap();
     let mut tui = spawn_with(&config.to_string_lossy(), 62, 20);
@@ -302,7 +302,7 @@ fn a_long_instance_name_is_cut_to_a_quarter_of_the_errors_page() {
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
-        "instances:\n  - name: analytics_platform_eu_west_1_stage\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
+        "show_splash: never\ninstances:\n  - name: analytics_platform_eu_west_1_stage\n    kind: airflow\n    url: http://127.0.0.1:18999\n    username: x\n    password: x\n",
     )
     .unwrap();
     let mut tui = spawn_with(&config.to_string_lossy(), 80, 24);

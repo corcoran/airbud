@@ -240,7 +240,7 @@ fn spawn_with(
     std::fs::write(
         &config,
         format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n{extra}",
+            "show_splash: never\ninstances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\n{extra}",
             server.uri()
         ),
     )

@@ -143,7 +143,7 @@ fn spawn(server: &MockServer, dir: &Path, cols: u16) -> Tui {
     std::fs::write(
         &config,
         format!(
-            "instances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\nclipboard_command: \"sh -c 'cat > {}'\"\n",
+            "show_splash: never\ninstances:\n  - name: fake\n    kind: airflow\n    url: {}\n    username: admin\n    password: admin\nclipboard_command: \"sh -c 'cat > {}'\"\n",
             server.uri(),
             dir.join("paste.md").display()
         ),

@@ -209,7 +209,11 @@ fn spawn_two(name: &str) -> (Tui, std::path::PathBuf) {
     };
     std::fs::write(
         &config,
-        format!("instances:\n{}{}", instance("demo"), instance("demo2")),
+        format!(
+            "show_splash: never\ninstances:\n{}{}",
+            instance("demo"),
+            instance("demo2")
+        ),
     )
     .unwrap();
     let arg = cache.to_string_lossy().into_owned();
