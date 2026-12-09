@@ -30,6 +30,8 @@ done
 # Recording order. The stills and the hero GIF come first, before clear and
 # changes make write_* runs that would show up in the DAG list.
 ORDER=(dag-list details log today week variables code trigger connection-edit hero clear changes)
+# Tapes that start with the splash art. The others run with it off.
+SPLASH_TAPES=(hero)
 
 in_list() {
   local x=$1 y
@@ -142,6 +144,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/airbud-record.XXXXXX")
 cache=$work/cache
 mkdir -p "$cache"
 trap 'rm -rf "$work"; cleanup' EXIT
+grep -q '^show_splash: never$' demo/record.yaml || die "demo/record.yaml must set show_splash: never"
+sed 's/^show_splash: never$/show_splash: always/' demo/record.yaml > "$work/record-splash.yaml"
 
 VHS_LIMIT=${VHS_LIMIT:-300}
 
@@ -164,7 +168,8 @@ run_vhs() {
 }
 
 record_tape() {
-  local name=$1 tape=$work/$1.tape
+  local name=$1 tape=$work/$1.tape config=demo/record.yaml
+  if in_list "$name" "${SPLASH_TAPES[@]}"; then config=$work/record-splash.yaml; fi
   {
     echo "Output \"$work/$name.gif\""
     echo 'Set Shell bash'
@@ -174,7 +179,7 @@ record_tape() {
     echo 'Set FontSize 16'
     echo "Set Theme $(tr -d '\n' < demo/theme.json)"
     echo 'Hide'
-    echo "Type \"'$bin' --config demo/record.yaml --cache-dir '$cache'\""
+    echo "Type \"'$bin' --config '$config' --cache-dir '$cache'\""
     echo 'Enter'
     echo 'Show'
     echo 'Sleep 2s'

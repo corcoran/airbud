@@ -37,7 +37,7 @@ Without `--keep`, `record.sh` runs `down.sh` at the end. That deletes the seeded
 
 Each file in `tapes/` holds only the keystrokes. Tabs are `1` to `4`, and `Tab` switches Today and Daily. `record.sh` adds the size, font, theme and the line that starts the app, and replaces `@OUT@` with `docs/assets`. The look lives in `theme.json`.
 
-The app runs against `record.yaml`. It has two instances on the demo Airflow: `staging`, which opens first, and `production` with `production: true`. Its editor is `vi` with line numbers, for the hero GIF. `airbud.yaml` is for `run.sh` and the e2e tests. Each run of `record.sh` starts with an empty cache, because the app keeps runs it has seen, even ones that are gone from Airflow.
+The app runs against `record.yaml`. It has two instances on the demo Airflow: `staging`, which opens first, and `production` with `production: true`. Its editor is `vi` with line numbers, for the hero GIF. `record.yaml` turns the splash art off. The tapes in `SPLASH_TAPES` in `record.sh` (now only `hero`) run with a copy that turns it on. `airbud.yaml` is for `run.sh` and the e2e tests. Each run of `record.sh` starts with an empty cache, because the app keeps runs it has seen, even ones that are gone from Airflow.
 
 `record.sh` records the tapes in a fixed order, the `ORDER` list in the script. A tape that is not in that list stops the script. The stills and the hero GIF come first. Then `clear` and `changes` change things on the demo:
 

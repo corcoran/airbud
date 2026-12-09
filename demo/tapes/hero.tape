@@ -1,6 +1,6 @@
-# The hero GIF: failing DAGs first, a failing task's log at its first error, a search to the traceback line in a local helper, that file opened in vi at the line, then the bars of a mapped DAG with one row per instance, then the Today and Daily schedule.
+# The hero GIF: the splash art first, then failing DAGs, a failing task's log at its first error, a search to the traceback line in a local helper, that file opened in vi at the line, then the bars of a mapped DAG with one row per instance, then the Today and Daily schedule.
 Output @OUT@/hero.gif
-Sleep 3s
+Sleep 5s
 Down
 Sleep 400ms
 Down
