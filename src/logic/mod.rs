@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod ansi_art;
 pub mod banner;
 pub mod bars;
 pub mod clear;
