@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.1] - 2026-12-09
+
+### ✨ New Features
+
+- Show the Kona ANSI splash and slide it down off the screen
+- Add the show_splash setting
+- Parse DOS ANSI art into a grid of colored cells
+
+---
+
 ## [0.2.0] - 2026-12-07
 
 ### ✨ New Features
