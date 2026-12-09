@@ -120,6 +120,11 @@ fn first_run_asks_adds_and_starts() {
     assert!(screen.contains("# hide_tags_matching:"), "{screen}");
     s.tui.send("Enter").unwrap();
     s.tui.wait_gone("Press Enter to start", WAIT).unwrap();
+    // A new cache means the first start of the day, so the splash's black sheet shows.
+    let black = Some(vt100::Color::Idx(16));
+    s.tui.wait_until_bg(0, 0, WAIT, |bg| bg == black).unwrap();
+    s.tui.send("x").unwrap();
+    s.tui.wait_until_bg(23, 0, WAIT, |bg| bg != black).unwrap();
     s.tui.wait_for("prod", WAIT).unwrap();
     s.tui.wait_for("1 DAGs", WAIT).unwrap();
     let text = std::fs::read_to_string(s.config()).unwrap();

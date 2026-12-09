@@ -150,6 +150,7 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 | `refresh_seconds` | `15` | How often the screen you are looking at refreshes |
 | `late_after_minutes` | `10` | A run is late when it starts this long after it was due |
 | `vim_mode` | `false` | `h j k l` and friends. `--vim` does the same for one run |
+| `show_splash` | `first_of_day` | When the art shows at start: `always`, `first_of_day` or `never`. Any key skips it |
 | `editor` | `$VISUAL`, then `$EDITOR` | Opens files inside the app's window |
 | `open_command` | `open` or `xdg-open` | Jumps to the Airflow GUI in your browser with `W` |
 | `clipboard_command` | the terminal (OSC 52) | A command that reads text on stdin |

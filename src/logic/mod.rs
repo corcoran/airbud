@@ -30,6 +30,7 @@ pub mod review;
 pub mod runs;
 pub mod schedule;
 pub mod secrets;
+pub mod splash;
 pub mod startup;
 pub mod states;
 pub mod tags;

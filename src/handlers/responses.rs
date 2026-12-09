@@ -165,6 +165,10 @@ pub fn apply(model: &mut Model, r: Response) {
     }
     if let ResponseBody::Checked(report) = &r.body {
         crate::handlers::errors::note_check_failure(model, r.instance, report);
+        // The user must log in, so the prompt must not wait under the splash.
+        if report.failed_step == Some(crate::logic::startup::CheckStep::Credentials) {
+            model.ui.splash = None;
+        }
     }
     match &r.body {
         ResponseBody::Log {
@@ -860,6 +864,27 @@ mod tests {
             why: String::new(),
             transient: false,
         }
+    }
+
+    #[test]
+    fn a_login_prompt_ends_the_splash() {
+        let mut m = model();
+        m.ui.splash = Some(m.now);
+        let failed = CheckReport {
+            failed_step: Some(CheckStep::Credentials),
+            message: "AWS credentials expired. Press A to log in, or log in and press r".into(),
+            ..report(false)
+        };
+        send(&mut m, 0, ResponseBody::Checked(failed));
+        assert_eq!(m.ui.splash, None);
+    }
+
+    #[test]
+    fn other_failed_checks_leave_the_splash() {
+        let mut m = model();
+        m.ui.splash = Some(m.now);
+        send(&mut m, 0, ResponseBody::Checked(report(false)));
+        assert_eq!(m.ui.splash, Some(m.now));
     }
 
     fn checked_with(first_dag: Option<&str>) -> ResponseBody {

@@ -24,6 +24,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyOutcome {
     if key.kind != KeyEventKind::Press {
         return KeyOutcome::Continue;
     }
+    if model.ui.splash.take().is_some() && !is_ctrl_c(key) {
+        return KeyOutcome::Continue;
+    }
     let quit_armed = std::mem::take(&mut model.ui.quit_armed);
     let outcome = handle_press(model, key);
     if outcome == KeyOutcome::Quit
@@ -825,6 +828,24 @@ mod tests {
 
     fn press(model: &mut Model, code: KeyCode) -> KeyOutcome {
         handle_key(model, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn a_key_during_the_splash_ends_it_and_does_nothing_else() {
+        let mut m = model(false);
+        m.ui.splash = Some(m.now);
+        let screen = m.nav.current().clone();
+        assert_eq!(press(&mut m, KeyCode::Char('q')), KeyOutcome::Continue);
+        assert_eq!(m.ui.splash, None);
+        assert_eq!(*m.nav.current(), screen);
+    }
+
+    #[test]
+    fn ctrl_c_during_the_splash_quits() {
+        let mut m = model(false);
+        m.ui.splash = Some(m.now);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut m, ctrl_c), KeyOutcome::Quit);
     }
 
     #[test]

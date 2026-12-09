@@ -27,6 +27,7 @@ pub mod login;
 pub mod mark;
 pub mod responses;
 pub mod search;
+pub mod splash;
 pub mod switch;
 pub mod tags;
 pub mod task_error;

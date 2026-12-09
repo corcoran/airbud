@@ -86,7 +86,27 @@ impl Cache {
             )?;
             conn.execute("INSERT INTO meta (version) VALUES (?1)", [SCHEMA_VERSION])?;
         }
+        conn.execute("CREATE TABLE IF NOT EXISTS splash (day TEXT NOT NULL)", [])?;
         Ok(Cache { conn })
+    }
+
+    /// The local day the splash last showed.
+    pub fn splash_day(&self) -> Option<NaiveDate> {
+        let day: String = self
+            .conn
+            .query_row("SELECT day FROM splash LIMIT 1", [], |r| r.get(0))
+            .ok()?;
+        NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()
+    }
+
+    /// Saves `day` as the day the splash last showed.
+    pub fn set_splash_day(&self, day: NaiveDate) -> Result<()> {
+        self.conn.execute("DELETE FROM splash", [])?;
+        self.conn.execute(
+            "INSERT INTO splash (day) VALUES (?1)",
+            [day.format("%Y-%m-%d").to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn save_snapshot(
@@ -286,6 +306,35 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+    }
+
+    #[test]
+    fn splash_day_is_none_in_a_new_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Cache::open(dir.path()).unwrap().splash_day(), None);
+    }
+
+    #[test]
+    fn splash_day_survives_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        Cache::open(dir.path())
+            .unwrap()
+            .set_splash_day(day(9))
+            .unwrap();
+        assert_eq!(Cache::open(dir.path()).unwrap().splash_day(), Some(day(9)));
+    }
+
+    #[test]
+    fn set_splash_day_replaces_the_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        cache.set_splash_day(day(8)).unwrap();
+        cache.set_splash_day(day(9)).unwrap();
+        assert_eq!(cache.splash_day(), Some(day(9)));
     }
 
     #[test]

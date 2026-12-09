@@ -16,6 +16,7 @@ pub mod render;
 pub mod schedule_today;
 pub mod schedule_week;
 pub mod search_box;
+pub mod splash;
 pub mod startup;
 pub mod testing;
 pub mod theme;

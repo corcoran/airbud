@@ -451,6 +451,8 @@ pub enum TerminalRequest {
 
 #[derive(Debug, Clone)]
 pub struct UiState {
+    /// When the splash art started. `None` when it is not on the screen.
+    pub splash: Option<chrono::DateTime<chrono::Utc>>,
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
     pub terminal_requests: Vec<TerminalRequest>,
@@ -551,6 +553,7 @@ pub struct View {
 impl UiState {
     pub fn new(vim_mode: bool) -> UiState {
         UiState {
+            splash: None,
             toasts: Vec::new(),
             dialog: None,
             terminal_requests: Vec::new(),

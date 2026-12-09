@@ -8,7 +8,7 @@ use ratatui::{
 use crate::model::{Dialog, Model, Screen};
 use crate::ui::{
     code_view, connections, dag_details, dag_list, dialogs, errors, frame, legend, log_view,
-    overlay, schedule_today, schedule_week, startup, toast, variables,
+    overlay, schedule_today, schedule_week, splash, startup, toast, variables,
 };
 
 pub fn render(f: &mut Frame, model: &Model) {
@@ -64,6 +64,7 @@ pub fn render(f: &mut Frame, model: &Model) {
     {
         toast::render(f, f.area(), &crate::model::Toast::info("Loading runs…"));
     }
+    splash::render(f, model);
 }
 
 /// Dims what is drawn in `area` and keeps its colors, so a box drawn over it stands out.

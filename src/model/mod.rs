@@ -5,6 +5,7 @@ pub mod log;
 pub mod nav;
 pub mod prefetch;
 pub mod search;
+pub mod splash;
 pub mod task_error;
 pub mod today;
 pub mod ui;

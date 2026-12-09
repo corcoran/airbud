@@ -37,6 +37,8 @@ use crate::services::instance::{Response, ResponseBody, WorkerHandle, spawn_inst
 use crate::ui;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// The wait between frames while the splash is on the screen, for about 30 frames a second.
+const SPLASH_FRAME: Duration = Duration::from_millis(33);
 
 /// Where answers arrive, and a sender for the app's own work to answer on.
 type Responses<'a> = (
@@ -57,6 +59,8 @@ pub fn run(
     model.ui.vim_mode |= vim;
     crate::handlers::tags::apply_loaded(&mut model, tags_path, local_tags);
     let cache = crate::handlers::cache::open_and_load(&mut model, &cache_dir);
+    let today = chrono::Local::now().date_naive();
+    crate::handlers::splash::start(&mut model, config.show_splash, cache.as_ref(), today);
 
     let runtime = tokio::runtime::Runtime::new()?;
     let _in_runtime = runtime.enter();
@@ -363,7 +367,12 @@ where
             debug_log(&note);
         }
 
-        if event::poll(POLL_INTERVAL)? {
+        let wait = if model.ui.splash.is_some() {
+            SPLASH_FRAME
+        } else {
+            POLL_INTERVAL
+        };
+        if event::poll(wait)? {
             let first = event::read()?;
             if !matches!(first, Event::Key(_) | Event::Paste(_)) {
                 continue;
@@ -436,11 +445,17 @@ fn handle_keys(
         match event {
             Event::Key(key) => {
                 debug_log(&key_log_text(model, &key));
+                let splash = model.ui.splash.is_some();
                 let before = confirm_step(model);
                 if handle_key(model, key) == KeyOutcome::Quit {
                     return Ok(KeyOutcome::Quit);
                 }
                 after(model);
+                // Keys typed ahead of the splash's end would act on a screen nobody saw.
+                if splash && model.ui.splash.is_none() {
+                    while next()?.is_some() {}
+                    return Ok(KeyOutcome::Continue);
+                }
                 let now = confirm_step(model);
                 if now.is_some() && now != before {
                     while next()?.is_some() {}
@@ -853,6 +868,21 @@ mod tests {
             );
             assert!(rest.is_empty());
             assert_eq!(m.selected_dag_id(), one_by_one.selected_dag_id());
+        }
+
+        #[test]
+        fn keys_typed_behind_the_key_that_ends_the_splash_are_dropped() {
+            let mut m = listed();
+            m.ui.splash = Some(m.now);
+            let mut rest = VecDeque::from([
+                Event::Key(key(KeyCode::Char('q'))),
+                Event::Key(key(KeyCode::Char('/'))),
+            ]);
+            let (out, _) = run(&mut m, key(KeyCode::Char('x')), &mut rest);
+            assert_eq!(out, KeyOutcome::Continue);
+            assert!(rest.is_empty());
+            assert_eq!(m.ui.splash, None);
+            assert!(!m.ui.dag_search.typing);
         }
 
         #[test]

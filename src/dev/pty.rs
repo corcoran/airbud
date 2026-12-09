@@ -239,6 +239,33 @@ impl Tui {
         None
     }
 
+    /// Waits until `done` holds for the background colour of the cell at `row`, `col`.
+    pub fn wait_until_bg(
+        &mut self,
+        row: u16,
+        col: u16,
+        timeout: Duration,
+        done: impl Fn(Option<vt100::Color>) -> bool,
+    ) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let bg = {
+                let parser = self.parser.lock().unwrap();
+                parser.screen().cell(row, col).map(|cell| cell.bgcolor())
+            };
+            if done(bg) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "timed out waiting for the background at {row},{col} (now {bg:?}). Screen:\n{}",
+                    self.screen()
+                );
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     /// Background colour of the first cell of the first match of `needle`.
     pub fn bg_at(&self, needle: &str) -> Option<vt100::Color> {
         let parser = self.parser.lock().unwrap();

@@ -41,7 +41,7 @@ If a change does not fix the problem, revert it before you try something else. F
 - `logic/` and `model/` do no I/O. `logic/` does not depend on ratatui.
 - `ui/` only draws.
 - `airflow/` holds the client trait and its implementations. No UI, no app state.
-- Colors are named ANSI colors, plus gray 244 for secondary text, borders and dividers. They follow the terminal theme and work in macOS Terminal.app.
+- Colors are named ANSI colors, plus gray 244 for secondary text, borders and dividers. They follow the terminal theme and work in macOS Terminal.app. The splash art is the one exception: it uses fixed xterm 256-color indexes (`ui/splash.rs`), so its black and its colors do not change with the theme.
 
 ### Paths and defaults
 

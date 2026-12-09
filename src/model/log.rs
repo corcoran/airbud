@@ -213,6 +213,7 @@ impl crate::model::Model {
     /// Follow mode: asks again every `FOLLOW_EVERY`, and for the task instance, so the
     /// log knows when the task has finished. Also opens a page link whose time has come.
     pub fn tick(&mut self) {
+        self.tick_splash();
         self.tick_web();
         self.tick_rest();
         self.tick_error_rest();
