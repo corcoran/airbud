@@ -128,9 +128,7 @@ impl Tui {
 
     /// Waits until the DAG list has its runs: some row's last-10 strip shows a
     /// `■`, or two `✗` in a row. A broken file's single `✗` shows before them.
-    /// The runs come in one batch, and they set the list's order. If a
-    /// test opens another screen before then, that screen gets its data only after
-    /// the runs arrive.
+    /// The runs come in one batch, and they set the list's order.
     pub fn wait_for_runs(&mut self, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| {
             screen.lines().any(|l| l.contains('■') || l.contains("✗✗"))

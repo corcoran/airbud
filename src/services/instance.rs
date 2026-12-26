@@ -18,7 +18,9 @@
 //!   add one more run. A plain foreground ask only joins, and a timer tick
 //!   while a request of its kind is started does nothing.
 //! - At most `MAX_IN_FLIGHT` client calls run at once. Every client call takes
-//!   a permit, including the per-DAG run calls inside one refresh.
+//!   a permit, including the per-DAG run calls inside one refresh. Those run
+//!   calls line up apart from the others (`history_calls`), so any other
+//!   foreground call waits for one of them to end, not for all of them.
 //! - The worker starts paused. A successful `Check` unpauses it and starts a
 //!   refresh at once; a failed one pauses it again.
 //! - A timer sends `RefreshDagList` every `refresh` while active, every 60 s
@@ -969,6 +971,7 @@ pub fn spawn_with_clock(
         responses,
         permits: Semaphore::new(MAX_IN_FLIGHT),
         background_calls: Semaphore::new(MAX_BACKGROUND),
+        history_calls: Semaphore::new(MAX_IN_FLIGHT),
         waiting: AtomicUsize::new(0),
         now,
         refresh: Mutex::new(RefreshState::default()),
@@ -991,7 +994,9 @@ pub(super) struct Ctx {
     permits: Semaphore,
     /// Limits background client calls to `MAX_BACKGROUND` at once.
     background_calls: Semaphore,
-    /// Calls blocked on `permits`.
+    /// Limits how many per-DAG history calls can hold or wait for a permit.
+    history_calls: Semaphore,
+    /// Calls blocked on `permits` or `history_calls`.
     waiting: AtomicUsize,
     now: Clock,
     refresh: Mutex<RefreshState>,
@@ -1049,6 +1054,23 @@ impl Ctx {
         };
         let _permit = permit;
         call.await
+    }
+
+    /// `gated` for a refresh's per-DAG history calls. A call gives back its permit
+    /// before its history slot, so a call already waiting in `permits` goes before
+    /// the next history call.
+    async fn gated_history<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        let slot = {
+            // Counted as waiting, so no background request takes the permit between two
+            // history calls.
+            let _waiting = Waiting::new(&self.waiting);
+            self.history_calls
+                .acquire()
+                .await
+                .expect("semaphore is never closed")
+        };
+        let _slot = slot;
+        self.gated(call).await
     }
 }
 
@@ -2321,7 +2343,7 @@ async fn first_runs(
                 order_by: Some(NEWEST_MADE.into()),
                 ..Default::default()
             };
-            let page = ctx.gated(ctx.client.list_dag_runs(&id, &q)).await;
+            let page = ctx.gated_history(ctx.client.list_dag_runs(&id, &q)).await;
             (id, page)
         });
     }
@@ -4575,6 +4597,87 @@ mod tests {
         until_refresh_done(&mut rx).await;
         assert_eq!(f.max_in_flight(), MAX_IN_FLIGHT);
         assert_eq!(count(&f.calls(), "list_dag_runs dag_id="), 12);
+    }
+
+    /// Starts a first refresh of 40 DAGs whose calls take a second each, and
+    /// waits until its first history calls are half done.
+    async fn during_a_long_first_refresh() -> (
+        Arc<FakeClient>,
+        WorkerHandle,
+        mpsc::UnboundedReceiver<Response>,
+    ) {
+        let f = fake(40);
+        f.set_delay(Duration::from_secs(1));
+        let (h, rx) = start(&f, Duration::from_secs(3600));
+        h.send(Request::RefreshDagList);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        (f, h, rx)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_foreground_request_goes_ahead_of_the_waiting_history_calls() {
+        let (f, h, mut rx) = during_a_long_first_refresh().await;
+        h.send(runs_request("asked"));
+        let t0 = Instant::now();
+        loop {
+            if let ResponseBody::Runs { .. } = next(&mut rx).await.body {
+                break;
+            }
+        }
+        // Half a second for a history call to end, then its own second
+        assert_eq!(t0.elapsed(), Duration::from_millis(1500));
+        assert_eq!(f.max_in_flight(), MAX_IN_FLIGHT);
+    }
+
+    #[tokio::test]
+    async fn no_background_request_starts_while_a_history_call_waits() {
+        let (responses, _rx) = mpsc::unbounded_channel();
+        let (requeue, _requests) = mpsc::unbounded_channel();
+        let ctx = Arc::new(Ctx {
+            index: 0,
+            cfg: cfg(),
+            client: fake(1),
+            writer: None,
+            responses,
+            permits: Semaphore::new(MAX_IN_FLIGHT),
+            background_calls: Semaphore::new(MAX_BACKGROUND),
+            history_calls: Semaphore::new(0),
+            waiting: AtomicUsize::new(0),
+            now: Arc::new(now),
+            refresh: Mutex::new(RefreshState::default()),
+            paused: watch::channel(false).0,
+            requeue: requeue.downgrade(),
+        });
+        let (done_tx, _done) = mpsc::unbounded_channel();
+        let mut lanes = Lanes::default();
+        lanes.admit(runs_request("early"), true);
+        let history = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { ctx.gated_history(async {}).await }
+        });
+        tokio::task::yield_now().await;
+        start_background(&ctx, &mut lanes, &done_tx).await;
+        assert_eq!(
+            lanes.background_running, 0,
+            "a permit is free, but history waits"
+        );
+
+        ctx.history_calls.add_permits(1);
+        history.await.unwrap();
+        start_background(&ctx, &mut lanes, &done_tx).await;
+        assert_eq!(lanes.background_running, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn history_calls_use_every_permit_when_nothing_else_waits() {
+        let f = fake(40);
+        f.set_delay(Duration::from_secs(1));
+        let (h, mut rx) = start(&f, Duration::from_secs(3600));
+        let t0 = Instant::now();
+        h.send(Request::RefreshDagList);
+        until_refresh_done(&mut rx).await;
+        // The DAG list, 40 history calls four at a time, and the failures batch
+        assert_eq!(t0.elapsed(), Duration::from_secs(1 + 10 + 1));
     }
 
     /// A check that succeeds, and the refresh it starts.
