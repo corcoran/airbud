@@ -40,6 +40,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 # Every job pins the same Rust as the local toolchain, so the local checks
 # predict CI. Clippy's lints change between versions. Raise both together.
 # A cache belongs to the ref that saved it, and other refs can read only
