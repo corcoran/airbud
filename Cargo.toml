@@ -20,7 +20,7 @@ regex = "1"
 reqwest = { version = "0.13", features = ["json", "query", "rustls"], default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["full"] }
 url = "2"
 tempfile = "3.27.0"

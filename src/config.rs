@@ -210,7 +210,10 @@ impl Config {
         let has_content = yaml.lines().map(str::trim).any(|line| {
             !line.is_empty() && !line.starts_with('#') && line != "---" && line != "..."
         });
-        let raw: RawConfig = serde_saphyr::from_str(if has_content { yaml } else { "{}" })
+        // Without this, a quoted number or boolean such as `refresh_seconds: "30"` is an error
+        let options = serde_saphyr::options! { coerce_quoted_scalars: true };
+        let text = if has_content { yaml } else { "{}" };
+        let raw: RawConfig = serde_saphyr::from_str_with_options(text, options)
             .context("The config file isn't valid YAML for airbud")?;
 
         let mut instances = Vec::new();
@@ -776,6 +779,30 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         let yaml = format!("{ONE_AIRFLOW}refresh_seconds: 0\n");
         let err = err_text(&yaml, &no_env);
         assert!(err.contains("refresh_seconds must be at least 1"), "{err}");
+    }
+
+    #[test]
+    fn numbers_and_booleans_can_have_quotes() {
+        let yaml = r#"
+vim_mode: "true"
+refresh_seconds: "30"
+late_after_minutes: '5'
+instances:
+  - name: "1"
+    kind: airflow
+    url: http://localhost:8080
+    username: admin
+    password: "1234"
+    production: "true"
+    read_only: 'true'
+"#;
+        let config = Config::from_yaml(yaml, &no_env).unwrap();
+        assert!(config.vim_mode);
+        assert_eq!(config.refresh_seconds, 30);
+        assert_eq!(config.late_after_minutes, 5);
+        assert_eq!(config.instances[0].name, "1");
+        assert!(config.instances[0].production);
+        assert!(config.instances[0].read_only);
     }
 
     #[test]
