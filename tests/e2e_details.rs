@@ -281,7 +281,7 @@ fn arrows_scroll_the_focused_details_to_the_end() {
         &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
-    tui.wait_for("retry_demo", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("/ r e t r y _ d e m o Enter Enter").unwrap();
     tui.wait_for("DAGs ▸ retry_demo", WAIT).unwrap();
     tui.wait_for_grid_runs(WAIT).unwrap();
