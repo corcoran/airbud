@@ -142,7 +142,7 @@ mod tests {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         Model::from_config(
             &Config::from_yaml(yaml, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         )
     }
 

@@ -139,7 +139,7 @@ fn open_log(tui: &mut Tui, until: &str) {
 fn t_runs_tail_command_with_the_task_filled_in() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(MockServer::start());
-    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)).to_string();
     runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
     let dir = test_dir("tail");
     let args = dir.join("args.txt");
@@ -180,17 +180,18 @@ fn written_lines(path: &Path) -> Vec<String> {
 
 /// `started` as `{start}` writes it.
 fn start_secs(started: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(started)
+    started
+        .parse::<jiff::Timestamp>()
         .unwrap()
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 #[test]
 fn a_log_opened_before_the_task_starts_follows_it_and_t_gets_its_start() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(MockServer::start());
-    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)).to_string();
     runtime.block_on(mount(&server, &started, "scheduled", NOT_STARTED_LOG));
     let dir = test_dir("early");
     let args = dir.join("args.txt");
@@ -255,7 +256,7 @@ fn a_log_opened_before_the_task_starts_follows_it_and_t_gets_its_start() {
 fn a_running_log_is_followed_until_the_task_ends() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(MockServer::start());
-    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)).to_string();
     runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
     let dir = test_dir("live-log");
     let mut tui = spawn(&server, &dir, "");
@@ -296,7 +297,7 @@ fn a_running_log_is_followed_until_the_task_ends() {
 fn a_failed_refresh_says_how_old_the_data_is() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(MockServer::start());
-    let started = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)).to_string();
     runtime.block_on(mount(&server, &started, "running", LIVE_LOG));
     let dir = test_dir("stale-banner");
     let mut tui = spawn(&server, &dir, "refresh_seconds: 1\n");

@@ -68,7 +68,7 @@ mod tests {
         let yaml = "logins:\n  work:\n    command: \"saml2aws login\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n    login: work\n  - name: c\n    kind: airflow\n    url: http://c\n    username: u\n    password: p\n";
         Model::from_config(
             &Config::from_yaml(yaml, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         )
     }
 
@@ -140,7 +140,7 @@ mod tests {
         let yaml = "logins:\n  solo:\n    command: \"true\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: solo\n";
         let mut m = Model::from_config(
             &Config::from_yaml(yaml, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         );
         finished(&mut m, "solo", exit(0));
         assert_eq!(

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use airbud::dev::pty::Tui;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -71,12 +71,11 @@ struct RunList;
 impl Respond for RunList {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let query: HashMap<String, String> = request.url.query_pairs().into_owned().collect();
-        let at = |run: &Value, key: &str| -> DateTime<Utc> {
-            run[key].as_str().unwrap().parse().unwrap()
-        };
+        let at =
+            |run: &Value, key: &str| -> Timestamp { run[key].as_str().unwrap().parse().unwrap() };
         let mut runs = runs();
         if let Some(lte) = query.get("execution_date_lte") {
-            let lte: DateTime<Utc> = lte.parse().unwrap();
+            let lte: Timestamp = lte.parse().unwrap();
             runs.retain(|r| at(r, "logical_date") <= lte);
         }
         match query.get("order_by").map(String::as_str) {

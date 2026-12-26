@@ -1,13 +1,27 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-pub type Timestamp = Option<DateTime<Utc>>;
+pub type MaybeTime = Option<Timestamp>;
 
 #[derive(Clone, Debug)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub total_entries: u64,
+}
+
+/// The last two days of the year 9999 read as the last time `Timestamp` holds.
+/// People give a DAG with no end the end date 9999-12-31, and without this its
+/// details do not load.
+fn time_or_the_last<'de, D: Deserializer<'de>>(d: D) -> Result<MaybeTime, D::Error> {
+    let Some(text) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match text.parse() {
+        Ok(time) => Ok(Some(time)),
+        Err(_) if text.starts_with("9999-12-3") => Ok(Some(Timestamp::MAX)),
+        Err(err) => Err(serde::de::Error::custom(err)),
+    }
 }
 
 /// A missing or null flag reads as false, so one odd DAG can't fail the whole list.
@@ -88,15 +102,15 @@ pub struct Dag {
     pub tags: Vec<Tag>,
     pub schedule_interval: Option<ScheduleInterval>,
     pub timetable_description: Option<String>,
-    pub next_dagrun: Timestamp,
-    pub next_dagrun_data_interval_start: Timestamp,
-    pub next_dagrun_data_interval_end: Timestamp,
-    pub next_dagrun_create_after: Timestamp,
+    pub next_dagrun: MaybeTime,
+    pub next_dagrun_data_interval_start: MaybeTime,
+    pub next_dagrun_data_interval_end: MaybeTime,
+    pub next_dagrun_create_after: MaybeTime,
     pub has_import_errors: Option<bool>,
     pub max_active_runs: Option<i64>,
     pub max_active_tasks: Option<i64>,
     pub max_consecutive_failed_dag_runs: Option<i64>,
-    pub last_parsed_time: Timestamp,
+    pub last_parsed_time: MaybeTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -105,8 +119,10 @@ pub struct DagDetails {
     pub dag: Dag,
     pub timezone: Option<String>,
     pub catchup: Option<bool>,
-    pub start_date: Timestamp,
-    pub end_date: Timestamp,
+    #[serde(default, deserialize_with = "time_or_the_last")]
+    pub start_date: MaybeTime,
+    #[serde(default, deserialize_with = "time_or_the_last")]
+    pub end_date: MaybeTime,
     pub doc_md: Option<String>,
     #[serde(default)]
     pub params: Map<String, Value>,
@@ -115,7 +131,7 @@ pub struct DagDetails {
     pub dataset_expression: Option<Value>,
     pub render_template_as_native_obj: Option<bool>,
     pub is_paused_upon_creation: Option<bool>,
-    pub last_expired: Timestamp,
+    pub last_expired: MaybeTime,
     pub has_task_concurrency_limits: Option<bool>,
 }
 
@@ -254,18 +270,18 @@ impl Serialize for TiState {
 pub struct DagRun {
     pub dag_id: String,
     pub dag_run_id: String,
-    pub logical_date: Timestamp,
-    pub data_interval_start: Timestamp,
-    pub data_interval_end: Timestamp,
-    pub start_date: Timestamp,
-    pub end_date: Timestamp,
+    pub logical_date: MaybeTime,
+    pub data_interval_start: MaybeTime,
+    pub data_interval_end: MaybeTime,
+    pub start_date: MaybeTime,
+    pub end_date: MaybeTime,
     #[serde(default = "RunState::none")]
     pub state: RunState,
     pub run_type: String,
     pub external_trigger: Option<bool>,
     pub conf: Option<Value>,
     pub note: Option<String>,
-    pub last_scheduling_decision: Timestamp,
+    pub last_scheduling_decision: MaybeTime,
 }
 
 /// One task instance a clear covers. A mapped task appears once per instance,
@@ -276,7 +292,7 @@ pub struct TiRef {
     pub dag_run_id: String,
     pub task_id: String,
     #[serde(default)]
-    pub execution_date: Option<DateTime<Utc>>,
+    pub execution_date: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -290,9 +306,9 @@ pub struct TaskInstance {
     pub try_number: u32,
     pub max_tries: Option<u32>,
     #[serde(default)]
-    pub queued_when: Timestamp,
-    pub start_date: Timestamp,
-    pub end_date: Timestamp,
+    pub queued_when: MaybeTime,
+    pub start_date: MaybeTime,
+    pub end_date: MaybeTime,
     pub duration: Option<f64>,
     pub operator: Option<String>,
     pub hostname: Option<String>,
@@ -314,7 +330,7 @@ pub struct TaskInstance {
 pub struct ImportError {
     pub filename: String,
     pub stack_trace: String,
-    pub timestamp: Timestamp,
+    pub timestamp: MaybeTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -325,7 +341,7 @@ pub struct DagWarning {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct EventLog {
-    pub when: Timestamp,
+    pub when: MaybeTime,
     pub task_id: Option<String>,
     pub run_id: Option<String>,
     pub map_index: Option<i64>,
@@ -784,5 +800,33 @@ mod tests {
             let run: DagRun = serde_json::from_str(&format!("{{{base}{extra}}}")).unwrap();
             assert_eq!(run.state, RunState::Unknown("none".into()));
         }
+    }
+
+    #[test]
+    fn a_dag_that_ends_in_the_last_year_there_is_still_reads() {
+        for end in [
+            "9999-12-31T00:00:00+00:00",
+            "9999-12-31T23:59:59.999999+00:00",
+        ] {
+            let details: DagDetails = serde_json::from_value(serde_json::json!({
+                "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+                "start_date": "2026-01-01T00:00:00+00:00", "end_date": end,
+            }))
+            .unwrap();
+            assert_eq!(details.end_date, Some(jiff::Timestamp::MAX), "{end}");
+            assert_eq!(details.start_date, "2026-01-01T00:00:00Z".parse().ok());
+        }
+    }
+
+    #[test]
+    fn a_dag_date_that_is_not_a_time_is_an_error() {
+        let details = |end: serde_json::Value| {
+            serde_json::from_value::<DagDetails>(serde_json::json!({
+                "dag_id": "d", "is_paused": false, "fileloc": "/d.py", "file_token": "t",
+                "end_date": end,
+            }))
+        };
+        assert!(details("soon".into()).is_err());
+        assert_eq!(details(serde_json::Value::Null).unwrap().end_date, None);
     }
 }

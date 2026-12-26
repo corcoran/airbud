@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use reqwest::header::{COOKIE, HeaderValue};
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
@@ -273,8 +273,8 @@ fn map_index_query(key: &TiKey) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn ts(t: &Option<DateTime<Utc>>) -> Option<String> {
-    t.map(|t| t.to_rfc3339())
+fn ts(t: &Option<Timestamp>) -> Option<String> {
+    t.map(|t| t.to_string())
 }
 
 fn insert_opt(m: &mut Map<String, Value>, k: &str, v: Option<String>) {

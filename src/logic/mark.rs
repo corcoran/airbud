@@ -1,7 +1,7 @@
 //! What a mark changes: the default choice, the tasks that run again, and the
 //! rows and notes the dialog shows, built from Airflow's dry run and the grid.
 
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 
 use crate::airflow::client::{ClientError, MarkState};
 use crate::airflow::types::{RunState, TaskInstance, TiRef, TiState};
@@ -74,7 +74,7 @@ pub fn reruns(
         }
         seen.push(key);
         let label = match r.execution_date {
-            Some(d) => d.with_timezone(&tz).format("%m-%d %H:%M").to_string(),
+            Some(d) => tz.at(d).strftime("%m-%d %H:%M").to_string(),
             None => r.dag_run_id.clone(),
         };
         found.push((r, label));
@@ -385,7 +385,7 @@ pub fn marked_text(dag_id: &str, what: &str, state: MarkState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::logic::zone::instant;
 
     fn ti(task_id: &str, map_index: i64, state: &str) -> TaskInstance {
         let state = if state == "none" {
@@ -405,7 +405,7 @@ mod tests {
             dag_id: dag.into(),
             dag_run_id: "r".into(),
             task_id: task.into(),
-            execution_date: Some(chrono::Utc.with_ymd_and_hms(2026, 12, 1, 6, 0, 0).unwrap()),
+            execution_date: Some(instant(2026, 12, 1, 6, 0, 0)),
         }
     }
 
@@ -506,11 +506,7 @@ mod tests {
         let at = |hour: u32| {
             let mut r = tiref("other", "wait");
             r.dag_run_id = format!("run_{hour}");
-            r.execution_date = Some(
-                chrono::Utc
-                    .with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
-                    .unwrap(),
-            );
+            r.execution_date = Some(instant(2026, 12, 1, hour, 0, 0));
             r
         };
         let refs = [at(6), at(7), at(6)];
@@ -524,11 +520,7 @@ mod tests {
         let at = |run: &str, sec: u32| {
             let mut r = tiref("other", "wait");
             r.dag_run_id = run.into();
-            r.execution_date = Some(
-                chrono::Utc
-                    .with_ymd_and_hms(2026, 12, 1, 4, 0, sec)
-                    .unwrap(),
-            );
+            r.execution_date = Some(instant(2026, 12, 1, 4, 0, sec));
             r
         };
         let refs = [at("manual__b", 30), at("manual__a", 1), at("manual__a", 1)];

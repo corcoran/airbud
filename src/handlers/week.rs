@@ -1,5 +1,5 @@
-use chrono::Duration;
 use crossterm::event::KeyCode;
+use jiff::Span;
 
 use crate::handlers::keyboard::list_step;
 use crate::handlers::today::show_run;
@@ -52,9 +52,9 @@ fn move_day(model: &mut Model, by: i64) {
         return;
     }
     if by < 0 {
-        *end_day -= Duration::days(1);
+        *end_day -= Span::new().days(1);
     } else if *end_day < today {
-        *end_day += Duration::days(1);
+        *end_day += Span::new().days(1);
     } else {
         return;
     }
@@ -124,18 +124,20 @@ mod tests {
     use crate::config::Config;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::Tz;
+    use crate::logic::zone::{date, instant, named};
     use crate::model::{Model, Screen, WorkerCommand};
     use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
-    use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-    use chrono_tz::Tz;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use jiff::Timestamp;
+    use jiff::civil::Date;
 
-    fn at(d: u32, h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
+    fn at(d: u32, h: u32, m: u32) -> Timestamp {
+        instant(2026, 11, d, h, m, 0)
     }
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
+    fn day(d: u32) -> Date {
+        date(2026, 11, d)
     }
 
     fn dag(id: &str, cron: Option<&str>) -> crate::airflow::types::Dag {
@@ -201,7 +203,7 @@ mod tests {
             .collect()
     }
 
-    fn count_days(reqs: &[Request]) -> Vec<(NaiveDate, bool)> {
+    fn count_days(reqs: &[Request]) -> Vec<(Date, bool)> {
         let mut days: Vec<_> = reqs
             .iter()
             .filter_map(|r| match r {
@@ -247,7 +249,7 @@ mod tests {
         week_answer(&mut m, vec![]);
         for _ in 0..10 {
             press(&mut m, KeyCode::Left);
-            m.now += chrono::Duration::milliseconds(30);
+            m.now += jiff::SignedDuration::from_millis(30);
             m.tick();
         }
         assert!(
@@ -641,7 +643,7 @@ mod tests {
         open_week(&mut m);
         week_answer(&mut m, vec![]);
         let synced = m.now;
-        m.now += chrono::Duration::seconds(15);
+        m.now += jiff::SignedDuration::from_secs(15);
         tick(&mut m);
         let reqs = sent(&mut m);
         assert!(week_loads(&reqs).is_empty(), "{reqs:?}");
@@ -657,7 +659,7 @@ mod tests {
         assert!(changes[0].1.contains(&"daily".to_string()));
     }
 
-    fn changes_since(reqs: &[Request]) -> Option<DateTime<Utc>> {
+    fn changes_since(reqs: &[Request]) -> Option<Timestamp> {
         reqs.iter().find_map(|r| match r {
             Request::LoadWeekChanges { since, .. } => Some(*since),
             _ => None,
@@ -681,7 +683,7 @@ mod tests {
     fn a_refresh_fills_gaps_and_asks_for_changes_since_the_oldest_fetch() {
         let mut m = model();
         open_week(&mut m);
-        let fetched = m.now - chrono::Duration::minutes(1);
+        let fetched = m.now - jiff::SignedDuration::from_mins(1);
         feed(
             &mut m,
             ResponseBody::WeekRuns {
@@ -711,7 +713,7 @@ mod tests {
             &mut m,
             vec![run("daily", "2026-11-28T06:00:00Z", "running")],
         );
-        m.now += chrono::Duration::seconds(15);
+        m.now += jiff::SignedDuration::from_secs(15);
         tick(&mut m);
         let since = changes_since(&sent(&mut m)).unwrap();
         let fetched = m.now;
@@ -725,7 +727,7 @@ mod tests {
                 runs: vec![run("daily", "2026-11-28T06:00:00Z", "running")],
             },
         );
-        m.now += chrono::Duration::seconds(15);
+        m.now += jiff::SignedDuration::from_secs(15);
         tick(&mut m);
         assert_eq!(
             changes_since(&sent(&mut m)),
@@ -739,9 +741,9 @@ mod tests {
         open_week(&mut m);
         week_answer(&mut m, vec![]);
         let since = m.now - crate::model::week::SYNC_OVERLAP;
-        let gap_fetched = m.now + chrono::Duration::seconds(10);
-        let sync_fetched = m.now + chrono::Duration::seconds(20);
-        m.now += chrono::Duration::seconds(30);
+        let gap_fetched = m.now + jiff::SignedDuration::from_secs(10);
+        let sync_fetched = m.now + jiff::SignedDuration::from_secs(20);
+        m.now += jiff::SignedDuration::from_secs(30);
         feed(
             &mut m,
             ResponseBody::WeekChanges {
@@ -760,7 +762,7 @@ mod tests {
             },
         );
         assert_eq!(m.instances[0].week.synced_at, Some(gap_fetched));
-        m.now += chrono::Duration::seconds(15);
+        m.now += jiff::SignedDuration::from_secs(15);
         tick(&mut m);
         assert_eq!(
             changes_since(&sent(&mut m)),
@@ -800,7 +802,7 @@ mod tests {
         open_week(&mut m);
         week_answer(&mut m, vec![run("daily", "2026-11-26T06:00:00Z", "failed")]);
         let since = m.now - crate::model::week::SYNC_OVERLAP;
-        m.now += chrono::Duration::minutes(1);
+        m.now += jiff::SignedDuration::from_mins(1);
         let now = m.now;
         feed(
             &mut m,
@@ -856,7 +858,7 @@ mod tests {
             cell(&m)
         );
         let since = m.instances[0].week.synced_at.unwrap() - crate::model::week::SYNC_OVERLAP;
-        m.now += chrono::Duration::minutes(2);
+        m.now += jiff::SignedDuration::from_mins(2);
         let now = m.now;
         feed(
             &mut m,
@@ -1182,7 +1184,7 @@ mod tests {
         let mut m = on_week();
         draw(&m);
         assert!(m.shown_week_rows().is_some());
-        m.tz = chrono_tz::America::Toronto;
+        m.tz = named("America/Toronto");
         assert!(m.shown_week_rows().is_none());
         m.tz = Tz::UTC;
         if let Screen::Week { end_day, .. } = m.nav.base_mut() {
@@ -1231,20 +1233,20 @@ mod tests {
                 .copied()
         };
         let kept = |m: &Model| m.instances[0].week.expected.borrow().len();
-        m.now = at(28, 9, 10) + chrono::Duration::seconds(5);
+        m.now = at(28, 9, 10) + jiff::SignedDuration::from_secs(5);
         let first = m.week_rows();
         assert_eq!(kept(&m), 7);
         let count = |to| crate::logic::week::expected_count(&busy, at(28, 0, 0), to);
         assert_eq!(today(&m), Some((at(28, 9, 11), count(at(28, 9, 11)))));
-        m.now = at(28, 9, 10) + chrono::Duration::seconds(45);
+        m.now = at(28, 9, 10) + jiff::SignedDuration::from_secs(45);
         assert_eq!(m.week_rows(), first);
-        m.now = at(28, 9, 11) + chrono::Duration::seconds(5);
+        m.now = at(28, 9, 11) + jiff::SignedDuration::from_secs(5);
         m.week_rows();
         assert_eq!(kept(&m), 7);
         assert_eq!(today(&m), Some((at(28, 9, 12), count(at(28, 9, 12)))));
     }
 
-    fn day_under_cursor(m: &Model) -> NaiveDate {
+    fn day_under_cursor(m: &Model) -> Date {
         let Screen::Week { end_day, .. } = m.nav.base() else {
             panic!("not on Week");
         };
@@ -1316,7 +1318,7 @@ mod tests {
         m.set_box_width(300);
         m.tick_schedule();
         assert!(sent(&mut m).is_empty(), "loads before it settles");
-        m.now += chrono::Duration::seconds(1);
+        m.now += jiff::SignedDuration::from_secs(1);
         m.tick_schedule();
         let reqs = sent(&mut m);
         assert!(
@@ -1340,7 +1342,7 @@ mod tests {
         m.ui.box_width = 300;
         press(&mut m, KeyCode::Char('2'));
         press(&mut m, KeyCode::Tab);
-        let counted = |background: bool| -> Vec<NaiveDate> {
+        let counted = |background: bool| -> Vec<Date> {
             m.outbox
                 .iter()
                 .filter_map(|c| match c {

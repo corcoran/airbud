@@ -557,11 +557,12 @@ mod tests {
     use super::*;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::instant;
     use crate::model::{GridCursor, Screen, TerminalRequest, ToastKind, WorkerCommand};
     use crate::services::instance::{Request, Response, ResponseBody};
     use crate::ui::testing::details_model;
-    use chrono::Duration;
     use crossterm::event::{KeyEvent, KeyModifiers};
+    use jiff::SignedDuration;
 
     const FAILED: &str = include_str!("../../tests/fixtures/v1/log_failed.txt");
 
@@ -809,7 +810,7 @@ mod tests {
         ch(&mut m, 'f');
         assert!(!m.log.follow);
         assert_eq!(toast(&m), "You can follow only the newest try.");
-        m.now += Duration::seconds(10);
+        m.now += SignedDuration::from_secs(10);
         m.tick();
         assert!(m.outbox.is_empty());
         ch(&mut m, ']');
@@ -1280,10 +1281,10 @@ mod tests {
         m.tick();
         assert_eq!(log_requests(&m), 1, "one is on its way");
         feed(&mut m, "a\nb\nc\n");
-        m.now += Duration::milliseconds(1900);
+        m.now += SignedDuration::from_millis(1900);
         m.tick();
         assert_eq!(log_requests(&m), 1);
-        m.now += Duration::milliseconds(200);
+        m.now += SignedDuration::from_millis(200);
         m.tick();
         assert_eq!(log_requests(&m), 2);
         assert!(m.outbox.iter().any(|c| matches!(
@@ -1313,7 +1314,7 @@ mod tests {
         assert!(!m.log.follow);
         assert_eq!(toast(&m), "The task has finished. Follow is off.");
         m.outbox.clear();
-        m.now += Duration::seconds(10);
+        m.now += SignedDuration::from_secs(10);
         m.tick();
         assert!(m.outbox.is_empty());
     }
@@ -1879,16 +1880,11 @@ mod tests {
 
     #[test]
     fn t_uses_the_task_instance_follow_fetched_last() {
-        use chrono::TimeZone;
         // The grid still has the task from before it started; follow has since
         // fetched it running, with a start time and a host.
         let mut m = tailing("tail {start} {hostname}", SERVED);
         let mut ti = plain_try(1, "running");
-        ti.start_date = Some(
-            chrono::Utc
-                .with_ymd_and_hms(2026, 12, 1, 20, 30, 5)
-                .unwrap(),
-        );
+        ti.start_date = Some(instant(2026, 12, 1, 20, 30, 5));
         ti.hostname = Some("ip-10-0-0-1".into());
         feed_body(&mut m, ResponseBody::Ti(Box::new(ti)));
         ch(&mut m, 't');

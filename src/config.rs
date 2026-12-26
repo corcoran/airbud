@@ -295,7 +295,7 @@ impl Config {
         };
 
         let timezone = raw.timezone.unwrap_or_else(|| "UTC".to_string());
-        if timezone != "local" && timezone.parse::<chrono_tz::Tz>().is_err() {
+        if timezone != "local" && timezone.parse::<crate::logic::zone::Tz>().is_err() {
             bail!(
                 "timezone '{timezone}' isn't known. Use UTC, local, or a name like Europe/Berlin."
             );
@@ -772,6 +772,12 @@ hide_tags_matching: '^DEMO-\d+$' # hide Jira-id tags from the tag row
         let text = format!("{config:?}");
         assert!(!text.contains("\"p\""), "{text}");
         assert!(text.contains("***"), "{text}");
+    }
+
+    #[test]
+    fn a_time_zone_in_the_wrong_case_is_an_error() {
+        let err = err_text(&format!("{ONE_AIRFLOW}timezone: europe/berlin\n"), &no_env);
+        assert!(err.contains("europe/berlin"), "{err}");
     }
 
     #[test]

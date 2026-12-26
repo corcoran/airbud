@@ -127,11 +127,7 @@ pub fn title(model: &Model, key: &crate::airflow::client::TiKey, try_number: u32
         .and_then(run_time)
         .map_or_else(
             || key.run_id.clone(),
-            |at| {
-                at.with_timezone(&model.tz)
-                    .format("%m-%d %H:%M")
-                    .to_string()
-            },
+            |at| model.tz.at(at).strftime("%m-%d %H:%M").to_string(),
         );
     let tries = model
         .log_try_count(key)

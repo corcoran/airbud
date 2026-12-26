@@ -444,11 +444,7 @@ mod tests {
             .unwrap();
         assert_eq!(run.dag_run_id, "manual__2026-12-01T06:00:00+00:00");
         let with_date = Trigger {
-            logical_date: Some(
-                chrono::DateTime::parse_from_rfc3339("2026-12-01T06:00:00Z")
-                    .unwrap()
-                    .into(),
-            ),
+            logical_date: Some("2026-12-01T06:00:00Z".parse().unwrap()),
             note: Some("x".into()),
             ..trigger(json!({}))
         };

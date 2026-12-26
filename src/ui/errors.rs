@@ -132,7 +132,7 @@ fn row(
     } else {
         Span::styled("• ", theme::FOCUS)
     };
-    let time = e.at.with_timezone(&model.tz).format("%H:%M:%S");
+    let time = model.tz.at(e.at).strftime("%H:%M:%S");
     let name = instance.map_or("", |i| i.name.as_str());
 
     let what = cut(&e.what.text, what_w);
@@ -197,16 +197,17 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::logic::errors::What;
+    use crate::logic::zone::instant;
     use crate::ui::testing::{render_to_buffer, render_to_string};
     use crate::ui::theme;
-    use chrono::{TimeZone, Utc};
+
     use ratatui::style::Color;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: dev\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n  - name: prod\n    kind: airflow\n    url: http://127.0.0.1:18081\n    username: u\n    password: p\n    production: true\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 30, 10, 42, 7).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 30, 10, 42, 7);
         m
     }
 
@@ -217,8 +218,8 @@ mod tests {
         }
     }
 
-    fn at(secs: u32) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 30, 10, 0, secs).unwrap()
+    fn at(secs: u32) -> jiff::Timestamp {
+        instant(2026, 11, 30, 10, 0, secs)
     }
 
     fn cell(
@@ -316,7 +317,7 @@ mod tests {
             "instances:\n  - name: dev\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n  - name: {LONG}\n    kind: airflow\n    url: http://127.0.0.1:18081\n    username: u\n    password: p\n"
         );
         let config = Config::from_yaml(&yaml, &|_| None).unwrap();
-        Model::from_config(&config, chrono_tz::Tz::UTC)
+        Model::from_config(&config, crate::logic::zone::Tz::UTC)
     }
 
     #[test]
@@ -361,7 +362,7 @@ mod tests {
             "instances:\n  - name: {name}\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n"
         );
         let config = Config::from_yaml(&yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.errors.record(
             at(1),
             0,

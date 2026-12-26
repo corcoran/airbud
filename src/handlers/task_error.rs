@@ -1,6 +1,6 @@
 //! Answers for the DAG view's error box.
 
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 
 use crate::airflow::client::{ClientError, TiKey};
 use crate::logic::banner::{Target, panel_banner};

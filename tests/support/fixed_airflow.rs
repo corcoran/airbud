@@ -20,11 +20,13 @@
 //!
 //! Nothing is ever running, so no screen waits on a run that may finish.
 
+use airbud::logic::zone::named;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Duration, DurationRound, NaiveTime, TimeZone, Timelike, Utc};
+use airbud::logic::zone::Tz;
+use jiff::{RoundMode, SignedDuration, Span, Timestamp, TimestampRound, Unit};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -44,7 +46,7 @@ struct Dag {
     every: &'static str,
     tags: &'static [&'static str],
     tasks: &'static [&'static str],
-    next: DateTime<Utc>,
+    next: Timestamp,
     start_date: &'static str,
 }
 
@@ -52,10 +54,10 @@ struct Run {
     dag: &'static str,
     run_id: String,
     state: &'static str,
-    logical: DateTime<Utc>,
-    interval_end: DateTime<Utc>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
+    logical: Timestamp,
+    interval_end: Timestamp,
+    start: Timestamp,
+    end: Timestamp,
     id: usize,
 }
 
@@ -66,8 +68,8 @@ struct Ti {
     map_index: i64,
     state: &'static str,
     try_number: u32,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
+    start: Timestamp,
+    end: Timestamp,
 }
 
 /// `mapped_fanout`'s instances, and the one that fails.
@@ -80,28 +82,36 @@ struct World {
     tis: Vec<Ti>,
 }
 
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339()
+fn stamp(t: Timestamp) -> String {
+    t.to_string()
 }
 
-fn at(day: DateTime<Utc>, hour: u32, minute: u32) -> DateTime<Utc> {
-    day.date_naive()
-        .and_time(NaiveTime::from_hms_opt(hour, minute, 0).unwrap())
-        .and_utc()
+fn at(day: Timestamp, hour: u32, minute: u32) -> Timestamp {
+    let local = Tz::UTC.day(day).at(hour as i8, minute as i8, 0, 0);
+    Tz::UTC.earliest(local).unwrap()
+}
+
+/// `t` cut down to a whole number of `step` `unit`s.
+fn whole(t: Timestamp, unit: Unit, step: i64) -> Timestamp {
+    let down = TimestampRound::new()
+        .smallest(unit)
+        .increment(step)
+        .mode(RoundMode::Trunc);
+    t.round(down).unwrap()
 }
 
 impl World {
-    fn new(now: DateTime<Utc>) -> Self {
+    fn new(now: Timestamp) -> Self {
         let today = at(now, 0, 0);
         let mut runs = Vec::new();
         let mut tis = Vec::new();
         let mut add = |dag: &'static str,
-                       logical: DateTime<Utc>,
-                       interval_end: DateTime<Utc>,
+                       logical: Timestamp,
+                       interval_end: Timestamp,
                        state: &'static str,
                        tasks: &[(&'static str, &'static str, u32)]| {
             let run_id = format!("scheduled__{}", stamp(logical));
-            let start = interval_end + Duration::seconds(1);
+            let start = interval_end + SignedDuration::from_secs(1);
             let mut t = start;
             for &(task, task_state, try_number) in tasks {
                 let indexes = if dag == "mapped_fanout" {
@@ -123,10 +133,10 @@ impl World {
                         state,
                         try_number,
                         start: t,
-                        end: t + Duration::seconds(2),
+                        end: t + SignedDuration::from_secs(2),
                     });
                 }
-                t += Duration::seconds(2);
+                t += SignedDuration::from_secs(2);
             }
             runs.push(Run {
                 dag,
@@ -142,15 +152,15 @@ impl World {
 
         // The newest 06:00 at least 10 minutes back, so its run has ended
         let mut six = at(now, 6, 0);
-        if now < six + Duration::minutes(10) {
-            six -= Duration::days(1);
+        if now < six + SignedDuration::from_mins(10) {
+            six -= SignedDuration::from_hours(24);
         }
         for back in (0..6).rev() {
-            let end = six - Duration::days(back);
+            let end = six - SignedDuration::from_hours(24 * back);
             let failed = back == 0;
             add(
                 "reports_ingest",
-                end - Duration::days(1),
+                end - SignedDuration::from_hours(24),
                 end,
                 if failed { "failed" } else { "success" },
                 &[
@@ -160,12 +170,12 @@ impl World {
             );
         }
 
-        let twenty = now.duration_trunc(Duration::minutes(20)).unwrap() - Duration::minutes(20);
+        let twenty = whole(now, Unit::Minute, 20) - SignedDuration::from_mins(20);
         for back in (0..3).rev() {
-            let end = twenty - Duration::minutes(20 * back);
+            let end = twenty - SignedDuration::from_mins(20 * back);
             add(
                 "retry_demo",
-                end - Duration::minutes(20),
+                end - SignedDuration::from_mins(20),
                 end,
                 "failed",
                 &[("fetch", "success", 3), ("publish", "failed", 2)],
@@ -173,14 +183,14 @@ impl World {
         }
 
         let mut three = at(now, 3, 0);
-        if now < three + Duration::minutes(10) {
-            three -= Duration::days(1);
+        if now < three + SignedDuration::from_mins(10) {
+            three -= SignedDuration::from_hours(24);
         }
         for back in (0..3).rev() {
-            let end = three - Duration::days(back);
+            let end = three - SignedDuration::from_hours(24 * back);
             add(
                 "mapped_fanout",
-                end - Duration::days(1),
+                end - SignedDuration::from_hours(24),
                 end,
                 "failed",
                 &[("process", "failed", 1)],
@@ -188,17 +198,17 @@ impl World {
         }
 
         // On the hour, so the newest run is today's at any time of day
-        let hour = now.duration_trunc(Duration::hours(1)).unwrap();
-        let gap = (today - Duration::days(3)).date_naive();
+        let hour = whole(now, Unit::Hour, 1);
+        let gap = Tz::UTC.day(today - SignedDuration::from_hours(24 * 3));
         for back in (0..24 * 9).rev() {
-            let end = hour - Duration::hours(back);
-            let logical = end - Duration::hours(1);
-            if logical.date_naive() == gap && (10..=12).contains(&logical.hour()) {
+            let end = hour - SignedDuration::from_hours(back);
+            let logical = end - SignedDuration::from_hours(1);
+            if Tz::UTC.day(logical) == gap && (10..=12).contains(&Tz::UTC.at(logical).hour()) {
                 continue;
             }
             add(
                 "weather_hourly",
-                end - Duration::hours(1),
+                end - SignedDuration::from_hours(1),
                 end,
                 "success",
                 &[("fetch", "success", 1)],
@@ -206,40 +216,36 @@ impl World {
         }
 
         // 13:30 in Los Angeles, in UTC: the newest that has passed by 10 minutes
-        let la = chrono_tz::America::Los_Angeles;
-        let la_fire = |day: chrono::NaiveDate| {
-            la.from_local_datetime(&day.and_hms_opt(13, 30, 0).unwrap())
-                .earliest()
-                .unwrap()
-                .with_timezone(&Utc)
-        };
-        let mut la_day = now.with_timezone(&la).date_naive();
-        if now < la_fire(la_day) + Duration::minutes(10) {
-            la_day = la_day.pred_opt().unwrap();
+        let la = named("America/Los_Angeles");
+        let la_fire = |day: jiff::civil::Date| la.earliest(day.at(13, 30, 0, 0)).unwrap();
+        let mut la_day = la.day(now);
+        if now < la_fire(la_day) + SignedDuration::from_mins(10) {
+            la_day = la_day.yesterday().unwrap();
         }
         for back in (0..6).rev() {
-            let day = la_day - Duration::days(back);
+            let day = la_day - SignedDuration::from_hours(24 * back);
             add(
                 "pacific_prices",
-                la_fire(day.pred_opt().unwrap()),
+                la_fire(day.yesterday().unwrap()),
                 la_fire(day),
                 "success",
                 &[("fetch", "success", 1)],
             );
         }
-        let pacific_next = la_fire(la_day.succ_opt().unwrap());
+        let pacific_next = la_fire(la_day.tomorrow().unwrap());
 
         // On a two-digit day of the month, the widest next-run label
-        let mut billing_day = today + Duration::days(2);
-        while billing_day.day() < 10 {
-            billing_day += Duration::days(1);
+        let mut billing_day = today + SignedDuration::from_hours(24 * 2);
+        while Tz::UTC.day(billing_day).day() < 10 {
+            billing_day += SignedDuration::from_hours(24);
         }
         let next_billing = at(billing_day, 22, 0);
-        let billing_cron = format!("0 22 {} * *", billing_day.day());
+        let billing_cron = format!("0 22 {} * *", Tz::UTC.day(billing_day).day());
+        let months_before = |n: i64| (Tz::UTC.at(next_billing) - Span::new().months(n)).timestamp();
         add(
             "billing_monthly",
-            next_billing - chrono::Months::new(2),
-            next_billing - chrono::Months::new(1),
+            months_before(2),
+            months_before(1),
             "success",
             &[("send", "success", 1)],
         );
@@ -267,7 +273,7 @@ impl World {
                 every: "At 03:00",
                 tags: &["fanout"],
                 tasks: &["process"],
-                next: three + Duration::days(1),
+                next: three + SignedDuration::from_hours(24),
                 start_date: START,
             },
             Dag {
@@ -288,7 +294,7 @@ impl World {
                 every: "At 06:00",
                 tags: &["DEMO-101", "reports"],
                 tasks: &["extract", "load_rows"],
-                next: six + Duration::days(1),
+                next: six + SignedDuration::from_hours(24),
                 start_date: START,
             },
             Dag {
@@ -298,7 +304,7 @@ impl World {
                 every: "Every 20 minutes",
                 tags: &["retries"],
                 tasks: &["fetch", "publish"],
-                next: twenty + Duration::minutes(40),
+                next: twenty + SignedDuration::from_mins(40),
                 start_date: START,
             },
             Dag {
@@ -308,14 +314,14 @@ impl World {
                 every: "Every hour",
                 tags: &["weather"],
                 tasks: &["fetch"],
-                next: hour + Duration::hours(1),
+                next: hour + SignedDuration::from_hours(1),
                 start_date: START,
             },
         ];
         World { dags, runs, tis }
     }
 
-    fn dag_json(dag: &Dag, interval: Duration) -> Value {
+    fn dag_json(dag: &Dag, interval: SignedDuration) -> Value {
         let token = dag.id;
         json!({
             "dag_id": dag.id, "dag_display_name": dag.name, "description": null,
@@ -333,13 +339,13 @@ impl World {
         })
     }
 
-    fn interval(dag: &str) -> Duration {
+    fn interval(dag: &str) -> SignedDuration {
         match dag {
-            "reports_ingest" | "mapped_fanout" | "pacific_prices" => Duration::days(1),
-            "billing_monthly" => Duration::days(30),
-            "retry_demo" => Duration::minutes(20),
-            "weather_hourly" => Duration::hours(1),
-            _ => Duration::days(7),
+            "reports_ingest" | "mapped_fanout" | "pacific_prices" => SignedDuration::from_hours(24),
+            "billing_monthly" => SignedDuration::from_hours(24 * 30),
+            "retry_demo" => SignedDuration::from_mins(20),
+            "weather_hourly" => SignedDuration::from_hours(1),
+            _ => SignedDuration::from_hours(24 * 7),
         }
     }
 
@@ -442,12 +448,12 @@ fn none(key: &str) -> ResponseTemplate {
     ok(json!({key: [], "total_entries": 0}))
 }
 
-fn time(v: &Value) -> Option<DateTime<Utc>> {
+fn time(v: &Value) -> Option<Timestamp> {
     v.as_str()?.parse().ok()
 }
 
 /// Keeps the runs that pass Airflow's date bounds and states.
-fn keep(run: &Run, bound: &dyn Fn(&str) -> Option<DateTime<Utc>>, states: &[String]) -> bool {
+fn keep(run: &Run, bound: &dyn Fn(&str) -> Option<Timestamp>, states: &[String]) -> bool {
     let checks = [
         ("execution_date_gte", run.logical, Ordering::Less),
         ("execution_date_lte", run.logical, Ordering::Greater),
@@ -758,7 +764,7 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> MockServer {
     runtime.block_on(async {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
-            .respond_with(World::new(Utc::now()))
+            .respond_with(World::new(Timestamp::now()))
             .mount(&server)
             .await;
         server

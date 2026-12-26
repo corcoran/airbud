@@ -1,7 +1,7 @@
-use chrono::{DateTime, Duration, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 use croner::parser::{CronParser, Seconds};
 use croner::{Cron, Direction};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::airflow::types::{Dag, DagDetails, DagRun, RunState, ScheduleInterval};
 
@@ -11,7 +11,7 @@ pub enum Schedule {
         expr: String,
         tz: Tz,
     },
-    Every(Duration),
+    Every(SignedDuration),
     /// No schedule, an unsupported one, or a cron string that doesn't parse.
     Manual,
     Data,
@@ -19,8 +19,8 @@ pub enum Schedule {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
 /// `tz` is the DAG's IANA timezone name; an unknown or missing one means UTC.
@@ -51,10 +51,10 @@ pub fn parse_schedule(
             let total = days
                 .checked_mul(86_400)
                 .and_then(|d| d.checked_add(*seconds))
-                .and_then(Duration::try_seconds)
-                .and_then(|d| d.checked_add(&Duration::microseconds(*microseconds)));
+                .map(SignedDuration::from_secs)
+                .and_then(|d| d.checked_add(SignedDuration::from_micros(*microseconds)));
             match total {
-                Some(d) if d > Duration::zero() => Schedule::Every(d),
+                Some(d) if d > SignedDuration::ZERO => Schedule::Every(d),
                 _ => Schedule::Manual,
             }
         }
@@ -80,9 +80,9 @@ fn parse_cron(expr: &str) -> Option<Cron> {
 /// including both passes of the repeated hour.
 pub fn expected_intervals(
     s: &Schedule,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    anchor: Option<DateTime<Utc>>,
+    from: Timestamp,
+    to: Timestamp,
+    anchor: Option<Timestamp>,
 ) -> Vec<Interval> {
     first_intervals(s, from, to, anchor, usize::MAX)
 }
@@ -90,9 +90,9 @@ pub fn expected_intervals(
 /// The first `limit` of `expected_intervals`, without working out the rest.
 fn first_intervals(
     s: &Schedule,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    anchor: Option<DateTime<Utc>>,
+    from: Timestamp,
+    to: Timestamp,
+    anchor: Option<Timestamp>,
     limit: usize,
 ) -> Vec<Interval> {
     match s {
@@ -105,21 +105,21 @@ fn first_intervals(
 fn cron_intervals(
     expr: &str,
     tz: Tz,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     limit: usize,
 ) -> Vec<Interval> {
     let Some(cron) = parse_cron(expr) else {
         return Vec::new();
     };
-    let local_from = from.with_timezone(&tz);
+    let local_from = tz.at(from);
     let mut prev = cron
-        .iter_before(local_from)
+        .iter_before(local_from.clone())
         .next()
-        .map(|t| t.with_timezone(&Utc));
+        .map(|t| t.timestamp());
     let mut out = Vec::new();
     for fire in cron.iter_from(local_from, Direction::Forward) {
-        let end = fire.with_timezone(&Utc);
+        let end = fire.timestamp();
         if end >= to || out.len() >= limit {
             break;
         }
@@ -138,29 +138,29 @@ fn cron_intervals(
 /// Tried after the reported and display zones and before every other zone, so a
 /// fit gets the name people use rather than an alias that sorts first. Of two
 /// zones that fit the same times, the one listed first wins.
-const COMMON_ZONES: &[Tz] = &[
-    Tz::UTC,
-    chrono_tz::America::New_York,
-    chrono_tz::America::Chicago,
-    chrono_tz::America::Denver,
-    chrono_tz::America::Los_Angeles,
-    chrono_tz::America::Phoenix,
-    chrono_tz::America::Anchorage,
-    chrono_tz::Pacific::Honolulu,
-    chrono_tz::America::Halifax,
-    chrono_tz::America::Mexico_City,
-    chrono_tz::America::Sao_Paulo,
-    chrono_tz::Europe::London,
-    chrono_tz::Europe::Paris,
-    chrono_tz::Europe::Helsinki,
-    chrono_tz::Europe::Moscow,
-    chrono_tz::Africa::Johannesburg,
-    chrono_tz::Asia::Dubai,
-    chrono_tz::Asia::Kolkata,
-    chrono_tz::Asia::Shanghai,
-    chrono_tz::Asia::Tokyo,
-    chrono_tz::Australia::Sydney,
-    chrono_tz::Pacific::Auckland,
+const COMMON_ZONES: &[&str] = &[
+    "UTC",
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Los_Angeles",
+    "America/Phoenix",
+    "America/Anchorage",
+    "Pacific/Honolulu",
+    "America/Halifax",
+    "America/Mexico_City",
+    "America/Sao_Paulo",
+    "Europe/London",
+    "Europe/Paris",
+    "Europe/Helsinki",
+    "Europe/Moscow",
+    "Africa/Johannesburg",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "Australia/Sydney",
+    "Pacific/Auckland",
 ];
 
 /// The full search covers these. It skips aliases such as `Etc/GMT+5` or `Cuba`,
@@ -196,8 +196,8 @@ pub fn running_zone(
     expr: &str,
     reported: Option<&str>,
     display: Tz,
-    end: Option<DateTime<Utc>>,
-    extra: &[DateTime<Utc>],
+    end: Option<Timestamp>,
+    extra: &[Timestamp],
 ) -> Option<Tz> {
     let reported = reported.and_then(parse_zone);
     let Some(end) = end else {
@@ -207,14 +207,11 @@ pub fn running_zone(
     if let Some(tz) = reported.filter(|tz| !is_utc(*tz, end) && airflow_fires_at(&cron, *tz, end)) {
         return Some(tz);
     }
-    let everywhere = chrono_tz::TZ_VARIANTS
-        .iter()
-        .copied()
-        .filter(|tz| REGIONS.iter().any(|r| tz.name().starts_with(r)));
+    let everywhere = Tz::all().filter(|tz| REGIONS.iter().any(|r| tz.name().starts_with(r)));
     let candidates = reported
         .into_iter()
         .chain([display])
-        .chain(COMMON_ZONES.iter().copied())
+        .chain(COMMON_ZONES.iter().filter_map(|name| name.parse().ok()))
         .chain(everywhere)
         .filter(|tz| airflow_fires_at(&cron, *tz, end));
     let mut best: Option<(Tz, usize)> = None;
@@ -234,10 +231,10 @@ pub fn running_zone(
 }
 
 /// No offset at `at` or half a year before: UTC under any name.
-fn is_utc(tz: Tz, at: DateTime<Utc>) -> bool {
-    [at, at - Duration::days(182)]
+fn is_utc(tz: Tz, at: Timestamp) -> bool {
+    [at, at - SignedDuration::from_hours(24 * 182)]
         .iter()
-        .all(|t| t.with_timezone(&tz).offset().fix().local_minus_utc() == 0)
+        .all(|t| tz.offset(*t) == 0)
 }
 
 /// The zone `d` fires in (see `running_zone`), with its next interval's start
@@ -256,7 +253,7 @@ pub fn dag_zone(d: &DagDetails, display: Tz, runs: &[&DagRun]) -> Option<String>
                 .iter()
                 .filter(|r| r.run_type == "scheduled")
                 .flat_map(|r| [r.data_interval_start, r.data_interval_end]);
-            let extra: Vec<DateTime<Utc>> = [dag.next_dagrun_data_interval_start]
+            let extra: Vec<Timestamp> = [dag.next_dagrun_data_interval_start]
                 .into_iter()
                 .chain(scheduled)
                 .flatten()
@@ -277,35 +274,33 @@ pub fn dag_zone(d: &DagDetails, display: Tz, runs: &[&DagRun]) -> Option<String>
 /// `at` is a fire time of `cron` in `tz` as Airflow places it: the wall clock
 /// matches, on either pass of a repeated hour, or a wall-clock time in a
 /// spring-forward gap matches and Airflow moved it forward by the gap.
-fn airflow_fires_at(cron: &Cron, tz: Tz, at: DateTime<Utc>) -> bool {
-    let local = at.with_timezone(&tz).naive_local();
+fn airflow_fires_at(cron: &Cron, tz: Tz, at: Timestamp) -> bool {
+    let local = tz.at(at).datetime();
     if cron.is_time_matching(&local).unwrap_or(false) {
         return true;
     }
-    let offset = |t: DateTime<Utc>| t.with_timezone(&tz).offset().fix().local_minus_utc();
-    let gap = offset(at) - offset(at - Duration::days(1));
+    let gap = tz.offset(at) - tz.offset(at - SignedDuration::from_hours(24));
     if gap <= 0 {
         return false;
     }
-    let moved_from = local - Duration::seconds(i64::from(gap));
-    tz.from_local_datetime(&moved_from).earliest().is_none()
-        && cron.is_time_matching(&moved_from).unwrap_or(false)
+    let moved_from = local - SignedDuration::from_secs(i64::from(gap));
+    tz.earliest(moved_from).is_none() && cron.is_time_matching(&moved_from).unwrap_or(false)
 }
 
 fn every_intervals(
-    step: Duration,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    anchor: Option<DateTime<Utc>>,
+    step: SignedDuration,
+    from: Timestamp,
+    to: Timestamp,
+    anchor: Option<Timestamp>,
     limit: usize,
 ) -> Vec<Interval> {
-    let (Some(anchor), Some(step_ms)) = (anchor, step.num_milliseconds().checked_abs()) else {
+    let (Some(anchor), Some(step_ms)) = (anchor, step.as_millis().checked_abs()) else {
         return Vec::new();
     };
     if step_ms == 0 {
         return Vec::new();
     }
-    let offset_ms = (from - anchor).num_milliseconds();
+    let offset_ms = (from - anchor).as_millis();
     let mut k = offset_ms.div_euclid(step_ms);
     if offset_ms.rem_euclid(step_ms) != 0 {
         k += 1;
@@ -313,13 +308,13 @@ fn every_intervals(
     let mut out = Vec::new();
     while let Some(end) = step
         .checked_mul(i32::try_from(k).unwrap_or(i32::MAX))
-        .and_then(|d| anchor.checked_add_signed(d))
+        .and_then(|d| anchor.checked_add(d).ok())
     {
         if end >= to || out.len() >= limit {
             break;
         }
         out.push(Interval {
-            start: end - step,
+            start: end.checked_sub(step).unwrap_or(Timestamp::MIN),
             end,
         });
         k += 1;
@@ -327,19 +322,23 @@ fn every_intervals(
     out
 }
 
+/// 2026-01-05 00:00 UTC, a Monday.
+const PROBE: Timestamp = Timestamp::constant(1_767_571_200, 0);
+
 /// Cron: the smallest gap among the first three fire times after a fixed
 /// date, so the answer doesn't depend on when the app runs.
 pub fn interval_minutes(s: &Schedule) -> Option<i64> {
     match s {
-        Schedule::Every(d) => Some(d.num_minutes()),
+        Schedule::Every(d) => Some(d.as_mins()),
         Schedule::Cron { expr, tz } => {
             let cron = parse_cron(expr)?;
-            let probe = Utc
-                .with_ymd_and_hms(2026, 1, 5, 0, 0, 0)
-                .single()?
-                .with_timezone(tz);
-            let fires: Vec<_> = cron.iter_after(probe).take(3).collect();
-            fires.windows(2).map(|w| (w[1] - w[0]).num_minutes()).min()
+            let probe = tz.at(PROBE);
+            let fires: Vec<_> = cron
+                .iter_after(probe)
+                .take(3)
+                .map(|t| t.timestamp())
+                .collect();
+            fires.windows(2).map(|w| (w[1] - w[0]).as_mins()).min()
         }
         Schedule::Manual | Schedule::Data => None,
     }
@@ -361,26 +360,37 @@ pub fn is_frequent_for_week(s: &Schedule) -> bool {
 /// interval; a fixed-interval schedule has no times without one.
 pub fn order_minute(
     schedule: &Schedule,
-    now: DateTime<Utc>,
+    now: Timestamp,
     tz: Tz,
-    anchor: Option<DateTime<Utc>>,
+    anchor: Option<Timestamp>,
 ) -> Option<i64> {
-    use chrono::Timelike;
     let minute = |i: &Interval| {
-        let end = i.end.with_timezone(&tz);
-        i64::from(end.hour() * 60 + end.minute())
+        let end = tz.at(i.end);
+        i64::from(end.hour()) * 60 + i64::from(end.minute())
     };
     // A schedule with more fires than this in a week is frequent and never asked
     const WEEK_LIMIT: usize = 7 * 24 * 4;
-    first_intervals(schedule, now, now + Duration::days(7), anchor, WEEK_LIMIT)
-        .iter()
+    first_intervals(
+        schedule,
+        now,
+        now + SignedDuration::from_hours(24 * 7),
+        anchor,
+        WEEK_LIMIT,
+    )
+    .iter()
+    .map(minute)
+    .min()
+    .or_else(|| {
+        first_intervals(
+            schedule,
+            now,
+            now + SignedDuration::from_hours(24 * 400),
+            anchor,
+            1,
+        )
+        .first()
         .map(minute)
-        .min()
-        .or_else(|| {
-            first_intervals(schedule, now, now + Duration::days(400), anchor, 1)
-                .first()
-                .map(minute)
-        })
+    })
 }
 
 /// Group, sort value, then DAG id.
@@ -410,12 +420,12 @@ pub fn order_key(
 /// Median run time in seconds over the 10 most recent successful runs that
 /// have both a start and an end.
 pub fn median_duration(runs: &[DagRun]) -> Option<f64> {
-    let mut done: Vec<(DateTime<Utc>, f64)> = runs
+    let mut done: Vec<(Timestamp, f64)> = runs
         .iter()
         .filter(|r| r.state == RunState::Success)
         .filter_map(|r| {
             let (start, end) = (r.start_date?, r.end_date?);
-            Some((start, (end - start).num_milliseconds() as f64 / 1000.0))
+            Some((start, (end - start).as_millis() as f64 / 1000.0))
         })
         .collect();
     done.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -439,7 +449,7 @@ pub fn is_late(run: &DagRun, late_after_minutes: i64) -> bool {
         return false;
     }
     match (run.start_date, run.data_interval_end) {
-        (Some(start), Some(end)) => start - end > Duration::minutes(late_after_minutes),
+        (Some(start), Some(end)) => start - end > SignedDuration::from_mins(late_after_minutes),
         _ => false,
     }
 }
@@ -447,17 +457,17 @@ pub fn is_late(run: &DagRun, late_after_minutes: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::logic::zone::instant;
 
-    fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+    fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> Timestamp {
+        instant(y, mo, d, h, mi, 0)
     }
 
     fn cron(expr: &str, tz: &str) -> Schedule {
         parse_schedule(Some(&ScheduleInterval::Cron(expr.into())), None, Some(tz))
     }
 
-    fn ends(v: &[Interval]) -> Vec<DateTime<Utc>> {
+    fn ends(v: &[Interval]) -> Vec<Timestamp> {
         v.iter().map(|i| i.end).collect()
     }
 
@@ -492,7 +502,10 @@ mod tests {
         let s = cron("*/2 * * * *", "UTC");
         let v = expected_intervals(&s, utc(2026, 1, 5, 0, 0), utc(2026, 1, 6, 0, 0), None);
         assert_eq!(v.len(), 720);
-        assert!(v.iter().all(|i| i.end - i.start == Duration::minutes(2)));
+        assert!(
+            v.iter()
+                .all(|i| i.end - i.start == SignedDuration::from_mins(2))
+        );
     }
 
     #[test]
@@ -509,7 +522,11 @@ mod tests {
         let s = cron("5 */1 * * *", "UTC");
         let v = expected_intervals(&s, utc(2026, 1, 5, 0, 0), utc(2026, 1, 6, 0, 0), None);
         assert_eq!(v.len(), 24);
-        assert!(ends(&v).iter().all(|e| e.format("%M").to_string() == "05"));
+        assert!(
+            ends(&v)
+                .iter()
+                .all(|e| e.strftime("%M").to_string() == "05")
+        );
     }
 
     #[test]
@@ -519,7 +536,7 @@ mod tests {
         let v = expected_intervals(&s, utc(2026, 1, 5, 0, 0), utc(2026, 1, 12, 0, 0), None);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].end, utc(2026, 1, 11, 17, 0));
-        assert_eq!(v[0].end - v[0].start, Duration::days(7));
+        assert_eq!(v[0].end - v[0].start, SignedDuration::from_hours(24 * 7));
     }
 
     #[test]
@@ -555,7 +572,7 @@ mod tests {
             None,
             Some("UTC"),
         );
-        assert_eq!(s, Schedule::Every(Duration::hours(1)));
+        assert_eq!(s, Schedule::Every(SignedDuration::from_hours(1)));
         let from = utc(2026, 1, 5, 0, 0);
         let to = utc(2026, 1, 5, 3, 0);
         assert!(expected_intervals(&s, from, to, None).is_empty());
@@ -616,15 +633,12 @@ mod tests {
             parse_schedule(Some(&c), None, Some("Mars/Base")),
             Schedule::Cron {
                 expr: "0 6 * * *".into(),
-                tz: chrono_tz::UTC
+                tz: Tz::UTC
             }
         );
         assert!(matches!(
             parse_schedule(Some(&c), None, None),
-            Schedule::Cron {
-                tz: chrono_tz::UTC,
-                ..
-            }
+            Schedule::Cron { tz: Tz::UTC, .. }
         ));
     }
 
@@ -654,7 +668,7 @@ mod tests {
         let s = cron("30 1 * * *", "America/Toronto");
         let v = expected_intervals(&s, utc(2026, 11, 1, 4, 0), utc(2026, 11, 2, 5, 0), None);
         assert_eq!(ends(&v), vec![utc(2026, 11, 1, 5, 30)]);
-        assert_eq!(v[0].end - v[0].start, Duration::hours(24));
+        assert_eq!(v[0].end - v[0].start, SignedDuration::from_hours(24));
     }
 
     // Croner, wildcard job in the fall-back overlap: every matching instant
@@ -669,23 +683,28 @@ mod tests {
 
     #[test]
     fn the_order_minute_is_in_the_display_zone() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
+        let now = instant(2026, 11, 28, 9, 0, 0);
         let daily = cron("15 6 * * *", "UTC");
         assert_eq!(order_minute(&daily, now, Tz::UTC, None), Some(375));
         let toronto: Tz = "America/Toronto".parse().unwrap();
         assert_eq!(order_minute(&daily, now, toronto, None), Some(75));
         assert_eq!(order_minute(&Schedule::Manual, now, Tz::UTC, None), None);
-        let every = Schedule::Every(Duration::hours(24));
+        let every = Schedule::Every(SignedDuration::from_hours(24));
         assert_eq!(order_minute(&every, now, Tz::UTC, None), None);
         assert_eq!(
-            order_minute(&every, now, Tz::UTC, Some(now - Duration::hours(2))),
+            order_minute(
+                &every,
+                now,
+                Tz::UTC,
+                Some(now - SignedDuration::from_hours(2))
+            ),
             Some(7 * 60)
         );
     }
 
     #[test]
     fn the_order_minute_does_not_move_with_the_day_or_the_hour() {
-        let at = |d, h| Utc.with_ymd_and_hms(2026, 11, d, h, 0, 0).unwrap();
+        let at = |d, h| instant(2026, 11, d, h, 0, 0);
         let weekdays = cron("0 6 * * 1-5", "UTC");
         let twice = cron("0 7,19 * * *", "UTC");
         let monthly = cron("30 4 1 * *", "UTC");
@@ -735,7 +754,7 @@ mod tests {
         assert_eq!(interval_minutes(&cron("0 6 * * *", "UTC")), Some(1440));
         assert_eq!(interval_minutes(&cron("0 17 * * SUN", "UTC")), Some(10080));
         assert_eq!(
-            interval_minutes(&Schedule::Every(Duration::minutes(90))),
+            interval_minutes(&Schedule::Every(SignedDuration::from_mins(90))),
             Some(90)
         );
         assert_eq!(interval_minutes(&Schedule::Manual), None);
@@ -757,7 +776,7 @@ mod tests {
         assert!(!is_frequent_for_week(&Schedule::Data));
     }
 
-    fn run(state: RunState, start: Option<DateTime<Utc>>, secs: i64) -> DagRun {
+    fn run(state: RunState, start: Option<Timestamp>, secs: i64) -> DagRun {
         DagRun {
             dag_id: "d".into(),
             dag_run_id: "r".into(),
@@ -765,7 +784,7 @@ mod tests {
             data_interval_start: None,
             data_interval_end: None,
             start_date: start,
-            end_date: start.map(|s| s + Duration::seconds(secs)),
+            end_date: start.map(|s| s + SignedDuration::from_secs(secs)),
             state,
             run_type: "scheduled".into(),
             external_trigger: None,
@@ -803,7 +822,7 @@ mod tests {
         for i in 0..12 {
             runs.push(run(
                 RunState::Success,
-                Some(utc(2026, 1, 1, 0, 0) + Duration::days(i)),
+                Some(utc(2026, 1, 1, 0, 0) + SignedDuration::from_hours(24 * i)),
                 i + 1,
             ));
         }
@@ -822,16 +841,18 @@ mod tests {
 
     mod zone_fit {
         use super::*;
-        use chrono_tz::{America, Asia, Europe};
+        use crate::logic::zone::named;
 
-        const TORONTO: Tz = America::Toronto;
+        fn toronto() -> Tz {
+            named("America/Toronto")
+        }
 
         fn zone(
             expr: &str,
             reported: Option<&str>,
             display: Tz,
-            end: DateTime<Utc>,
-            extra: &[DateTime<Utc>],
+            end: Timestamp,
+            extra: &[Timestamp],
         ) -> Option<Tz> {
             running_zone(expr, reported, display, Some(end), extra)
         }
@@ -840,7 +861,7 @@ mod tests {
         fn the_reported_zone_wins_when_it_fits() {
             let end = utc(2026, 11, 30, 6, 0);
             assert_eq!(
-                zone("0 6 * * *", Some("UTC"), TORONTO, end, &[]),
+                zone("0 6 * * *", Some("UTC"), toronto(), end, &[]),
                 Some(Tz::UTC)
             );
         }
@@ -849,8 +870,8 @@ mod tests {
         fn a_pacific_dag_reported_as_utc_runs_in_pacific() {
             let (start, end) = (utc(2026, 11, 29, 21, 30), utc(2026, 11, 30, 21, 30));
             assert_eq!(
-                zone("30 13 * * *", Some("UTC"), TORONTO, end, &[start]),
-                Some(America::Los_Angeles)
+                zone("30 13 * * *", Some("UTC"), toronto(), end, &[start]),
+                Some(named("America/Los_Angeles"))
             );
         }
 
@@ -859,7 +880,7 @@ mod tests {
             let (start, end) = (utc(2026, 7, 14, 20, 30), utc(2026, 7, 15, 20, 30));
             assert_eq!(
                 zone("30 13 * * *", Some("UTC"), Tz::UTC, end, &[start]),
-                Some(America::Los_Angeles)
+                Some(named("America/Los_Angeles"))
             );
         }
 
@@ -867,20 +888,20 @@ mod tests {
         fn recent_runs_pick_between_zones_that_fit_the_next_run() {
             // London after the October change fits UTC, but last week's runs were at 05:00 UTC
             let end = utc(2026, 10, 27, 6, 0);
-            let before: Vec<DateTime<Utc>> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
+            let before: Vec<Timestamp> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
             assert_eq!(
                 zone("0 6 * * *", Some("UTC"), Tz::UTC, end, &before),
-                Some(Europe::London)
+                Some(named("Europe/London"))
             );
         }
 
         #[test]
         fn a_utc_alias_is_weighed_like_utc() {
             let end = utc(2026, 10, 27, 6, 0);
-            let before: Vec<DateTime<Utc>> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
+            let before: Vec<Timestamp> = (20..=24).map(|d| utc(2026, 10, d, 5, 0)).collect();
             assert_eq!(
                 zone("0 6 * * *", Some("Etc/UTC"), Tz::UTC, end, &before),
-                Some(Europe::London)
+                Some(named("Europe/London"))
             );
         }
 
@@ -888,8 +909,8 @@ mod tests {
         fn the_full_list_skips_antarctic_stations() {
             let end = utc(2026, 11, 30, 2, 0);
             assert_eq!(
-                zone("0 9 * * *", Some("UTC"), TORONTO, end, &[]),
-                Some(Asia::Bangkok)
+                zone("0 9 * * *", Some("UTC"), toronto(), end, &[]),
+                Some(named("Asia/Bangkok"))
             );
         }
 
@@ -898,8 +919,8 @@ mod tests {
             let end = utc(2026, 11, 30, 11, 0);
             let extra = [utc(2026, 11, 30, 5, 0)];
             assert_eq!(
-                zone("0 */6 * * *", Some("UTC"), TORONTO, end, &extra),
-                Some(TORONTO)
+                zone("0 */6 * * *", Some("UTC"), toronto(), end, &extra),
+                Some(toronto())
             );
         }
 
@@ -909,7 +930,7 @@ mod tests {
             let extra = [utc(2026, 11, 30, 5, 0)];
             assert_eq!(
                 zone("0 */6 * * *", Some("UTC"), Tz::UTC, end, &extra),
-                Some(America::New_York)
+                Some(named("America/New_York"))
             );
         }
 
@@ -917,8 +938,8 @@ mod tests {
         fn an_uncommon_zone_is_found_in_the_full_list() {
             let end = utc(2026, 11, 30, 3, 15);
             assert_eq!(
-                zone("0 9 * * *", Some("UTC"), TORONTO, end, &[]),
-                Some(Asia::Kathmandu)
+                zone("0 9 * * *", Some("UTC"), toronto(), end, &[]),
+                Some(named("Asia/Kathmandu"))
             );
         }
 
@@ -935,12 +956,12 @@ mod tests {
             for (expr, start, end) in cases {
                 assert_eq!(
                     zone(expr, Some("America/Toronto"), Tz::UTC, end, &[start]),
-                    Some(TORONTO),
+                    Some(toronto()),
                     "{expr} {start} → {end}"
                 );
                 assert_eq!(
-                    zone(expr, Some("UTC"), TORONTO, end, &[start]),
-                    Some(TORONTO),
+                    zone(expr, Some("UTC"), toronto(), end, &[start]),
+                    Some(toronto()),
                     "{expr} {start} → {end}, reported UTC"
                 );
             }
@@ -961,7 +982,7 @@ mod tests {
                         end,
                         &[start]
                     ),
-                    Some(TORONTO),
+                    Some(toronto()),
                     "{start} → {end}"
                 );
             }
@@ -973,11 +994,11 @@ mod tests {
             let (start, end) = (utc(2026, 11, 30, 10, 0), utc(2026, 11, 30, 11, 0));
             assert_eq!(
                 zone("0 6 * * *", Some("America/Toronto"), Tz::UTC, end, &[start]),
-                Some(TORONTO)
+                Some(toronto())
             );
             assert_eq!(
                 zone("0 6 * * *", Some("UTC"), Tz::UTC, end, &[start]),
-                Some(America::New_York)
+                Some(named("America/New_York"))
             );
         }
 
@@ -986,7 +1007,7 @@ mod tests {
             let end = utc(2026, 11, 30, 21, 30);
             assert_eq!(
                 zone("30 13 * * *", Some("Asia/Tokyo"), Tz::UTC, end, &[]),
-                Some(America::Los_Angeles)
+                Some(named("America/Los_Angeles"))
             );
         }
 
@@ -1001,14 +1022,14 @@ mod tests {
                     end,
                     &[]
                 ),
-                Some(TORONTO)
+                Some(toronto())
             );
         }
 
         #[test]
         fn nothing_seen_keeps_the_reported_zone_or_utc() {
-            let none = |r| running_zone("0 6 * * *", r, TORONTO, None, &[]);
-            assert_eq!(none(Some("Asia/Tokyo")), Some(Asia::Tokyo));
+            let none = |r| running_zone("0 6 * * *", r, toronto(), None, &[]);
+            assert_eq!(none(Some("Asia/Tokyo")), Some(named("Asia/Tokyo")));
             assert_eq!(none(None), Some(Tz::UTC));
             assert_eq!(none(Some("nowhere")), Some(Tz::UTC));
         }
@@ -1016,13 +1037,13 @@ mod tests {
         #[test]
         fn no_zone_fits_a_time_off_the_schedule() {
             let end = utc(2026, 11, 30, 6, 7);
-            assert_eq!(zone("0 6 * * *", Some("UTC"), TORONTO, end, &[]), None);
+            assert_eq!(zone("0 6 * * *", Some("UTC"), toronto(), end, &[]), None);
         }
 
         #[test]
         fn a_cron_that_does_not_parse_fits_no_zone() {
             let end = utc(2026, 11, 30, 6, 0);
-            assert_eq!(zone("not cron", Some("UTC"), TORONTO, end, &[]), None);
+            assert_eq!(zone("not cron", Some("UTC"), toronto(), end, &[]), None);
         }
 
         fn details(v: serde_json::Value) -> crate::airflow::types::DagDetails {
@@ -1053,7 +1074,7 @@ mod tests {
                 "next_dagrun_data_interval_end": "2026-11-30T21:30:00+00:00",
             }));
             assert_eq!(
-                dag_zone(&d, TORONTO, &[]).as_deref(),
+                dag_zone(&d, toronto(), &[]).as_deref(),
                 Some("America/Los_Angeles")
             );
         }
@@ -1073,7 +1094,12 @@ mod tests {
                 "2026-03-07T21:30:00+00:00",
             )];
             assert_eq!(
-                dag_zone(&d, America::Phoenix, &runs.iter().collect::<Vec<_>>()).as_deref(),
+                dag_zone(
+                    &d,
+                    named("America/Phoenix"),
+                    &runs.iter().collect::<Vec<_>>()
+                )
+                .as_deref(),
                 Some("America/Los_Angeles")
             );
         }
@@ -1086,7 +1112,7 @@ mod tests {
                 "next_dagrun_data_interval_start": "2026-11-29T06:00:00+00:00",
                 "next_dagrun_data_interval_end": "2026-11-30T06:07:00+00:00",
             }));
-            assert_eq!(dag_zone(&d, TORONTO, &[]), None);
+            assert_eq!(dag_zone(&d, toronto(), &[]), None);
         }
 
         #[test]
@@ -1098,9 +1124,9 @@ mod tests {
                 "timezone": "Asia/Tokyo", "schedule_interval": every.clone(),
                 "next_dagrun_data_interval_end": "2026-11-30T06:07:00+00:00",
             }));
-            assert_eq!(dag_zone(&d, TORONTO, &[]).as_deref(), Some("Asia/Tokyo"));
+            assert_eq!(dag_zone(&d, toronto(), &[]).as_deref(), Some("Asia/Tokyo"));
             let d = details(serde_json::json!({"schedule_interval": every}));
-            assert_eq!(dag_zone(&d, TORONTO, &[]).as_deref(), Some("UTC"));
+            assert_eq!(dag_zone(&d, toronto(), &[]).as_deref(), Some("UTC"));
         }
     }
 }

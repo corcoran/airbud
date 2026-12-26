@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::logic::format::schedule_short;
@@ -25,10 +26,10 @@ pub const SCHEDULE_WIDTH: usize = 7;
 /// One screenful of the timeline. Cell `i` covers `start + i * cell` up to the next cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
-    pub start: DateTime<Utc>,
+    pub start: Timestamp,
     pub cell_minutes: i64,
     pub cols: usize,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,23 +46,22 @@ pub enum Cell {
 }
 
 impl Frame {
-    pub fn end(&self) -> DateTime<Utc> {
-        self.start + Duration::minutes(self.cell_minutes * self.cols as i64)
+    pub fn end(&self) -> Timestamp {
+        self.start + SignedDuration::from_mins(self.cell_minutes * self.cols as i64)
     }
 
-    pub fn cell_start(&self, i: usize) -> DateTime<Utc> {
-        self.start + Duration::minutes(self.cell_minutes * i as i64)
+    pub fn cell_start(&self, i: usize) -> Timestamp {
+        self.start + SignedDuration::from_mins(self.cell_minutes * i as i64)
     }
 
     /// The cell `t` falls in, which may lie outside `0..cols`.
-    fn index(&self, t: DateTime<Utc>) -> i64 {
-        (t - self.start)
-            .num_milliseconds()
-            .div_euclid(self.cell_minutes.max(1) * 60_000)
+    fn index(&self, t: Timestamp) -> i64 {
+        let cell = i128::from(self.cell_minutes.max(1)) * 60_000;
+        (t - self.start).as_millis().div_euclid(cell) as i64
     }
 
     /// The cell `t` falls in, if it is on screen.
-    pub fn col_of(&self, t: DateTime<Utc>) -> Option<usize> {
+    pub fn col_of(&self, t: Timestamp) -> Option<usize> {
         usize::try_from(self.index(t))
             .ok()
             .filter(|i| *i < self.cols)
@@ -103,7 +103,7 @@ pub fn row_cells(
         };
         let first = frame.index(start);
         // An end on a cell edge belongs to the cell before it
-        let last = frame.index(end - Duration::nanoseconds(1)).max(first);
+        let last = frame.index(end - SignedDuration::from_nanos(1)).max(first);
         for i in frame.span(first, last) {
             if rank(&cell) > rank(&cells[i]) {
                 cells[i] = cell.clone();
@@ -146,7 +146,7 @@ fn rank(cell: &Cell) -> u8 {
 /// are `Expected` for a scheduled DAG.
 fn band_cells(frame: &Frame, schedule: &Schedule, runs: &[DagRun]) -> Vec<Cell> {
     let scheduled = matches!(schedule, Schedule::Cron { .. } | Schedule::Every(_));
-    let cell_len = Duration::minutes(frame.cell_minutes);
+    let cell_len = SignedDuration::from_mins(frame.cell_minutes);
     let now_col = frame.col_of(frame.now);
     let mut cells: Vec<Cell> = (0..frame.cols)
         .map(|i| {
@@ -230,25 +230,22 @@ pub fn step_zoom(cell_minutes: i64, direction: i32) -> i64 {
 }
 
 /// Midnight of the day `now` falls on in `tz`, as an instant.
-pub fn midnight(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
-    day_start(now.with_timezone(&tz).date_naive(), tz)
+pub fn midnight(now: Timestamp, tz: Tz) -> Timestamp {
+    day_start(tz.day(now), tz)
 }
 
 /// When `day` starts in `tz`. A zone that skips midnight starts its day at
 /// the first time after the gap.
-pub fn day_start(day: NaiveDate, tz: Tz) -> DateTime<Utc> {
-    let start = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    tz.from_local_datetime(&start)
-        .earliest()
-        .or_else(|| {
-            tz.from_local_datetime(&(start + Duration::hours(1)))
-                .earliest()
-        })
-        .map_or_else(|| Utc.from_utc_datetime(&start), |t| t.with_timezone(&Utc))
+pub fn day_start(day: Date, tz: Tz) -> Timestamp {
+    let start = day.at(0, 0, 0, 0);
+    tz.earliest(start)
+        .or_else(|| tz.earliest(start + SignedDuration::from_hours(1)))
+        .or_else(|| Tz::UTC.earliest(start))
+        .unwrap_or_default()
 }
 
 /// The run Enter opens: the one that covers `now`, else the latest started.
-pub fn run_to_open(runs: &[DagRun], now: DateTime<Utc>) -> Option<&DagRun> {
+pub fn run_to_open(runs: &[DagRun], now: Timestamp) -> Option<&DagRun> {
     let covers = |r: &&DagRun| {
         r.start_date.is_some_and(|s| s <= now)
             && match r.state {
@@ -387,12 +384,13 @@ pub fn build_rows(
 mod tests {
     use super::*;
     use crate::airflow::types::ScheduleInterval;
+    use crate::logic::zone::{date, instant};
 
-    fn utc(h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 28, h, m, 0).unwrap()
+    fn utc(h: u32, m: u32) -> Timestamp {
+        instant(2026, 11, 28, h, m, 0)
     }
 
-    fn frame(now: DateTime<Utc>) -> Frame {
+    fn frame(now: Timestamp) -> Frame {
         Frame {
             start: utc(0, 0),
             cell_minutes: 15,
@@ -551,7 +549,7 @@ mod tests {
 
     #[test]
     fn fixed_interval_expectations_follow_the_latest_run() {
-        let every = Schedule::Every(Duration::hours(6));
+        let every = Schedule::Every(SignedDuration::from_hours(6));
         let runs = [run(
             "a",
             "success",
@@ -587,7 +585,7 @@ mod tests {
     #[test]
     fn no_now_mark_when_now_is_off_screen() {
         let cells = row_cells(
-            &frame(utc(23, 0) + Duration::days(1)),
+            &frame(utc(23, 0) + SignedDuration::from_hours(24)),
             &Schedule::Manual,
             &[],
             None,
@@ -673,15 +671,24 @@ mod tests {
         let now = utc(9, 10);
         assert_eq!(midnight(now, Tz::UTC), utc(0, 0));
         let toronto = midnight(now, "America/Toronto".parse().unwrap());
-        assert_eq!(
-            toronto,
-            Utc.with_ymd_and_hms(2026, 11, 28, 5, 0, 0).unwrap()
-        );
+        assert_eq!(toronto, instant(2026, 11, 28, 5, 0, 0));
         // 02:00 UTC is still the evening before in Toronto
         assert_eq!(
             midnight(utc(2, 0), "America/Toronto".parse().unwrap()),
-            Utc.with_ymd_and_hms(2026, 11, 27, 5, 0, 0).unwrap()
+            instant(2026, 11, 27, 5, 0, 0)
         );
+    }
+
+    #[test]
+    fn a_day_starts_after_a_skipped_midnight_and_at_the_first_of_two() {
+        let start = |y, m, d, tz: &str| {
+            let day = date(y, m, d);
+            day_start(day, tz.parse().unwrap())
+        };
+        let utc = |y, m, d, h| instant(y, m, d, h, 0, 0);
+        // The clock went from 23:59 to 01:00, then on another day from 00:59 back to 00:00
+        assert_eq!(start(2018, 11, 4, "America/Sao_Paulo"), utc(2018, 11, 4, 3));
+        assert_eq!(start(2018, 11, 4, "America/Havana"), utc(2018, 11, 4, 4));
     }
 
     #[test]
@@ -964,21 +971,16 @@ mod tests {
     fn week_and_today_share_one_order() {
         use crate::logic::week::{Inputs, build_week_rows};
         let dags = mixed();
-        let days: Vec<chrono::NaiveDate> = (0..7)
-            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+        let days: Vec<jiff::civil::Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Known("UTC".to_string());
-        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let counts = |_: &str, _: jiff::civil::Date| None;
         let inp = Inputs {
             days: &days,
             tz: Tz::UTC,
             now: utc(9, 10),
             late_after_minutes: 10,
-            covered: &[(
-                Utc.with_ymd_and_hms(2026, 11, 22, 0, 0, 0).unwrap(),
-                utc(9, 10),
-            )],
+            covered: &[(instant(2026, 11, 22, 0, 0, 0), utc(9, 10))],
             zone: &zone,
             runs: &runs,
             counts: &counts,
@@ -1007,19 +1009,17 @@ mod tests {
             ("twice", Some("0 7,19 * * *"), false),
             ("daily", Some("30 6 * * *"), false),
         ]);
-        let days: Vec<chrono::NaiveDate> = (0..7)
-            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+        let days: Vec<jiff::civil::Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Known("UTC".to_string());
-        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let counts = |_: &str, _: jiff::civil::Date| None;
         let week_at = |now| {
             let inp = Inputs {
                 days: &days,
                 tz: Tz::UTC,
                 now,
                 late_after_minutes: 10,
-                covered: &[(Utc.with_ymd_and_hms(2026, 11, 22, 0, 0, 0).unwrap(), now)],
+                covered: &[(instant(2026, 11, 22, 0, 0, 0), now)],
                 zone: &zone,
                 runs: &runs,
                 counts: &counts,
@@ -1105,12 +1105,10 @@ mod tests {
             ("six", Some("0 6 * * *"), false),
             ("five", Some("0 5 * * *"), false),
         ]);
-        let days: Vec<chrono::NaiveDate> = (0..7)
-            .map(|i| chrono::NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+        let days: Vec<jiff::civil::Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::new();
         let zone = |_: &str| Zone::Loading;
-        let counts = |_: &str, _: chrono::NaiveDate| None;
+        let counts = |_: &str, _: jiff::civil::Date| None;
         let inp = Inputs {
             days: &days,
             tz: Tz::UTC,

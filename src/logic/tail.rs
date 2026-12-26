@@ -1,6 +1,6 @@
 //! The instance's `tail_command`: its placeholders, and the values the open task fills in.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::client::TiKey;
 
@@ -81,7 +81,8 @@ impl Field {
             Field::Start => v
                 .start
                 .ok_or(FillError::Missing("start"))?
-                .to_rfc3339_opts(SecondsFormat::Secs, true),
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
             Field::Environment => v.environment.to_string(),
             Field::Region => v.region.to_string(),
         })
@@ -106,7 +107,7 @@ pub struct TailValues<'a> {
     pub map_index: i64,
     pub hostname: Option<&'a str>,
     pub log_path: &'a str,
-    pub start: Option<DateTime<Utc>>,
+    pub start: Option<Timestamp>,
     pub environment: &'a str,
     pub region: &'a str,
 }
@@ -235,7 +236,7 @@ pub fn default_log_path(key: &TiKey, try_number: u32, mwaa: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::logic::zone::instant;
 
     fn values() -> TailValues<'static> {
         TailValues {
@@ -246,7 +247,7 @@ mod tests {
             map_index: -1,
             hostname: Some("ip-10-0-0-1"),
             log_path: "dag_id=d/run_id=r/task_id=t/attempt=2.log",
-            start: Some(Utc.with_ymd_and_hms(2026, 12, 1, 20, 30, 5).unwrap()),
+            start: Some(instant(2026, 12, 1, 20, 30, 5)),
             environment: "env",
             region: "us-east-1",
         }

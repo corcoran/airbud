@@ -1,16 +1,17 @@
 //! When the splash shows, and how far it has moved.
 
-use chrono::{NaiveDate, TimeDelta};
+use jiff::SignedDuration;
+use jiff::civil::Date;
 
 use crate::config::ShowSplash;
 
 /// How long the art stays still.
-pub const HOLD: TimeDelta = TimeDelta::milliseconds(1500);
+pub const HOLD: SignedDuration = SignedDuration::from_millis(1500);
 /// How long the art takes to slide off the screen.
-pub const SCROLL: TimeDelta = TimeDelta::milliseconds(500);
+pub const SCROLL: SignedDuration = SignedDuration::from_millis(500);
 
 /// Whether the splash shows today, given the day it last showed.
-pub fn should_show(mode: ShowSplash, last: Option<NaiveDate>, today: NaiveDate) -> bool {
+pub fn should_show(mode: ShowSplash, last: Option<Date>, today: Date) -> bool {
     match mode {
         ShowSplash::Always => true,
         ShowSplash::FirstOfDay => last != Some(today),
@@ -20,12 +21,12 @@ pub fn should_show(mode: ShowSplash, last: Option<NaiveDate>, today: NaiveDate) 
 
 /// 0.0 while the art holds still (and for a negative time), 0.0 to 1.0 while it
 /// slides, and `None` once it has gone.
-pub fn progress(elapsed: TimeDelta) -> Option<f64> {
+pub fn progress(elapsed: SignedDuration) -> Option<f64> {
     if elapsed >= HOLD + SCROLL {
         return None;
     }
-    let sliding = (elapsed - HOLD).max(TimeDelta::zero());
-    Some(sliding.num_milliseconds() as f64 / SCROLL.num_milliseconds() as f64)
+    let sliding = (elapsed - HOLD).max(SignedDuration::ZERO);
+    Some(sliding.as_millis() as f64 / SCROLL.as_millis() as f64)
 }
 
 /// Rows the sheet has moved down, at most `height`.
@@ -36,9 +37,10 @@ pub fn drop_rows(progress: f64, height: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logic::zone::date;
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+    fn day(d: u32) -> Date {
+        date(2026, 12, d)
     }
 
     #[test]
@@ -53,7 +55,7 @@ mod tests {
 
     #[test]
     fn progress_holds_then_scrolls() {
-        let ms = TimeDelta::milliseconds;
+        let ms = SignedDuration::from_millis;
         assert_eq!(progress(ms(0)), Some(0.0));
         assert_eq!(progress(ms(1400)), Some(0.0));
         assert_eq!(progress(ms(1500)), Some(0.0));

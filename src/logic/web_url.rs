@@ -101,7 +101,7 @@ mod tests {
             "/connection/list/"
         );
         let today = Screen::Today {
-            start: chrono::DateTime::UNIX_EPOCH,
+            start: jiff::Timestamp::UNIX_EPOCH,
             cell_minutes: 30,
             scroll_row: 0,
         };

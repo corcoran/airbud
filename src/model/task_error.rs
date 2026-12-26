@@ -1,8 +1,8 @@
 //! The DAG view's error box: which instance and try it is about, what is known of
 //! its log, and when to ask for it.
 
-use chrono::{DateTime, Duration, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::airflow::client::TiKey;
 use crate::airflow::types::{RunState, TaskInstance, TiState};
@@ -12,7 +12,7 @@ use crate::model::{GridCursor, Model, Screen, TiId};
 use crate::services::instance::Request;
 
 /// The cursor must stay on one error this long before its log is asked for.
-pub const ERROR_REST: Duration = Duration::milliseconds(300);
+pub const ERROR_REST: SignedDuration = SignedDuration::from_millis(300);
 
 /// What the box's title names besides the try.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub struct ErrorRest {
     pub id: (TiId, u32),
     /// The display zone when it started. A switch with `z` starts a new rest.
     pub tz: Tz,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     pub sent: bool,
 }
 
@@ -220,7 +220,7 @@ pub mod testing {
         ResponseBody::TaskError {
             key: key(task),
             try_number,
-            tz: chrono_tz::Tz::UTC,
+            tz: crate::logic::zone::Tz::UTC,
             text,
         }
     }
@@ -289,6 +289,7 @@ mod tests {
     use crate::airflow::client::ClientError;
     use crate::handlers::responses::apply;
     use crate::logic::task_error::ErrorText;
+    use crate::logic::zone::named;
     use crate::services::instance::{Request, RequestKey, Response, ResponseBody};
     use crate::ui::testing::{details_model, details_model_for, ti};
     use crossterm::event::KeyCode;
@@ -383,10 +384,10 @@ mod tests {
         sent(&mut m);
         m.tick();
         assert!(asked(&mut m).is_empty());
-        m.now += chrono::Duration::milliseconds(299);
+        m.now += jiff::SignedDuration::from_millis(299);
         m.tick();
         assert!(asked(&mut m).is_empty());
-        m.now += chrono::Duration::milliseconds(1);
+        m.now += jiff::SignedDuration::from_millis(1);
         m.tick();
         let asked_now = asked(&mut m);
         let [
@@ -398,7 +399,7 @@ mod tests {
             panic!("{asked_now:?}")
         };
         assert_eq!((key.task_id.as_str(), *try_number), ("plain", 1));
-        m.now += chrono::Duration::seconds(5);
+        m.now += jiff::SignedDuration::from_secs(5);
         m.tick();
         assert!(asked(&mut m).is_empty());
     }
@@ -472,7 +473,7 @@ mod tests {
             &mut m,
             task_error_body("plain", 1, found("ValueError: boom")),
         );
-        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        m.tz = named("Asia/Tokyo");
         let t = m.error_target().unwrap();
         assert_eq!(
             m.error_text(&t),
@@ -484,7 +485,7 @@ mod tests {
         let [Request::LoadTaskError { tz, .. }] = again.as_slice() else {
             panic!("{again:?}")
         };
-        assert_eq!(*tz, chrono_tz::Tz::Asia__Tokyo);
+        assert_eq!(*tz, named("Asia/Tokyo"));
     }
 
     #[test]
@@ -493,7 +494,7 @@ mod tests {
         on_plain(&mut m);
         rest(&mut m);
         asked(&mut m);
-        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        m.tz = named("Asia/Tokyo");
         rest(&mut m);
         assert!(asked(&mut m).is_empty(), "the first answer is on its way");
         feed(

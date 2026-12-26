@@ -1,4 +1,5 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use crate::airflow::client::TiKey;
 use crate::logic::dag_list::ListFilter;
@@ -63,7 +64,7 @@ pub enum Screen {
     /// Every DAG on one time axis. The runs are `InstanceState::today`.
     Today {
         /// Left edge of the timeline.
-        start: DateTime<Utc>,
+        start: Timestamp,
         cell_minutes: i64,
         /// The row under the cursor, counting from the top.
         scroll_row: usize,
@@ -72,7 +73,7 @@ pub enum Screen {
     /// `Model::week_day_count`. The runs are `InstanceState::week`.
     Week {
         /// The last day shown, in the display zone. Never after today.
-        end_day: NaiveDate,
+        end_day: Date,
         /// The day under the cursor, in days back from `end_day`. Past the
         /// oldest day shown it is drawn on the oldest; see `Model::week_col`.
         back: usize,
@@ -169,7 +170,7 @@ impl Nav {
                     filter: ListFilter::default(),
                 }],
                 vec![Screen::Today {
-                    start: DateTime::UNIX_EPOCH,
+                    start: jiff::Timestamp::UNIX_EPOCH,
                     cell_minutes: 60,
                     scroll_row: 0,
                 }],
@@ -177,7 +178,7 @@ impl Nav {
                 vec![Screen::Connections { selected: 0 }],
             ],
             parked: Screen::Week {
-                end_day: NaiveDate::default(),
+                end_day: Date::default(),
                 back: 0,
                 scroll_row: 0,
             },
@@ -240,7 +241,7 @@ impl Nav {
     }
 
     /// Start and zoom of Today, wherever it is, once the schedule is placed.
-    pub fn today_window(&self) -> Option<(DateTime<Utc>, i64)> {
+    pub fn today_window(&self) -> Option<(Timestamp, i64)> {
         if !self.schedule_placed {
             return None;
         }

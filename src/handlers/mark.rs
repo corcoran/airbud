@@ -27,10 +27,10 @@ const NOT_LOADED: &str = "This run's tasks haven't loaded yet. Try again in a mo
 const PICK_RUN_OR_TASK: &str = "Pick a run or a task first.";
 
 /// The run's logical date as `MM-DD HH:MM` in the display zone, or its id.
-fn label_of(run: &DagRun, tz: chrono_tz::Tz) -> String {
+fn label_of(run: &DagRun, tz: crate::logic::zone::Tz) -> String {
     run_time(run).map_or_else(
         || run.dag_run_id.clone(),
-        |at| at.with_timezone(&tz).format("%m-%d %H:%M").to_string(),
+        |at| tz.at(at).strftime("%m-%d %H:%M").to_string(),
     )
 }
 

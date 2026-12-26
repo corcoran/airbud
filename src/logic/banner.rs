@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 
 use crate::airflow::client::ClientError;
 use crate::airflow::v1::REQUEST_TIMEOUT;
@@ -22,7 +22,7 @@ pub struct Target<'a> {
 pub fn refresh_banner(
     error: &ClientError,
     target: &Target,
-    last_refreshed: Option<DateTime<Utc>>,
+    last_refreshed: Option<Timestamp>,
     tz: Tz,
 ) -> String {
     if let ClientError::Login(_) = error {
@@ -141,7 +141,7 @@ pub fn short_phrase(error: &ClientError) -> String {
 mod tests {
     use super::*;
     use crate::airflow::client::LoginError;
-    use chrono::TimeZone;
+    use crate::logic::zone::{instant, named};
 
     const T: Target = Target {
         host: "h:1",
@@ -231,8 +231,8 @@ mod tests {
         );
     }
 
-    fn at() -> Option<DateTime<Utc>> {
-        Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap())
+    fn at() -> Option<Timestamp> {
+        Some(instant(2026, 11, 28, 10, 42, 0))
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn time_is_in_the_display_zone() {
-        let text = refresh_banner(&ClientError::Unauthorized, &T, at(), Tz::Europe__Berlin);
+        let text = refresh_banner(&ClientError::Unauthorized, &T, at(), named("Europe/Berlin"));
         assert!(text.ends_with("The data is from 11:42."), "{text}");
     }
 

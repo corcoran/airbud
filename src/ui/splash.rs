@@ -69,14 +69,14 @@ mod tests {
     use crate::config::Config;
     use crate::logic::ansi_art::parse_at;
     use crate::logic::splash::{HOLD, SCROLL};
+    use crate::logic::zone::Tz;
     use crate::ui::testing::render_to_buffer;
-    use chrono::TimeDelta;
-    use chrono_tz::Tz;
+    use jiff::SignedDuration;
     use ratatui::buffer::Buffer;
 
     const BLACK: Color = Color::Indexed(16);
 
-    fn model(elapsed: Option<TimeDelta>) -> Model {
+    fn model(elapsed: Option<SignedDuration>) -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let mut m = Model::from_config(&Config::from_yaml(yaml, &|_| None).unwrap(), Tz::UTC);
         m.ui.splash = elapsed.map(|e| m.now - e);
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_tiny_terminal_does_not_panic() {
-        for elapsed in [TimeDelta::zero(), HOLD + SCROLL / 2] {
+        for elapsed in [SignedDuration::ZERO, HOLD + SCROLL / 2] {
             let b = render_app(10, 4, &model(Some(elapsed)));
             assert!(row_black(&b, 3));
         }

@@ -348,7 +348,7 @@ mod tests {
     fn model() -> Model {
         let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: other\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         for i in &mut m.instances {
             i.last_refreshed = Some(m.now);
         }

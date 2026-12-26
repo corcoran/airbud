@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::airflow::types::{
@@ -163,7 +163,7 @@ pub struct DagContext<'a> {
     pub mwaa: bool,
     pub tz: Tz,
     pub zone: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     pub web_url: Option<&'a str>,
     pub local_root: Option<&'a str>,
     pub remote_root: Option<&'a str>,
@@ -287,7 +287,7 @@ pub struct FileContext<'a> {
     pub mwaa: bool,
     pub tz: Tz,
     pub zone: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     pub local_root: Option<&'a str>,
     pub remote_root: Option<&'a str>,
     /// The file's local path, home written `~`. `None` without a local copy.
@@ -423,7 +423,7 @@ struct Header<'a> {
     version: &'a Part<String>,
     tz: Tz,
     zone: &'a str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     local_root: Option<&'a str>,
     remote_root: Option<&'a str>,
 }
@@ -1178,8 +1178,8 @@ fn upstream_tasks(name: &str, reason: &str) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-fn so_far(start: DateTime<Utc>, now: DateTime<Utc>, usual: Option<f64>) -> String {
-    let secs = (now - start).num_seconds() as f64;
+fn so_far(start: Timestamp, now: Timestamp, usual: Option<f64>) -> String {
+    let secs = (now - start).as_secs() as f64;
     match usual {
         Some(usual) => format!(
             "{} so far (usual {})",
@@ -1360,8 +1360,8 @@ fn failed(what: &str, reason: &str) -> String {
     format!("{what}: couldn't load ({reason})")
 }
 
-fn stamp(at: DateTime<Utc>, tz: Tz) -> String {
-    at.with_timezone(&tz).format("%m-%d %H:%M").to_string()
+fn stamp(at: Timestamp, tz: Tz) -> String {
+    tz.at(at).strftime("%m-%d %H:%M").to_string()
 }
 
 /// The time the screen shows the run at, from [`run_time`].
@@ -1383,7 +1383,7 @@ fn finished(run: &DagRun) -> bool {
 
 fn took(run: &DagRun) -> Option<f64> {
     let (start, end) = (run.start_date?, run.end_date?);
-    Some((end - start).num_milliseconds() as f64 / 1000.0)
+    Some((end - start).as_millis() as f64 / 1000.0)
 }
 
 fn finished_durations(runs: &[DagRun]) -> Vec<f64> {
@@ -1464,9 +1464,10 @@ fn floor_boundary(text: &str, mut at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::logic::zone::{instant, named};
     use std::collections::HashMap;
 
-    use chrono::{Duration, TimeZone};
+    use jiff::SignedDuration;
     use serde_json::json;
 
     use super::*;
@@ -1481,21 +1482,20 @@ mod tests {
         "[2026-11-29T04:23:03.807+0000] {taskinstance.py:3310} ERROR - Task failed with exception";
     const DUPLICATE: &str = "ValueError: duplicate key value violates unique constraint";
 
-    fn utc(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, day, hour, minute, 0)
-            .unwrap()
+    fn utc(day: u32, hour: u32, minute: u32) -> Timestamp {
+        instant(2026, 11, day, hour, minute, 0)
     }
 
     /// A scheduled run whose data interval ends, and which starts, at `start`.
-    fn run(id: &str, state: RunState, start: DateTime<Utc>, took_minutes: Option<i64>) -> DagRun {
+    fn run(id: &str, state: RunState, start: Timestamp, took_minutes: Option<i64>) -> DagRun {
         DagRun {
             dag_id: "reports_ingest".into(),
             dag_run_id: id.into(),
-            logical_date: Some(start - Duration::days(1)),
-            data_interval_start: Some(start - Duration::days(1)),
+            logical_date: Some(start - SignedDuration::from_hours(24)),
+            data_interval_start: Some(start - SignedDuration::from_hours(24)),
             data_interval_end: Some(start),
             start_date: Some(start),
-            end_date: took_minutes.map(|m| start + Duration::minutes(m)),
+            end_date: took_minutes.map(|m| start + SignedDuration::from_mins(m)),
             state,
             run_type: "scheduled".into(),
             external_trigger: Some(false),
@@ -1538,7 +1538,7 @@ mod tests {
         .unwrap()
     }
 
-    fn event(name: &str, task: Option<&str>, owner: Option<&str>, when: DateTime<Utc>) -> EventLog {
+    fn event(name: &str, task: Option<&str>, owner: Option<&str>, when: Timestamp) -> EventLog {
         EventLog {
             when: Some(when),
             task_id: task.map(str::to_string),
@@ -1970,7 +1970,7 @@ mod tests {
     /// data interval ends at `end`, with `runs`, shown in `display`.
     fn fired_schedule_line(
         reported: Option<&str>,
-        end: DateTime<Utc>,
+        end: Timestamp,
         runs: Vec<DagRun>,
         display: Tz,
     ) -> String {
@@ -1980,7 +1980,7 @@ mod tests {
             "fileloc": "/opt/airflow/dags/reports_ingest.py", "file_token": "t",
             "schedule_interval": {"__type": "CronExpression", "value": "0 9 * * *"},
             "timetable_description": "At 09:00", "timezone": reported,
-            "next_dagrun_data_interval_start": end - Duration::days(1),
+            "next_dagrun_data_interval_start": end - SignedDuration::from_hours(24),
             "next_dagrun_data_interval_end": end,
         }))
         .unwrap();
@@ -2036,7 +2036,7 @@ mod tests {
         let end = utc(30, 16, 0);
         let october: Vec<DagRun> = (20..23)
             .map(|day| {
-                let at = Utc.with_ymd_and_hms(2026, 10, day, 16, 0, 0).unwrap();
+                let at = instant(2026, 10, day, 16, 0, 0);
                 run(&format!("o{day}"), RunState::Success, at, Some(5))
             })
             .collect();
@@ -2050,7 +2050,7 @@ mod tests {
             phoenix
         );
         assert_eq!(
-            fired_schedule_line(Some("UTC"), end, vec![], chrono_tz::America::Phoenix),
+            fired_schedule_line(Some("UTC"), end, vec![], named("America/Phoenix")),
             phoenix
         );
     }
@@ -2336,12 +2336,12 @@ mod tests {
 
     /// Runs newest first, one an hour going back from 12-01 07:00.
     fn hourly(states: &[(RunState, i64)]) -> Vec<DagRun> {
-        let newest = Utc.with_ymd_and_hms(2026, 12, 1, 7, 0, 0).unwrap();
+        let newest = instant(2026, 12, 1, 7, 0, 0);
         states
             .iter()
             .enumerate()
             .map(|(i, (state, minutes))| {
-                let start = newest - Duration::hours(i as i64);
+                let start = newest - SignedDuration::from_hours(i as i64);
                 run(&format!("h{i}"), state.clone(), start, Some(*minutes))
             })
             .collect()
@@ -2379,13 +2379,13 @@ mod tests {
 
     #[test]
     fn a_manual_run_is_labelled_when_it_was_triggered() {
-        let at = Utc.with_ymd_and_hms(2026, 11, 25, 14, 0, 0).unwrap();
+        let at = instant(2026, 11, 25, 14, 0, 0);
         let mut manual = run("m", RunState::Success, at, Some(1));
         manual.run_type = "manual".into();
         manual.logical_date = Some(at);
         // Airflow gives a manual run the last finished interval
-        manual.data_interval_start = Some(Utc.with_ymd_and_hms(2026, 10, 2, 10, 0, 0).unwrap());
-        manual.data_interval_end = Some(Utc.with_ymd_and_hms(2026, 11, 2, 10, 0, 0).unwrap());
+        manual.data_interval_start = Some(instant(2026, 10, 2, 10, 0, 0));
+        manual.data_interval_end = Some(instant(2026, 11, 2, 10, 0, 0));
         let out = text(&runs_bundle(vec![manual]));
         assert_eq!(
             table_rows(&out),
@@ -2936,7 +2936,7 @@ mod tests {
             import_error: &error,
             instance: "demo",
             mwaa: false,
-            tz: chrono_tz::UTC,
+            tz: Tz::UTC,
             zone: "UTC",
             now: utc(30, 9, 0),
             local_root: local_file.map(|_| "~/dags"),
@@ -2998,7 +2998,7 @@ mod tests {
             import_error: &error,
             instance: "demo",
             mwaa: false,
-            tz: chrono_tz::UTC,
+            tz: Tz::UTC,
             zone: "UTC",
             now: utc(30, 9, 0),
             local_root: None,
@@ -3307,7 +3307,7 @@ mod tests {
             import_error: &error,
             instance: "demo",
             mwaa: false,
-            tz: chrono_tz::UTC,
+            tz: Tz::UTC,
             zone: "UTC",
             now: utc(30, 9, 0),
             local_root: None,
@@ -3379,7 +3379,7 @@ mod tests {
             import_error: &error,
             instance: "demo",
             mwaa: false,
-            tz: chrono_tz::UTC,
+            tz: Tz::UTC,
             zone: "UTC",
             now: utc(30, 9, 0),
             local_root: None,

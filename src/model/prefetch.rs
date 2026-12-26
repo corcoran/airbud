@@ -2,7 +2,7 @@
 //! connections once its DAG list is in, and the DAG under a resting cursor.
 //! They all go out with `send_background`, behind anything on screen.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::logic::today;
 use crate::logic::week::{day_bounds, week_days};
@@ -10,20 +10,20 @@ use crate::model::{Model, Screen};
 use crate::services::instance::Request;
 
 /// The cursor must stay on a DAG this long before its DAG view loads.
-const REST: Duration = Duration::milliseconds(300);
+const REST: SignedDuration = SignedDuration::from_millis(300);
 
 /// The DAG under the cursor and since when. Its loads go out once, after `REST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rest {
     pub dag_id: String,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     pub sent: bool,
 }
 
 impl Model {
     /// True when `at` is within `refresh_seconds` of now.
-    pub fn is_fresh(&self, at: Option<DateTime<Utc>>) -> bool {
-        at.is_some_and(|at| self.now - at < Duration::seconds(self.refresh_seconds))
+    pub fn is_fresh(&self, at: Option<Timestamp>) -> bool {
+        at.is_some_and(|at| self.now - at < SignedDuration::from_secs(self.refresh_seconds))
     }
 
     /// The DAG's details and newest runs arrived within `refresh_seconds`.
@@ -164,9 +164,9 @@ mod tests {
     use crate::airflow::types::{Dag, Variable};
     use crate::config::Config;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::instant;
     use crate::model::{Loaded, Tab, WorkerCommand};
     use crate::services::instance::{Response, ResponseBody};
-    use chrono::TimeZone;
 
     fn dag(id: &str) -> Dag {
         serde_json::from_value(serde_json::json!({
@@ -176,14 +176,14 @@ mod tests {
         .unwrap()
     }
 
-    fn at(s: i64) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 29, 9, 0, 0).unwrap() + Duration::seconds(s)
+    fn at(s: i64) -> Timestamp {
+        instant(2026, 11, 29, 9, 0, 0) + SignedDuration::from_secs(s)
     }
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = at(0);
         m.ui.width = 100;
         m
@@ -319,10 +319,10 @@ mod tests {
         let mut m = model();
         rested(&mut m);
         m.tick();
-        m.now = at(0) + Duration::milliseconds(200);
+        m.now = at(0) + SignedDuration::from_millis(200);
         m.tick();
         assert!(lanes(&mut m).is_empty(), "not rested yet");
-        m.now = at(0) + Duration::milliseconds(350);
+        m.now = at(0) + SignedDuration::from_millis(350);
         m.tick();
         let all = lanes(&mut m);
         assert!(all.iter().all(|(lane, _)| *lane == "background"), "{all:?}");
@@ -344,7 +344,7 @@ mod tests {
         }
         assert_eq!(m.selected_dag_id().as_deref(), Some("beta"));
         for step in 0..=10 {
-            m.now = at(0) + Duration::milliseconds(100 * step);
+            m.now = at(0) + SignedDuration::from_millis(100 * step);
             m.tick_rest();
         }
         let sent = lanes(&mut m);
@@ -359,7 +359,7 @@ mod tests {
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         );
         for step in 11..=20 {
-            m.now = at(0) + Duration::milliseconds(100 * step);
+            m.now = at(0) + SignedDuration::from_millis(100 * step);
             m.tick_rest();
         }
         let sent = background(&mut m);
@@ -421,7 +421,7 @@ mod tests {
             lanes(&mut m);
             let started = std::time::Instant::now();
             for step in 0..50 {
-                m.now = at(0) + Duration::milliseconds(100 * step);
+                m.now = at(0) + SignedDuration::from_millis(100 * step);
                 m.tick_rest();
             }
             let took = started.elapsed();
@@ -440,7 +440,7 @@ mod tests {
         let mut m = model();
         rested(&mut m);
         m.tick();
-        m.now = at(0) + Duration::milliseconds(200);
+        m.now = at(0) + SignedDuration::from_millis(200);
         m.tick();
         crate::handlers::keyboard::handle_key(
             &mut m,
@@ -451,10 +451,10 @@ mod tests {
         );
         lanes(&mut m);
         m.tick();
-        m.now = at(0) + Duration::milliseconds(450);
+        m.now = at(0) + SignedDuration::from_millis(450);
         m.tick();
         assert!(lanes(&mut m).is_empty(), "alpha was left before its rest");
-        m.now = at(0) + Duration::milliseconds(550);
+        m.now = at(0) + SignedDuration::from_millis(550);
         m.tick();
         let requests = background(&mut m);
         assert_eq!(requests.len(), 3);

@@ -91,8 +91,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::airflow::client::{
@@ -120,8 +121,8 @@ pub const SLOW_AFTER: Duration = Duration::from_secs(10);
 const MAX_BACKGROUND: usize = 2;
 const INACTIVE_REFRESH: Duration = Duration::from_secs(60);
 const EVENT_LOG_LIMIT: u32 = 100;
-const OVERLAP: chrono::Duration = chrono::Duration::seconds(60);
-const HISTORY_RETRY_AFTER: chrono::Duration = chrono::Duration::seconds(60);
+const OVERLAP: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+const HISTORY_RETRY_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
 const HISTORY_RETRIES_PER_REFRESH: usize = 10;
 /// Runs in the order Airflow made them, newest first. A scheduled run is made
 /// when its interval ends, so this finds it even when more manual runs than
@@ -141,7 +142,7 @@ pub enum Request {
     /// date is earlier than it. At most 100 come back whatever `limit` says.
     LoadRuns {
         dag_id: String,
-        before: Option<DateTime<Utc>>,
+        before: Option<Timestamp>,
         limit: u32,
     },
     /// Every task instance of the given runs in one bounded call.
@@ -182,24 +183,24 @@ pub enum Request {
     /// ended since then and what is still active; band DAGs are always
     /// fetched whole.
     LoadToday {
-        from: DateTime<Utc>,
-        to: Option<DateTime<Utc>>,
+        from: Timestamp,
+        to: Option<Timestamp>,
         band_dag_ids: Vec<String>,
         other_dag_ids: Vec<String>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
     },
     /// Every run of the given DAGs that started in `[from, to]`, for the Week
     /// tab. The DAG ids are always given: never a frequent DAG's.
     LoadWeekRuns {
         dag_ids: Vec<String>,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
+        from: Timestamp,
+        to: Timestamp,
     },
     /// The runs of the given DAGs that started or ended since `since`, and the
     /// queued ones, for the Week tab's refresh.
     LoadWeekChanges {
         dag_ids: Vec<String>,
-        since: DateTime<Utc>,
+        since: Timestamp,
     },
     LoadVariables,
     /// One variable by key, with its value.
@@ -313,7 +314,7 @@ pub enum Request {
     /// any more; the answer carries it back.
     LoadDayCounts {
         dag_id: String,
-        day: NaiveDate,
+        day: Date,
         zone: Tz,
         interval_minutes: i64,
         finished: bool,
@@ -369,7 +370,7 @@ pub enum RequestKey {
     DagDetails(String),
     Runs {
         dag_id: String,
-        before: Option<DateTime<Utc>>,
+        before: Option<Timestamp>,
     },
     GridTis {
         dag_id: String,
@@ -391,20 +392,20 @@ pub enum RequestKey {
     /// What tells two Today loads apart: a changed window or band set must
     /// not be dropped as a duplicate of one still running.
     Today {
-        from: DateTime<Utc>,
-        to: Option<DateTime<Utc>>,
+        from: Timestamp,
+        to: Option<Timestamp>,
         band_dag_ids: Vec<String>,
         full: bool,
     },
     WeekChanges,
     WeekRuns {
         dag_ids: Vec<String>,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
+        from: Timestamp,
+        to: Timestamp,
     },
     DayCounts {
         dag_id: String,
-        day: NaiveDate,
+        day: Date,
         zone: Tz,
     },
     Variables,
@@ -727,9 +728,9 @@ pub enum ResponseBody {
     /// `at` is when the worker started the fetch. Without `full`, the runs
     /// replace the band DAGs' and merge into the others'.
     Today {
-        from: DateTime<Utc>,
-        to: Option<DateTime<Utc>>,
-        at: DateTime<Utc>,
+        from: Timestamp,
+        to: Option<Timestamp>,
+        at: Timestamp,
         full: bool,
         band_dag_ids: Vec<String>,
         runs: Vec<DagRun>,
@@ -737,21 +738,21 @@ pub enum ResponseBody {
     /// The runs asked for by `LoadWeekRuns`, with the window they cover and
     /// the time the worker started fetching them.
     WeekRuns {
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-        at: DateTime<Utc>,
+        from: Timestamp,
+        to: Timestamp,
+        at: Timestamp,
         runs: Vec<DagRun>,
     },
     /// The runs asked for by `LoadWeekChanges`, with its `since` and the time
     /// the worker started fetching them. They add to no window.
     WeekChanges {
-        since: DateTime<Utc>,
-        at: DateTime<Utc>,
+        since: Timestamp,
+        at: Timestamp,
         runs: Vec<DagRun>,
     },
     DayCounts {
         dag_id: String,
-        day: NaiveDate,
+        day: Date,
         zone: Tz,
         counts: DayCounts,
         finished: bool,
@@ -836,7 +837,7 @@ pub enum ResponseBody {
     /// The end of the interval of the DAG's first run. `None` when it has never run.
     FirstRun {
         dag_id: String,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
     },
     /// The first failed task of the run and the try to read the log of, if any task failed.
     FailedTask {
@@ -930,7 +931,7 @@ impl WorkerHandle {
     }
 }
 
-pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 pub fn spawn_instance_worker(
     index: usize,
@@ -947,7 +948,7 @@ pub fn spawn_instance_worker(
         writer,
         responses,
         refresh,
-        Arc::new(Utc::now),
+        Arc::new(Timestamp::now),
     )
 }
 
@@ -1014,9 +1015,9 @@ struct RefreshState {
     /// fetch; the rest are refreshed in batches.
     known: HashSet<String>,
     /// DAG ids whose history fetch failed, with when they may be asked again.
-    retry_at: HashMap<String, DateTime<Utc>>,
+    retry_at: HashMap<String, Timestamp>,
     /// Start of the last refresh whose incremental window was fetched.
-    last_refresh: Option<DateTime<Utc>>,
+    last_refresh: Option<Timestamp>,
 }
 
 impl Ctx {
@@ -1946,14 +1947,14 @@ async fn load_details(ctx: &Ctx, dag_id: &str) -> Result<ResponseBody, ClientErr
 async fn load_runs(
     ctx: &Ctx,
     dag_id: String,
-    before: Option<DateTime<Utc>>,
+    before: Option<Timestamp>,
     limit: u32,
 ) -> Result<ResponseBody, ClientError> {
     let query = RunQuery {
         limit: limit.clamp(1, 100),
         order_by: Some("-execution_date".into()),
         // The filter includes its bound; one microsecond keeps the run at `before` out
-        execution_date_lte: before.map(|b| b - chrono::Duration::microseconds(1)),
+        execution_date_lte: before.map(|b| b - jiff::SignedDuration::from_micros(1)),
         ..Default::default()
     };
     let newest = before.is_none().then(|| RunQuery {
@@ -2026,11 +2027,11 @@ async fn load_failed_task(
 
 async fn load_today(
     ctx: &Ctx,
-    from: DateTime<Utc>,
-    to: Option<DateTime<Utc>>,
+    from: Timestamp,
+    to: Option<Timestamp>,
     band_dag_ids: Vec<String>,
     other_dag_ids: Vec<String>,
-    since: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
 ) -> Result<ResponseBody, ClientError> {
     let at = (ctx.now)();
     let band = (!band_dag_ids.is_empty()).then(|| BatchRunQuery {
@@ -2089,8 +2090,8 @@ async fn load_today(
 async fn load_week_runs(
     ctx: &Ctx,
     dag_ids: Vec<String>,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
 ) -> Result<ResponseBody, ClientError> {
     // A run starts at or after the end of its interval, so a start filter finds
     // the runs of every interval ending in the window, however long the interval
@@ -2129,7 +2130,7 @@ async fn load_week_runs(
 async fn load_week_changes(
     ctx: &Ctx,
     dag_ids: Vec<String>,
-    since: DateTime<Utc>,
+    since: Timestamp,
 ) -> Result<ResponseBody, ClientError> {
     let at = (ctx.now)();
     let started = BatchRunQuery {
@@ -2165,18 +2166,18 @@ async fn load_week_changes(
 async fn load_day_counts(
     ctx: &Ctx,
     dag_id: String,
-    day: NaiveDate,
+    day: Date,
     zone: Tz,
     interval_minutes: i64,
     finished: bool,
 ) -> Result<ResponseBody, ClientError> {
     let (start, end) = day_bounds(day, zone);
     // A run's logical date is the start of its interval, one interval before the day it ends on
-    let interval = chrono::Duration::minutes(interval_minutes);
+    let interval = jiff::SignedDuration::from_mins(interval_minutes);
     let query = |states: Vec<String>| RunQuery {
         limit: 1,
         execution_date_gte: Some(start - interval),
-        execution_date_lte: Some(end - interval - chrono::Duration::seconds(1)),
+        execution_date_lte: Some(end - interval - jiff::SignedDuration::from_secs(1)),
         states,
         ..Default::default()
     };
@@ -2312,7 +2313,7 @@ async fn refresh_dag_list(ctx: &Arc<Ctx>) -> ResponseBody {
     let failed = BatchRunQuery {
         dag_ids: all_ids,
         states: vec!["failed".into()],
-        end_date_gte: Some(started - chrono::Duration::hours(24)),
+        end_date_gte: Some(started - jiff::SignedDuration::from_hours(24)),
         ..Default::default()
     };
     match ctx.gated(ctx.client.list_dag_runs_batch(&failed)).await {
@@ -2370,7 +2371,7 @@ async fn first_runs(
 async fn incremental_runs(
     ctx: &Ctx,
     dag_ids: &[String],
-    last: DateTime<Utc>,
+    last: Timestamp,
 ) -> Result<Vec<DagRun>, ClientError> {
     let finished = BatchRunQuery {
         dag_ids: dag_ids.to_vec(),
@@ -2397,7 +2398,8 @@ mod tests {
     use crate::airflow::fake::FakeClient;
     use crate::airflow::types::Page;
     use crate::config::InstanceKind;
-    use chrono::TimeZone;
+    use crate::logic::zone::{date, instant};
+
     use tokio::time::Instant;
 
     fn dag(id: &str) -> Dag {
@@ -2430,8 +2432,8 @@ mod tests {
         .unwrap()
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 28, 12, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        instant(2026, 11, 28, 12, 0, 0)
     }
 
     fn fake(n: usize) -> Arc<FakeClient> {
@@ -2469,7 +2471,7 @@ mod tests {
     fn start_clock(
         f: &Arc<FakeClient>,
         refresh: Duration,
-        clock: Arc<Mutex<DateTime<Utc>>>,
+        clock: Arc<Mutex<Timestamp>>,
     ) -> (WorkerHandle, mpsc::UnboundedReceiver<Response>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let h = spawn_with_clock(
@@ -2542,7 +2544,7 @@ mod tests {
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
         let before = f.calls().len();
-        let later_now = now() + chrono::Duration::minutes(10);
+        let later_now = now() + jiff::SignedDuration::from_mins(10);
         *clock.lock().unwrap() = later_now;
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
@@ -2554,7 +2556,8 @@ mod tests {
         let finished = later
             .iter()
             .find(|q| {
-                q.end_date_gte == Some(now() - chrono::Duration::seconds(60)) && q.states.is_empty()
+                q.end_date_gte == Some(now() - jiff::SignedDuration::from_secs(60))
+                    && q.states.is_empty()
             })
             .expect("finished-since-last-refresh batch");
         assert_eq!(finished.dag_ids, vec!["d0", "d1", "d2"]);
@@ -2562,7 +2565,7 @@ mod tests {
         let failed = later.iter().find(|q| q.states == vec!["failed"]).unwrap();
         assert_eq!(
             failed.end_date_gte,
-            Some(later_now - chrono::Duration::hours(24))
+            Some(later_now - jiff::SignedDuration::from_hours(24))
         );
     }
 
@@ -2570,9 +2573,9 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    fn today(since: Option<DateTime<Utc>>) -> Request {
+    fn today(since: Option<Timestamp>) -> Request {
         Request::LoadToday {
-            from: now() - chrono::Duration::hours(12),
+            from: now() - jiff::SignedDuration::from_hours(12),
             to: None,
             band_dag_ids: ids(&["busy"]),
             other_dag_ids: ids(&["a", "b"]),
@@ -2591,7 +2594,7 @@ mod tests {
         assert!(full && runs.is_empty());
         let q = f.batch_queries();
         assert_eq!(q.len(), 2, "one call per group: {q:?}");
-        let from = Some(now() - chrono::Duration::hours(12));
+        let from = Some(now() - jiff::SignedDuration::from_hours(12));
         let band = q.iter().find(|q| q.dag_ids == ["busy"]).unwrap();
         assert_eq!(band.states, vec!["failed", "running"]);
         assert_eq!(band.start_date_gte, from);
@@ -2604,10 +2607,10 @@ mod tests {
     async fn a_today_load_with_an_end_asks_for_runs_that_started_by_then() {
         let f = fake(0);
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        let end = now() - chrono::Duration::hours(2);
+        let end = now() - jiff::SignedDuration::from_hours(2);
         for since in [None, Some(now())] {
             h.send(Request::LoadToday {
-                from: now() - chrono::Duration::hours(12),
+                from: now() - jiff::SignedDuration::from_hours(12),
                 to: Some(end),
                 band_dag_ids: ids(&["busy"]),
                 other_dag_ids: ids(&["a", "b"]),
@@ -2630,7 +2633,7 @@ mod tests {
     async fn later_today_loads_fetch_only_what_ended_since_plus_active_runs() {
         let f = fake(0);
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        let last = now() - chrono::Duration::minutes(5);
+        let last = now() - jiff::SignedDuration::from_mins(5);
         h.send(today(Some(last)));
         let ResponseBody::Today { full, .. } = rx.recv().await.unwrap().body else {
             panic!("no Today")
@@ -2645,7 +2648,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             finished.end_date_gte,
-            Some(last - chrono::Duration::seconds(60))
+            Some(last - jiff::SignedDuration::from_secs(60))
         );
         assert_eq!(finished.start_date_gte, None);
         assert!(
@@ -2668,7 +2671,7 @@ mod tests {
         h.send(today(None));
         rx.recv().await.unwrap();
         let before = f.calls().len();
-        *clock.lock().unwrap() = now() + chrono::Duration::seconds(15);
+        *clock.lock().unwrap() = now() + jiff::SignedDuration::from_secs(15);
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
         let list = f.calls().len() - before;
@@ -2703,15 +2706,15 @@ mod tests {
         h.send(today(None));
         h.send(today(None));
         h.send(Request::LoadToday {
-            from: now() - chrono::Duration::hours(13),
+            from: now() - jiff::SignedDuration::from_hours(13),
             to: None,
             band_dag_ids: ids(&["busy"]),
             other_dag_ids: ids(&["a", "b"]),
             since: None,
         });
         h.send(Request::LoadToday {
-            from: now() - chrono::Duration::hours(12),
-            to: Some(now() - chrono::Duration::hours(1)),
+            from: now() - jiff::SignedDuration::from_hours(12),
+            to: Some(now() - jiff::SignedDuration::from_hours(1)),
             band_dag_ids: ids(&["busy"]),
             other_dag_ids: ids(&["a", "b"]),
             since: None,
@@ -2741,7 +2744,7 @@ mod tests {
     fn week_runs() -> Request {
         Request::LoadWeekRuns {
             dag_ids: ids(&["a", "b"]),
-            from: now() - chrono::Duration::days(6),
+            from: now() - jiff::SignedDuration::from_hours(24 * 6),
             to: now(),
         }
     }
@@ -2755,7 +2758,10 @@ mod tests {
         let ResponseBody::WeekRuns { from, to, at, runs } = rx.recv().await.unwrap().body else {
             panic!("no WeekRuns")
         };
-        assert_eq!((from, to), (now() - chrono::Duration::days(6), now()));
+        assert_eq!(
+            (from, to),
+            (now() - jiff::SignedDuration::from_hours(24 * 6), now())
+        );
         assert_eq!(at, now(), "stamped when the fetch starts");
         // Both calls return the same canned run: one run id, kept once
         assert_eq!(runs.len(), 1);
@@ -2765,7 +2771,7 @@ mod tests {
         assert_eq!(window.dag_ids, ["a", "b"]);
         assert_eq!(
             window.start_date_gte,
-            Some(now() - chrono::Duration::days(6))
+            Some(now() - jiff::SignedDuration::from_hours(24 * 6))
         );
         assert_eq!(window.start_date_lte, Some(now()));
         let queued = q.iter().find(|q| q.states == ["queued"]).unwrap();
@@ -2780,7 +2786,7 @@ mod tests {
         let f = fake(0);
         f.set_list_dag_runs_batch(Ok(vec![run("a")]));
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        let since = now() - chrono::Duration::minutes(20);
+        let since = now() - jiff::SignedDuration::from_mins(20);
         h.send(Request::LoadWeekChanges {
             dag_ids: ids(&["a", "b"]),
             since,
@@ -2820,11 +2826,11 @@ mod tests {
             total_entries: 21,
         }));
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let day = date(2026, 11, 25);
         h.send(Request::LoadDayCounts {
             dag_id: "a".into(),
             day,
-            zone: chrono_tz::Tz::UTC,
+            zone: Tz::UTC,
             interval_minutes: 60,
             finished: true,
         });
@@ -2840,21 +2846,21 @@ mod tests {
         };
         assert_eq!(
             (dag_id.as_str(), got, zone, finished),
-            ("a", day, chrono_tz::Tz::UTC, true)
+            ("a", day, Tz::UTC, true)
         );
         assert_eq!((counts.total, counts.failed), (21, 21));
         let q = f.run_queries();
         assert_eq!(q.len(), 2, "all, and failed");
-        let hour = chrono::Duration::minutes(60);
-        let start = Utc.with_ymd_and_hms(2026, 11, 25, 0, 0, 0).unwrap();
-        let end = start + chrono::Duration::days(1);
+        let hour = jiff::SignedDuration::from_mins(60);
+        let start = instant(2026, 11, 25, 0, 0, 0);
+        let end = start + jiff::SignedDuration::from_hours(24);
         for (id, query) in &q {
             assert_eq!(id, "a");
             assert_eq!(query.limit, 1);
             assert_eq!(query.execution_date_gte, Some(start - hour));
             assert_eq!(
                 query.execution_date_lte,
-                Some(end - hour - chrono::Duration::seconds(1))
+                Some(end - hour - jiff::SignedDuration::from_secs(1))
             );
         }
         let mut states: Vec<_> = q.iter().map(|(_, q)| q.states.clone()).collect();
@@ -2869,10 +2875,10 @@ mod tests {
     async fn day_counts_cut_the_day_in_the_given_zone() {
         let f = fake(0);
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
-        let paris: chrono_tz::Tz = "Europe/Paris".parse().unwrap();
+        let paris: crate::logic::zone::Tz = "Europe/Paris".parse().unwrap();
         h.send(Request::LoadDayCounts {
             dag_id: "a".into(),
-            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(),
+            day: date(2026, 11, 25),
             zone: paris,
             interval_minutes: 0,
             finished: false,
@@ -2881,7 +2887,7 @@ mod tests {
         let q = f.run_queries();
         assert_eq!(
             q[0].1.execution_date_gte,
-            Some(Utc.with_ymd_and_hms(2026, 11, 24, 23, 0, 0).unwrap())
+            Some(instant(2026, 11, 24, 23, 0, 0))
         );
     }
 
@@ -2892,8 +2898,8 @@ mod tests {
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         let load = |d: u32| Request::LoadDayCounts {
             dag_id: "a".into(),
-            day: chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap(),
-            zone: chrono_tz::Tz::UTC,
+            day: date(2026, 11, d),
+            zone: Tz::UTC,
             interval_minutes: 60,
             finished: true,
         };
@@ -2917,8 +2923,8 @@ mod tests {
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send(Request::LoadDayCounts {
             dag_id: "a".into(),
-            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(),
-            zone: chrono_tz::Tz::UTC,
+            day: date(2026, 11, 25),
+            zone: Tz::UTC,
             interval_minutes: 60,
             finished: true,
         });
@@ -4905,7 +4911,7 @@ mod tests {
         assert!(matches!(out.last(), Some(ResponseBody::Failures24h(_))));
 
         // Too soon to ask again, and the DAG is not in the batches meanwhile
-        *clock.lock().unwrap() = now() + chrono::Duration::seconds(15);
+        *clock.lock().unwrap() = now() + jiff::SignedDuration::from_secs(15);
         let (before, queries) = (f.calls().len(), f.batch_queries().len());
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
@@ -4913,7 +4919,7 @@ mod tests {
         assert_eq!(incremental_ids(&f.batch_queries()[queries..]), ["d0", "d2"]);
 
         f.set_list_dag_runs_for("d1", Ok(page(vec![run("d1")])));
-        *clock.lock().unwrap() = now() + chrono::Duration::seconds(60);
+        *clock.lock().unwrap() = now() + jiff::SignedDuration::from_secs(60);
         let before = f.calls().len();
         h.send(Request::RefreshDagList);
         let out = until_refresh_done(&mut rx).await;
@@ -4923,7 +4929,7 @@ mod tests {
         assert!(recent_runs(&out).contains(&"d1".to_string()));
         assert!(!runs_error(&out));
 
-        *clock.lock().unwrap() = now() + chrono::Duration::seconds(75);
+        *clock.lock().unwrap() = now() + jiff::SignedDuration::from_secs(75);
         let (before, queries) = (f.calls().len(), f.batch_queries().len());
         h.send(Request::RefreshDagList);
         until_refresh_done(&mut rx).await;
@@ -4942,7 +4948,7 @@ mod tests {
         let (h, mut rx) = start_clock(&f, Duration::from_secs(3600), clock.clone());
         let mut per_refresh = Vec::new();
         for later in [0, 60, 60, 60, 60, 119, 120] {
-            *clock.lock().unwrap() = now() + chrono::Duration::seconds(later);
+            *clock.lock().unwrap() = now() + jiff::SignedDuration::from_secs(later);
             let before = f.calls().len();
             h.send(Request::RefreshDagList);
             until_refresh_done(&mut rx).await;
@@ -5143,7 +5149,7 @@ mod tests {
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         h.send(Request::LoadRuns {
             dag_id: "x".into(),
-            before: Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap()),
+            before: Some(instant(2026, 11, 20, 6, 0, 0)),
             limit: 8,
         });
         let body = rx.recv().await.unwrap().body;
@@ -5165,7 +5171,7 @@ mod tests {
         });
         let r = rx.recv().await.unwrap();
         assert!(matches!(r.body, ResponseBody::Runs { ref dag_id, .. } if dag_id == "x"));
-        let before = Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap();
+        let before = instant(2026, 11, 20, 6, 0, 0);
         h.send(Request::LoadRuns {
             dag_id: "x".into(),
             before: Some(before),
@@ -5177,7 +5183,7 @@ mod tests {
             [
                 "list_dag_runs dag_id=x limit=100 offset=0",
                 "list_dag_runs dag_id=x limit=100 offset=0",
-                "list_dag_runs dag_id=x limit=8 offset=0 execution_date_lte=2026-11-20T05:59:59.999999+00:00"
+                "list_dag_runs dag_id=x limit=8 offset=0 execution_date_lte=2026-11-20T05:59:59.999999Z"
             ]
         );
     }
@@ -5222,7 +5228,7 @@ mod tests {
             before,
             limit: 10,
         };
-        let page = Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap());
+        let page = Some(instant(2026, 11, 20, 6, 0, 0));
         for request in [
             runs("x", None),
             runs("x", None),
@@ -5470,7 +5476,7 @@ mod tests {
         h.send(Request::LoadTaskError {
             key: tikey(Some(3)),
             try_number: 2,
-            tz: chrono_tz::Tz::UTC,
+            tz: Tz::UTC,
             dags_root: None,
         });
         let body = rx.recv().await.unwrap().body;
@@ -5493,7 +5499,7 @@ mod tests {
             Request::LoadTaskError {
                 key: tikey(None),
                 try_number: n,
-                tz: chrono_tz::Tz::UTC,
+                tz: Tz::UTC,
                 dags_root: None,
             }
             .key()
@@ -5548,7 +5554,7 @@ mod tests {
     fn runs_request(dag_id: &str) -> Request {
         Request::LoadRuns {
             dag_id: dag_id.into(),
-            before: Some(Utc.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).unwrap()),
+            before: Some(instant(2026, 11, 20, 6, 0, 0)),
             limit: 10,
         }
     }
@@ -5656,7 +5662,7 @@ mod tests {
         let (h, mut rx) = start(&f, Duration::from_secs(3600));
         for hours in [0, 1] {
             h.send_background(Request::LoadToday {
-                from: now() - chrono::Duration::hours(hours),
+                from: now() - jiff::SignedDuration::from_hours(hours),
                 to: None,
                 band_dag_ids: vec!["b".into()],
                 other_dag_ids: vec!["c".into()],

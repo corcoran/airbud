@@ -1,30 +1,30 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::{Model, TerminalRequest};
 
 /// A login link opened this long ago still has a good session behind it. MWAA
 /// ends sessions after 12 hours.
-pub const LOGIN_VALID: Duration = Duration::hours(11);
+pub const LOGIN_VALID: SignedDuration = SignedDuration::from_hours(11);
 
 /// The pause between the login link and the page link. The login link lands on
 /// the home page, and the page link needs the session it sets up.
-pub const FOLLOW_UP_AFTER: Duration = Duration::seconds(3);
+pub const FOLLOW_UP_AFTER: SignedDuration = SignedDuration::from_secs(3);
 
 /// The page link that follows a login link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowUp {
     pub instance: usize,
     pub url: String,
-    pub due: DateTime<Utc>,
+    pub due: Timestamp,
 }
 
 /// Opening pages in the browser. Kept in memory only: a restart logs in again.
 #[derive(Debug, Default)]
 pub struct WebState {
     /// Per MWAA instance: its web origin and when this session last opened a login link for it.
-    logins: HashMap<usize, (String, DateTime<Utc>)>,
+    logins: HashMap<usize, (String, Timestamp)>,
     /// Per instance: `W` asked for a login link and wants this path opened once it arrives.
     pub awaiting: HashMap<usize, String>,
     /// At most one per instance.
@@ -33,12 +33,12 @@ pub struct WebState {
 
 impl WebState {
     /// The origin of an instance whose login is still good.
-    pub fn origin_if_logged_in(&self, instance: usize, now: DateTime<Utc>) -> Option<&str> {
+    pub fn origin_if_logged_in(&self, instance: usize, now: Timestamp) -> Option<&str> {
         let (origin, at) = self.logins.get(&instance)?;
         (now - *at < LOGIN_VALID).then_some(origin.as_str())
     }
 
-    pub fn record_login(&mut self, instance: usize, origin: String, now: DateTime<Utc>) {
+    pub fn record_login(&mut self, instance: usize, origin: String, now: Timestamp) {
         self.logins.insert(instance, (origin, now));
     }
 }

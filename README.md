@@ -146,7 +146,7 @@ The order of `instances` is the order of the instance list and of `Alt-1` to `Al
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `default_instance` | the first one | Instance to open first |
-| `timezone` | `UTC` | `UTC`, `local` or an IANA name. `z` switches between UTC and local |
+| `timezone` | `UTC` | `UTC`, `local` or an IANA name. `z` switches between UTC and local. The rules for each zone come from your computer |
 | `refresh_seconds` | `15` | How often the screen you are looking at refreshes |
 | `late_after_minutes` | `10` | A run is late when it starts this long after it was due |
 | `vim_mode` | `false` | `h j k l` and friends. `--vim` does the same for one run |

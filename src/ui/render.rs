@@ -85,6 +85,7 @@ fn fade(buffer: &mut Buffer, area: Rect) {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::logic::zone::{instant, named};
     use crate::model::Screen;
     use crate::ui::testing::{render_to_buffer, render_to_string};
     use crate::ui::theme;
@@ -94,7 +95,7 @@ mod tests {
             "instances:\n  - name: dev\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n  - name: staging\n    kind: mwaa\n    environment: stg-env\n    region: eu-west-1\n    production: {production_second}\n  - name: production\n    kind: mwaa\n    environment: prod-env\n    region: eu-west-1\n    production: true\n"
         );
         let config = Config::from_yaml(&yaml, &|_| None).unwrap();
-        Model::from_config(&config, chrono_tz::Tz::UTC)
+        Model::from_config(&config, crate::logic::zone::Tz::UTC)
     }
 
     #[test]
@@ -275,9 +276,8 @@ mod tests {
 
     #[test]
     fn header_shows_utc_the_local_zones_short_name_or_the_zone_name() {
-        use chrono::{TimeZone, Utc};
         let mut m = model(false);
-        m.local_tz = chrono_tz::Tz::America__New_York;
+        m.local_tz = named("America/New_York");
         let first = |m: &Model| {
             render_to_string(100, 20, |f| render(f, m))
                 .lines()
@@ -288,12 +288,12 @@ mod tests {
                 .to_string()
         };
         assert!(first(&m).ends_with("UTC"));
-        m.tz = chrono_tz::Tz::America__New_York;
-        m.now = Utc.with_ymd_and_hms(2026, 11, 30, 18, 0, 0).unwrap();
+        m.tz = named("America/New_York");
+        m.now = instant(2026, 11, 30, 18, 0, 0);
         assert!(first(&m).ends_with("   EST"), "{}", first(&m));
-        m.now = Utc.with_ymd_and_hms(2026, 7, 1, 18, 0, 0).unwrap();
+        m.now = instant(2026, 7, 1, 18, 0, 0);
         assert!(first(&m).ends_with("   EDT"), "{}", first(&m));
-        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        m.tz = named("Asia/Tokyo");
         assert!(first(&m).ends_with("Asia/Tokyo"));
     }
 

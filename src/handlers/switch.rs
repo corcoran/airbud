@@ -202,7 +202,7 @@ mod tests {
     fn model() -> Model {
         Model::from_config(
             &Config::from_yaml(YAML, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         )
     }
 
@@ -655,10 +655,10 @@ mod tests {
         let mut m = model();
         loaded(&mut m, 0, &["etl"]);
         loaded(&mut m, 1, &["other"]);
-        m.now = chrono::Utc::now();
+        m.now = jiff::Timestamp::now();
         m.open_tab(Tab::Schedule);
         *m.nav.base_mut() = Screen::Today {
-            start: m.now - chrono::Duration::hours(3),
+            start: m.now - jiff::SignedDuration::from_hours(3),
             cell_minutes: 15,
             scroll_row: 3,
         };
@@ -706,7 +706,7 @@ mod tests {
         let Screen::Today { start, .. } = m.nav.base_mut() else {
             panic!("{:?}", m.nav.base());
         };
-        *start -= chrono::Duration::hours(5);
+        *start -= jiff::SignedDuration::from_hours(5);
         let window = m.nav.base().clone();
         m.outbox.clear();
         switch_instance(&mut m, 1);

@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use chrono::DateTime;
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::logic::traceback::{HEADER_LINES, sanitize, scan};
@@ -262,7 +262,7 @@ fn shorten(line: &str, tz: Option<Tz>) -> Item {
     let Some(caps) = STAMPED.captures(line) else {
         return plain();
     };
-    let Ok(stamp) = DateTime::parse_from_str(&caps[1], "%Y-%m-%dT%H:%M:%S%.f%z") else {
+    let Ok(stamp) = Timestamp::strptime("%Y-%m-%dT%H:%M:%S%.f%z", &caps[1]) else {
         return plain();
     };
     let body = match caps.get(2) {
@@ -270,7 +270,7 @@ fn shorten(line: &str, tz: Option<Tz>) -> Item {
         None => caps[3].to_string(),
     };
     Item::Line {
-        time: Some(stamp.with_timezone(&tz).format("%H:%M:%S").to_string()),
+        time: Some(tz.at(stamp).strftime("%H:%M:%S").to_string()),
         body,
     }
 }

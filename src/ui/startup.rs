@@ -82,7 +82,7 @@ fn instance_lines<'a>(model: &Model, instance: &'a InstanceState) -> Vec<Line<'a
             ]);
         }
         InstanceStatus::Checking(step) => {
-            let frame = (model.now.timestamp_millis() / 100).rem_euclid(SPINNER.len() as i64);
+            let frame = (model.now.as_millisecond() / 100).rem_euclid(SPINNER.len() as i64);
             spans.extend([
                 Span::styled(SPINNER[frame as usize], theme::WARNING),
                 Span::raw(" "),
@@ -131,16 +131,17 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::logic::startup::CheckStep;
+    use crate::logic::zone::instant;
     use crate::model::InstanceStatus;
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::{TimeZone, Utc};
+
     use ratatui::style::Color;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: production\n    kind: mwaa\n    environment: prod-env\n    region: eu-west-1\n  - name: demo\n    kind: airflow\n    url: http://localhost:18080\n    username: u\n    password: p\n  - name: other\n    kind: mwaa\n    environment: o\n    region: eu-west-1\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 10, 42, 0);
         m
     }
 

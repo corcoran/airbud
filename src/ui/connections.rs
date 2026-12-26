@@ -206,7 +206,7 @@ mod tests {
     fn sample() -> Model {
         let yaml = "instances:\n  - name: production\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.instances[0].last_refreshed = Some(m.now);
         key(&mut m, KeyCode::Char('4'));
         send(

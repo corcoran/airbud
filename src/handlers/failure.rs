@@ -94,13 +94,13 @@ mod tests {
     use super::*;
     use crate::airflow::types::{Dag, DagRun};
     use crate::config::Config;
-    use chrono::{TimeZone, Utc};
+    use crate::logic::zone::instant;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 10, 42, 0);
         m
     }
 

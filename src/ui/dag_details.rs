@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -327,7 +327,7 @@ fn grid(
 }
 
 /// The time a cell's bar shows: a plain task's own, or a mapped task's longest instance.
-fn cell_time(is_mapped: bool, tis: &[&TaskInstance], now: DateTime<Utc>) -> Option<TaskTime> {
+fn cell_time(is_mapped: bool, tis: &[&TaskInstance], now: Timestamp) -> Option<TaskTime> {
     if is_mapped || tis.iter().any(|t| t.map_index >= 0) {
         longest_time(tis, now)
     } else {
@@ -396,7 +396,7 @@ impl Grid<'_> {
                 .columns
                 .iter()
                 .filter_map(|(_, r)| run_time(r))
-                .map(|t| t.with_timezone(&model.tz).date_naive())
+                .map(|t| model.tz.day(t))
                 .collect();
             days.windows(2).any(|w| w[0] == w[1])
         };
@@ -414,7 +414,7 @@ impl Grid<'_> {
         for (i, run) in &self.columns {
             let text = match run_time(run) {
                 Some(t) if same_day => clock(t, model.tz),
-                Some(t) => t.with_timezone(&model.tz).format("%m-%d").to_string(),
+                Some(t) => model.tz.at(t).strftime("%m-%d").to_string(),
                 None => String::new(),
             };
             column(
@@ -672,15 +672,15 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::instant;
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::{TimeZone, Utc};
 
     fn model() -> Model {
         let yaml = "hide_tags_matching: '^DEMO-\\d+$'\ninstances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 9, 10, 0);
         m.instances[0].last_refreshed = Some(m.now);
         m
     }
@@ -1160,7 +1160,7 @@ mod tests {
         for run in &mut state.runs {
             let start = run.logical_date.unwrap();
             run.data_interval_end = Some(start);
-            run.logical_date = Some(start - chrono::Duration::days(1));
+            run.logical_date = Some(start - jiff::SignedDuration::from_hours(24));
         }
         let out = body(&m, 119, 30);
         let (_, newest) = find(&out, "11-28");

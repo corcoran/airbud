@@ -1,5 +1,6 @@
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use crate::airflow::types::ScheduleInterval;
 
@@ -20,25 +21,25 @@ pub fn short_duration(secs: f64) -> String {
 }
 
 /// Wall-clock time in `tz`, like `06:00`.
-pub fn clock(dt: DateTime<Utc>, tz: Tz) -> String {
-    dt.with_timezone(&tz).format("%H:%M").to_string()
+pub fn clock(dt: Timestamp, tz: Tz) -> String {
+    tz.at(dt).strftime("%H:%M").to_string()
 }
 
 /// The name of the zone times are shown in: `UTC`, the abbreviation of `local_tz`
 /// at `now` (like `CET`), or the zone's IANA name.
-pub fn zone_label(tz: Tz, local_tz: Tz, now: DateTime<Utc>) -> String {
+pub fn zone_label(tz: Tz, local_tz: Tz, now: Timestamp) -> String {
     if tz == Tz::UTC {
         "UTC".to_string()
     } else if tz == local_tz {
-        now.with_timezone(&tz).format("%Z").to_string()
+        tz.at(now).strftime("%Z").to_string()
     } else {
         tz.name().to_string()
     }
 }
 
 /// Weekday and day of month, like `Sat 28`.
-pub fn day_label(date: NaiveDate) -> String {
-    date.format("%a %-d").to_string()
+pub fn day_label(date: Date) -> String {
+    date.strftime("%a %-d").to_string()
 }
 
 /// A schedule in a few characters: `2m`, `1h :05`, `06:00`, `Sun 17:00`, `monthly`.
@@ -127,13 +128,13 @@ fn weekday(field: &str) -> Option<&'static str> {
 }
 
 /// When the next run starts: `06:00` today, `tmrw 06:00`, `Mon 30 06:00` after that.
-pub fn next_run_label(at: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
-    let (at_local, today) = (at.with_timezone(&tz), now.with_timezone(&tz).date_naive());
-    let day = at_local.date_naive();
-    let time = at_local.format("%H:%M");
+pub fn next_run_label(at: Timestamp, now: Timestamp, tz: Tz) -> String {
+    let (at_local, today) = (tz.at(at), tz.day(now));
+    let day = at_local.date();
+    let time = at_local.strftime("%H:%M");
     if day == today {
         time.to_string()
-    } else if day == today.succ_opt().unwrap_or(today) {
+    } else if day == today.tomorrow().unwrap_or(today) {
         format!("tmrw {time}")
     } else {
         format!("{} {time}", day_label(day))
@@ -141,12 +142,12 @@ pub fn next_run_label(at: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
 }
 
 /// When a run started: the time today, `MM-DD` on an earlier day.
-pub fn run_time_label(at: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
-    let at_local = at.with_timezone(&tz);
-    if at_local.date_naive() == now.with_timezone(&tz).date_naive() {
-        at_local.format("%H:%M").to_string()
+pub fn run_time_label(at: Timestamp, now: Timestamp, tz: Tz) -> String {
+    let at_local = tz.at(at);
+    if at_local.date() == tz.day(now) {
+        at_local.strftime("%H:%M").to_string()
     } else {
-        at_local.format("%m-%d").to_string()
+        at_local.strftime("%m-%d").to_string()
     }
 }
 
@@ -166,6 +167,7 @@ pub fn cut(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logic::zone::{instant, named};
 
     #[test]
     fn cut_ends_in_an_ellipsis_only_when_it_cuts() {
@@ -175,7 +177,6 @@ mod tests {
         assert_eq!(cut("abc", 1), "…");
         assert_eq!(cut("abc", 0), "");
     }
-    use chrono::TimeZone;
 
     fn cron(s: &str) -> String {
         schedule_short(Some(&ScheduleInterval::Cron(s.into())), None)
@@ -230,22 +231,22 @@ mod tests {
 
     #[test]
     fn next_run_label_by_day() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
-        let at = |d, h, m| Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap();
+        let now = instant(2026, 11, 28, 9, 10, 0);
+        let at = |d, h, m| instant(2026, 11, d, h, m, 0);
         assert_eq!(next_run_label(at(28, 10, 5), now, Tz::UTC), "10:05");
         assert_eq!(next_run_label(at(29, 6, 0), now, Tz::UTC), "tmrw 06:00");
         assert_eq!(next_run_label(at(30, 6, 0), now, Tz::UTC), "Mon 30 06:00");
         // 23:30 UTC on the 28th is already the 29th in Berlin
         assert_eq!(
-            next_run_label(at(28, 23, 30), now, Tz::Europe__Berlin),
+            next_run_label(at(28, 23, 30), now, named("Europe/Berlin")),
             "tmrw 00:30"
         );
     }
 
     #[test]
     fn run_time_label_today_or_date() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
-        let at = |d, h| Utc.with_ymd_and_hms(2026, 11, d, h, 5, 0).unwrap();
+        let now = instant(2026, 11, 28, 9, 10, 0);
+        let at = |d, h| instant(2026, 11, d, h, 5, 0);
         assert_eq!(run_time_label(at(28, 4), now, Tz::UTC), "04:05");
         assert_eq!(run_time_label(at(20, 4), now, Tz::UTC), "11-20");
     }
@@ -268,26 +269,26 @@ mod tests {
 
     #[test]
     fn clock_uses_the_zone() {
-        let dt = Utc.with_ymd_and_hms(2026, 11, 28, 6, 0, 0).unwrap();
+        let dt = instant(2026, 11, 28, 6, 0, 0);
         assert_eq!(clock(dt, Tz::UTC), "06:00");
-        assert_eq!(clock(dt, Tz::Europe__Berlin), "07:00");
+        assert_eq!(clock(dt, named("Europe/Berlin")), "07:00");
     }
 
     #[test]
     fn zone_label_names_utc_the_local_abbreviation_or_the_zone() {
-        let winter = Utc.with_ymd_and_hms(2026, 11, 28, 6, 0, 0).unwrap();
-        let berlin = Tz::Europe__Berlin;
+        let winter = instant(2026, 11, 28, 6, 0, 0);
+        let berlin = named("Europe/Berlin");
         assert_eq!(zone_label(Tz::UTC, berlin, winter), "UTC");
         assert_eq!(zone_label(berlin, berlin, winter), "CET");
         assert_eq!(
-            zone_label(berlin, Tz::America__New_York, winter),
+            zone_label(berlin, named("America/New_York"), winter),
             "Europe/Berlin"
         );
     }
 
     #[test]
     fn day_label_formats() {
-        let date = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        let date = crate::logic::zone::date(2026, 11, 28);
         assert_eq!(day_label(date), "Sat 28");
     }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::{DagRun, RunState, Task, TaskInstance, TiState};
 use crate::logic::states::ti_symbol;
@@ -171,14 +171,14 @@ pub fn cell(is_mapped: bool, tis: &[&TaskInstance]) -> GridCell {
 }
 
 /// Seconds a run took. A run still going counts up to `now`. A run that never started has none.
-pub fn run_duration(run: &DagRun, now: DateTime<Utc>) -> Option<f64> {
+pub fn run_duration(run: &DagRun, now: Timestamp) -> Option<f64> {
     let start = run.start_date?;
     let end = match (run.end_date, &run.state) {
         (Some(end), _) => end,
         (None, RunState::Running | RunState::Queued) => now,
         (None, _) => return None,
     };
-    Some((end - start).num_milliseconds().max(0) as f64 / 1000.0)
+    Some((end - start).as_millis().max(0) as f64 / 1000.0)
 }
 
 /// First run shown, as an index into the newest-first run list, so that the
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn grid_handles_null_dates_and_empty_mapping() {
-        let now: DateTime<Utc> = "2026-11-28T10:00:00Z".parse().unwrap();
+        let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
         let going = run("running", Some("2026-11-28T09:30:00Z"), None);
         assert_eq!(run_duration(&going, now), Some(1800.0));
         let queued = run("queued", None, None);

@@ -139,7 +139,7 @@ mod tests {
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.instances[0].last_refreshed = Some(m.now);
         m
     }
@@ -377,7 +377,7 @@ mod tests {
     fn startup_model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        Model::from_config(&config, chrono_tz::Tz::UTC)
+        Model::from_config(&config, crate::logic::zone::Tz::UTC)
     }
 
     #[test]

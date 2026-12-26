@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 
 use crate::airflow::types::{
     DagDetails, DagRun, DagWarning, EventLog, ImportError, Task, TaskInstance, TiState,
@@ -83,7 +83,7 @@ pub struct CopyJob {
     pub tz: Tz,
     /// The display zone's name.
     pub zone: String,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     /// Where the instance keeps its DAG files.
     pub remote_root: Option<String>,
     /// The instance's DAG files on this machine.

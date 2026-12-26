@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::Context;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::airflow::client::{AirflowClient, BatchRunQuery, ClientError, RunQuery, TiKey};
 use crate::airflow::types::{ScheduleInterval, TiState};
@@ -106,7 +106,7 @@ async fn probe_calls(out: &mut String, client: &dyn AirflowClient) {
     }
 
     let dag_ids: Vec<String> = dags.iter().map(|d| d.dag_id.clone()).collect();
-    let since = Utc::now() - Duration::days(RECENT_DAYS);
+    let since = Timestamp::now() - SignedDuration::from_hours(24 * RECENT_DAYS);
     let runs = if dag_ids.is_empty() {
         Ok(vec![])
     } else {

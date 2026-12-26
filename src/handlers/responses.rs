@@ -820,16 +820,17 @@ mod tests {
     use crate::airflow::types::{Dag, DagRun};
     use crate::config::Config;
     use crate::logic::startup::{CheckReport, CheckStep};
+    use crate::logic::zone::instant;
     use crate::model::{Access, GridCursor, InstanceStatus, Screen, WorkerCommand};
     use crate::services::instance::{Request, RequestKey, ResponseBody};
-    use chrono::{TimeZone, Utc};
+
     use std::collections::HashMap;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: mwaa\n    environment: env-b\n    region: eu-west-1\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 10, 42, 0);
         m
     }
 
@@ -988,7 +989,7 @@ mod tests {
             dags: vec![dag("x"), dag("y")],
             recent: HashMap::from([("x".to_string(), vec![run("x", "r", "failed")])]),
             import_errors: vec![],
-            at: Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap(),
+            at: instant(2026, 11, 28, 7, 0, 0),
         }
     }
 
@@ -1342,7 +1343,7 @@ mod tests {
     fn stale_banner_shows_after_error() {
         let mut m = model();
         send(&mut m, 0, dag_list(&["x"]));
-        m.now += chrono::Duration::seconds(30);
+        m.now += jiff::SignedDuration::from_secs(30);
         send(
             &mut m,
             0,

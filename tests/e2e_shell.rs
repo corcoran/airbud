@@ -107,11 +107,8 @@ fn a_toast_shows_over_the_keys_box_and_keeps_the_main_title() {
 
 #[test]
 fn z_shows_the_local_zones_short_name() {
-    let local: chrono_tz::Tz = iana_time_zone::get_timezone().unwrap().parse().unwrap();
-    let short = chrono::Utc::now()
-        .with_timezone(&local)
-        .format("%Z")
-        .to_string();
+    let local: airbud::logic::zone::Tz = iana_time_zone::get_timezone().unwrap().parse().unwrap();
+    let short = local.at(jiff::Timestamp::now()).strftime("%Z").to_string();
     let mut tui = spawn(100, 24);
     tui.wait_for("alpha", WAIT).unwrap();
     let top = |tui: &Tui| tui.screen().lines().nth(1).unwrap_or_default().to_string();
@@ -360,7 +357,7 @@ fn the_debug_log_names_the_instance_of_a_failed_check() {
     assert!(
         text.lines()
             .any(|l| l.split_once(' ').is_some_and(|(at, rest)| {
-                chrono::DateTime::parse_from_rfc3339(at).is_ok()
+                at.parse::<jiff::Timestamp>().is_ok()
                     && rest == "failed: alpha: Instance check: can't reach Airflow"
             })),
         "{text}"

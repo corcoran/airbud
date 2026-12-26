@@ -529,7 +529,7 @@ mod tests {
     fn two_instances() -> Model {
         let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: other\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = details_model().now;
         for instance in &mut m.instances {
             instance.last_refreshed = Some(m.now);
@@ -758,7 +758,7 @@ mod tests {
     fn the_web_link_leaves_out_a_password_in_the_url() {
         let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: https://user:pass@host/\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = details_model().now;
         feed_bundle(&mut m, 0, bundle("x = 1\n"));
         let text = copied(&m);
@@ -955,7 +955,7 @@ mod tests {
     fn an_mwaa_link_needs_a_login() {
         let yaml = "instances:\n  - name: cloud\n    kind: mwaa\n    environment: env-1\n    region: eu-west-1\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = details_model().now;
         feed_bundle(&mut m, 0, bundle("x\n"));
         assert!(!copied(&m).contains("web:"), "{}", copied(&m));

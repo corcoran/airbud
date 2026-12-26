@@ -59,7 +59,7 @@ pub fn run(
     model.ui.vim_mode |= vim;
     crate::handlers::tags::apply_loaded(&mut model, tags_path, local_tags);
     let cache = crate::handlers::cache::open_and_load(&mut model, &cache_dir);
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     crate::handlers::splash::start(&mut model, config.show_splash, cache.as_ref(), today);
 
     let runtime = tokio::runtime::Runtime::new()?;
@@ -255,19 +255,19 @@ fn restore_terminal() {
 }
 
 /// The machine's time zone. UTC when it can't be read or isn't a known IANA name.
-fn system_tz() -> chrono_tz::Tz {
+fn system_tz() -> crate::logic::zone::Tz {
     match iana_time_zone::get_timezone() {
         Ok(name) => name.parse().unwrap_or_else(|_| {
             debug_log(&format!(
                 "system time zone '{name}' is not an IANA name; using UTC"
             ));
-            chrono_tz::Tz::UTC
+            crate::logic::zone::Tz::UTC
         }),
         Err(err) => {
             debug_log(&format!(
                 "could not read the system time zone ({err}); using UTC"
             ));
-            chrono_tz::Tz::UTC
+            crate::logic::zone::Tz::UTC
         }
     }
 }
@@ -321,7 +321,7 @@ where
             return Ok(());
         }
         run_terminal_requests(terminal, model)?;
-        model.now = chrono::Utc::now();
+        model.now = jiff::Timestamp::now();
         model.tick();
         if let Ok(size) = terminal.size() {
             model.set_box_width(size.width.saturating_sub(2));
@@ -719,7 +719,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(key_log_text(&m, &key('s')), format!("key: {:?}", key('s')));
         m.ui.dialog = Some(Dialog::VariableEdit(crate::model::ui::VariableDialog {
@@ -753,7 +753,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(key_log_text(&m, &key('s')), format!("key: {:?}", key('s')));
         let one = || TextBox::one_line("");
@@ -812,7 +812,7 @@ mod tests {
         fn listed() -> Model {
             let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
             let config = Config::from_yaml(yaml, &|_| None).unwrap();
-            let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+            let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
             let dags = (0..6)
                 .map(|i| {
                     serde_json::from_value(serde_json::json!({
@@ -1472,7 +1472,7 @@ mod tests {
     async fn dispatch_highlights_off_the_ui_thread_and_answers() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut model = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         let lines = vec!["def f(): pass".to_string()];
         model.code.to_highlight = Some(lines.clone());
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1493,7 +1493,7 @@ mod tests {
     async fn dispatch_writes_llm_copies_off_the_ui_thread_and_answers() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut model = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         let bundle = crate::model::llm::LlmBundle {
             dag_id: "d".into(),
             version: Ok("2.10.1".into()),

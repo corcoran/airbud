@@ -56,8 +56,7 @@ pub fn note_failure(
     let entry = model
         .errors
         .record(now, instance, what, why.clone(), transient(error));
-    let recently =
-        |t: Option<chrono::DateTime<chrono::Utc>>| t.is_some_and(|t| now - t < TOAST_AGAIN_AFTER);
+    let recently = |t: Option<jiff::Timestamp>| t.is_some_and(|t| now - t < TOAST_AGAIN_AFTER);
     match request {
         // The startup panel, the details line, the error box and these
         // handlers already say it.
@@ -250,18 +249,16 @@ mod tests {
     use crate::handlers::responses::apply;
     use crate::model::{Model, ToastKind};
     use crate::services::instance::{RequestKey, Response, ResponseBody};
-    use chrono::{DateTime, Duration, Utc};
+    use jiff::SignedDuration;
 
     const YAML: &str = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
 
     fn model() -> Model {
         let mut m = Model::from_config(
             &Config::from_yaml(YAML, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         );
-        m.now = DateTime::parse_from_rfc3339("2026-11-30T10:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        m.now = "2026-11-30T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
         m
     }
 
@@ -394,7 +391,7 @@ mod tests {
     fn the_same_error_again_within_five_minutes_only_counts() {
         let mut m = model();
         fail(&mut m, 0, event_log(), false);
-        m.now += Duration::minutes(4);
+        m.now += SignedDuration::from_mins(4);
         fail(&mut m, 0, event_log(), false);
         assert_eq!(m.errors.entries()[0].count, 2);
         assert_eq!(m.ui.toasts.len(), 1);
@@ -484,9 +481,9 @@ mod tests {
         let mut m = model();
         for _ in 0..10 {
             loaded(&mut m, 0);
-            m.now += Duration::seconds(15);
+            m.now += SignedDuration::from_secs(15);
             fail(&mut m, 0, RequestKey::RefreshDagList, false);
-            m.now += Duration::seconds(15);
+            m.now += SignedDuration::from_secs(15);
         }
         assert!(m.ui.toasts.is_empty());
         assert_eq!(m.errors.entries()[0].count, 10);
@@ -502,7 +499,7 @@ mod tests {
         };
         twice(&mut m);
         assert_eq!(m.ui.toasts.len(), 1);
-        m.now += Duration::seconds(30);
+        m.now += SignedDuration::from_secs(30);
         twice(&mut m);
         assert_eq!(m.ui.toasts.len(), 1);
         m.now += TOAST_AGAIN_AFTER;
@@ -522,9 +519,9 @@ mod tests {
             let mut m = model();
             loaded(&mut m, 0);
             fail(&mut m, 0, part.clone(), false);
-            m.now += Duration::seconds(15);
+            m.now += SignedDuration::from_secs(15);
             loaded(&mut m, 0);
-            m.now += Duration::seconds(15);
+            m.now += SignedDuration::from_secs(15);
             loaded(&mut m, 0);
             assert!(m.ui.toasts.is_empty(), "{part:?}");
             assert_eq!(m.errors.entries()[0].count, 1, "{part:?}");
@@ -539,7 +536,7 @@ mod tests {
             fail(&mut m, 0, part.clone(), false);
             assert!(m.ui.toasts.is_empty(), "{part:?}");
             for _ in 1..60 {
-                m.now += Duration::seconds(15);
+                m.now += SignedDuration::from_secs(15);
                 loaded(&mut m, 0);
                 fail(&mut m, 0, part.clone(), false);
             }
@@ -612,7 +609,7 @@ mod tests {
             "d runs query failed: timed out after 30 s."
         );
         for _ in 0..10 {
-            m.now += Duration::seconds(15);
+            m.now += SignedDuration::from_secs(15);
             fail(&mut m, 0, newest_runs("d"), false);
         }
         assert_eq!(m.ui.toasts.len(), 1);
@@ -760,10 +757,10 @@ mod tests {
         );
         assert_eq!(m.ui.toasts[0].kind, ToastKind::Info);
         assert!(m.errors.entries().is_empty(), "slow is not an error");
-        m.now += Duration::minutes(4);
+        m.now += SignedDuration::from_mins(4);
         slow(&mut m, 0, event_log());
         assert_eq!(m.ui.toasts.len(), 1);
-        m.now += Duration::minutes(1);
+        m.now += SignedDuration::from_mins(1);
         slow(&mut m, 0, event_log());
         assert_eq!(m.ui.toasts.len(), 2, "five minutes after the last toast");
     }

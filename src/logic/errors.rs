@@ -158,7 +158,7 @@ pub fn transient(error: &ClientError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone, Utc};
+    use crate::logic::zone::{date, instant};
 
     fn ti() -> TiKey {
         TiKey {
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn every_request_is_named_in_plain_english() {
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = instant(2026, 1, 1, 0, 0, 0);
         let d = || Some("d".to_string());
         let cases: Vec<(RequestKey, &str, Option<String>)> = vec![
             (RequestKey::Check, "Instance check", None),
@@ -275,8 +275,8 @@ mod tests {
             (
                 RequestKey::DayCounts {
                     dag_id: "d".into(),
-                    day: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-                    zone: chrono_tz::UTC,
+                    day: date(2026, 1, 1),
+                    zone: crate::logic::zone::Tz::UTC,
                 },
                 "d day counts query",
                 d(),

@@ -1,7 +1,7 @@
 //! Task time bars: how long each task instance queued and ran, drawn as a
 //! bar in a grid cell, and the grid rows when mapped instances get their own.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::{TaskInstance, TiState};
 
@@ -26,13 +26,13 @@ impl TaskTime {
     }
 }
 
-fn seconds(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
-    ((to - from).num_milliseconds().max(0)) as f64 / 1000.0
+fn seconds(from: Timestamp, to: Timestamp) -> f64 {
+    ((to - from).as_millis().max(0)) as f64 / 1000.0
 }
 
 /// How long `ti` queued and ran. `None` when it has no time of its own: it
 /// never ran, or its dates are left over from an earlier try.
-pub fn task_time(ti: &TaskInstance, now: DateTime<Utc>) -> Option<TaskTime> {
+pub fn task_time(ti: &TaskInstance, now: Timestamp) -> Option<TaskTime> {
     let (q, s, e) = (ti.queued_when, ti.start_date, ti.end_date);
     match ti.state {
         TiState::Skipped
@@ -80,7 +80,7 @@ pub fn task_time(ti: &TaskInstance, now: DateTime<Utc>) -> Option<TaskTime> {
 }
 
 /// The instance with the longest total, for a mapped task's own bar.
-pub fn longest_time(tis: &[&TaskInstance], now: DateTime<Utc>) -> Option<TaskTime> {
+pub fn longest_time(tis: &[&TaskInstance], now: Timestamp) -> Option<TaskTime> {
     tis.iter()
         .filter_map(|ti| task_time(ti, now))
         .max_by(|a, b| a.total().total_cmp(&b.total()))
@@ -176,14 +176,14 @@ pub fn next_row(rows: &[GridRow], at: usize, down: bool) -> Option<usize> {
 mod tests {
     use super::GridRow::{Instance, More, Task};
     use super::*;
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use serde_json::{Value, json};
 
     fn at(clock: &str) -> Value {
         json!(format!("2026-12-03T{clock}Z"))
     }
 
-    fn now() -> DateTime<Utc> {
+    fn now() -> Timestamp {
         "2026-12-03T06:15:00Z".parse().unwrap()
     }
 

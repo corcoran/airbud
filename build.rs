@@ -21,7 +21,7 @@ fn main() {
                 .map(|sha| sha[..7].to_string())
         })
         .unwrap_or_else(|| "unknown".to_string());
-    let build_date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let build_date = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
     println!("cargo:rustc-env=GIT_HASH={git_hash}");
     println!("cargo:rustc-env=BUILD_DATE={build_date}");
 

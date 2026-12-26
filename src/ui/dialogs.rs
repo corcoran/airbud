@@ -158,7 +158,7 @@ pub fn render_instances(f: &mut Frame, area: Rect, model: &Model, selected: usiz
             let stale_age = i.stale.then_some(i.last_refreshed).flatten().map(|at| {
                 format!(
                     "{} ago",
-                    short_duration((model.now - at).num_seconds().max(0) as f64)
+                    short_duration((model.now - at).as_secs().max(0) as f64)
                 )
             });
             let status =
@@ -2212,7 +2212,7 @@ mod tests {
     fn instance_list_marks_the_current_instance_and_shows_status() {
         let yaml = "instances:\n  - name: alpha\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: beta\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n    production: true\n";
         let config = crate::config::Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut model = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut model = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         model.instances[1].status = crate::model::InstanceStatus::Failed("no answer".into());
         let out = render_to_string(60, 8, |f| render_instances(f, f.area(), &model, 1));
         assert!(out.contains("Instances"), "{out}");

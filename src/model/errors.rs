@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::logic::errors::What;
 use crate::services::instance::RequestKey;
@@ -10,17 +10,17 @@ pub const KEPT: usize = 100;
 
 /// The same toast is not raised again within this time. A repeat after a
 /// longer quiet gap starts a new episode.
-pub const TOAST_AGAIN_AFTER: Duration = Duration::minutes(5);
+pub const TOAST_AGAIN_AFTER: SignedDuration = SignedDuration::from_mins(5);
 
 pub struct ErrorEntry {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub instance: usize,
     pub what: What,
     pub why: String,
     pub transient: bool,
     pub count: u32,
     pub seen: bool,
-    pub toasted_at: Option<DateTime<Utc>>,
+    pub toasted_at: Option<Timestamp>,
     /// Whether the latest record was the first, or came `TOAST_AGAIN_AFTER`
     /// or more after the one before it.
     pub new_episode: bool,
@@ -32,9 +32,9 @@ pub struct ErrorEntry {
 pub struct ErrorLog {
     /// Newest first.
     entries: Vec<ErrorEntry>,
-    pub last_background_toast: Option<DateTime<Utc>>,
+    pub last_background_toast: Option<Timestamp>,
     /// When a slow request last toasted, by instance and what.
-    pub slow_toasts: HashMap<(usize, String), DateTime<Utc>>,
+    pub slow_toasts: HashMap<(usize, String), Timestamp>,
 }
 
 impl ErrorLog {
@@ -44,7 +44,7 @@ impl ErrorLog {
 
     pub fn record(
         &mut self,
-        at: DateTime<Utc>,
+        at: Timestamp,
         instance: usize,
         what: What,
         why: String,
@@ -147,10 +147,9 @@ impl RefreshStreaks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
-    fn t(secs: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(1_800_000_000 + secs, 0).unwrap()
+    fn t(secs: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + secs).unwrap()
     }
 
     fn what(text: &str) -> What {
@@ -179,7 +178,7 @@ mod tests {
     #[test]
     fn a_repeat_in_a_new_episode_is_unseen_again() {
         let mut log = ErrorLog::default();
-        let gap = TOAST_AGAIN_AFTER.num_seconds();
+        let gap = TOAST_AGAIN_AFTER.as_secs();
         log.record(t(0), 0, what("the DAG list"), "timed out".into(), true);
         log.mark_seen();
         log.record(t(gap), 0, what("the DAG list"), "timed out".into(), true);
@@ -201,7 +200,7 @@ mod tests {
     #[test]
     fn a_repeat_after_a_quiet_gap_starts_a_new_episode() {
         let mut log = ErrorLog::default();
-        let gap = TOAST_AGAIN_AFTER.num_seconds();
+        let gap = TOAST_AGAIN_AFTER.as_secs();
         let mut record = |secs| {
             log.record(t(secs), 0, what("a"), "x".into(), false)
                 .new_episode

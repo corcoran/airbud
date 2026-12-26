@@ -109,8 +109,8 @@ pub fn details_model_for(yaml: &str) -> crate::model::Model {
     use crate::services::instance::{Response, ResponseBody};
 
     let config = Config::from_yaml(yaml, &|_| None).unwrap();
-    let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-    m.now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 28, 9, 10, 0).unwrap();
+    let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+    m.now = crate::logic::zone::instant(2026, 11, 28, 9, 10, 0);
     m.instances[0].last_refreshed = Some(m.now);
     m.open_details("d".into());
     let task = |id: &str, down: &[&str], mapped: bool| {

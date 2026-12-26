@@ -1,6 +1,6 @@
 //! What the DAG view's error box shows for one try of a task: its log cut down to the error.
 
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 
 use crate::airflow::types::TiState;
 use crate::logic::failure::error_summary;
@@ -125,7 +125,7 @@ fn unreadable(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::airflow::types::TiState;
-    use chrono_tz::Tz;
+    use crate::logic::zone::Tz;
 
     const FAILED: &str = include_str!("../../tests/fixtures/v1/log_failed.txt");
     const ROOT: Option<&str> = Some("/opt/airflow/dags");

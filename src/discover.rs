@@ -150,7 +150,7 @@ pub fn run(
     let aws_profile = std::env::var("AWS_PROFILE").ok();
     let timezone = iana_time_zone::get_timezone()
         .ok()
-        .filter(|name| name.parse::<chrono_tz::Tz>().is_ok());
+        .filter(|name| name.parse::<crate::logic::zone::Tz>().is_ok());
     run_with(
         config_path,
         opts,

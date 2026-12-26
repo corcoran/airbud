@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Span, Timestamp};
 
 use crate::airflow::types::{Dag, DagRun, RunState};
 use crate::cache::DayCounts;
@@ -16,7 +17,7 @@ use crate::logic::today::{Zone, day_start, schedule_of};
 pub const MIN_DAYS: usize = 7;
 pub const MAX_DAYS: usize = 28;
 /// A day's counts stop changing this long after it ends.
-const SETTLE: Duration = Duration::hours(2);
+const SETTLE: SignedDuration = SignedDuration::from_hours(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cell {
@@ -75,20 +76,20 @@ pub fn cell_text(cell: &Cell) -> String {
 }
 
 /// The `days` days ending at `end_day`, oldest first.
-pub fn week_days(end_day: NaiveDate, days: usize) -> Vec<NaiveDate> {
+pub fn week_days(end_day: Date, days: usize) -> Vec<Date> {
     (0..days)
-        .map(|i| end_day - Duration::days((days - 1 - i) as i64))
+        .map(|i| end_day - Span::new().days((days - 1 - i) as i64))
         .collect()
 }
 
 /// `[start, end)` of `day` in `tz`.
-pub fn day_bounds(day: NaiveDate, tz: Tz) -> (DateTime<Utc>, DateTime<Utc>) {
-    let next = day.succ_opt().unwrap_or(day);
+pub fn day_bounds(day: Date, tz: Tz) -> (Timestamp, Timestamp) {
+    let next = day.tomorrow().unwrap_or(day);
     (day_start(day, tz), day_start(next, tz))
 }
 
 /// Counts of a day that ended long enough ago do not change and may be kept.
-pub fn is_finished(day_end: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+pub fn is_finished(day_end: Timestamp, now: Timestamp) -> bool {
     now >= day_end + SETTLE
 }
 
@@ -99,8 +100,8 @@ pub fn is_frequent(dag: &Dag) -> bool {
 
 /// The scheduled run that answers each interval end: a run answers the
 /// interval it ends, and of two the one that started first, or has not.
-fn answering_runs(runs: &[DagRun]) -> HashMap<DateTime<Utc>, &DagRun> {
-    let mut by_end: HashMap<DateTime<Utc>, &DagRun> = HashMap::new();
+fn answering_runs(runs: &[DagRun]) -> HashMap<Timestamp, &DagRun> {
+    let mut by_end: HashMap<Timestamp, &DagRun> = HashMap::new();
     for run in runs.iter().filter(|r| r.run_type == "scheduled") {
         let Some(end) = run.data_interval_end else {
             continue;
@@ -119,8 +120,8 @@ fn answering_runs(runs: &[DagRun]) -> HashMap<DateTime<Utc>, &DagRun> {
 /// answers it.
 fn answers<'a>(
     s: &Schedule,
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
+    day_start: Timestamp,
+    day_end: Timestamp,
     runs: &'a [DagRun],
 ) -> Vec<(Interval, Option<&'a DagRun>)> {
     let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
@@ -130,7 +131,7 @@ fn answers<'a>(
 
 fn pair<'a>(
     intervals: &[Interval],
-    by_end: &HashMap<DateTime<Utc>, &'a DagRun>,
+    by_end: &HashMap<Timestamp, &'a DagRun>,
 ) -> Vec<(Interval, Option<&'a DagRun>)> {
     intervals
         .iter()
@@ -139,13 +140,13 @@ fn pair<'a>(
 }
 
 /// The intervals of `intervals`, sorted by end, that end in `[from, to)`.
-fn ending_in(intervals: &[Interval], from: DateTime<Utc>, to: DateTime<Utc>) -> &[Interval] {
+fn ending_in(intervals: &[Interval], from: Timestamp, to: Timestamp) -> &[Interval] {
     let a = intervals.partition_point(|i| i.end < from);
     let b = intervals.partition_point(|i| i.end < to);
     &intervals[a..b.max(a)]
 }
 
-fn run_time(run: &DagRun, fallback: DateTime<Utc>, tz: Tz) -> String {
+fn run_time(run: &DagRun, fallback: Timestamp, tz: Tz) -> String {
     clock(run.start_date.unwrap_or(fallback), tz)
 }
 
@@ -171,10 +172,10 @@ fn severity(cell: &Cell) -> u8 {
 pub fn classify_day(
     s: &Schedule,
     tz: Tz,
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
+    day_start: Timestamp,
+    day_end: Timestamp,
     runs: &[DagRun],
-    now: DateTime<Utc>,
+    now: Timestamp,
     late_after_minutes: i64,
     paused: bool,
 ) -> Cell {
@@ -186,14 +187,14 @@ pub fn classify_day(
 fn classify_pairs(
     pairs: &[(Interval, Option<&DagRun>)],
     tz: Tz,
-    now: DateTime<Utc>,
+    now: Timestamp,
     late_after_minutes: i64,
     paused: bool,
 ) -> Cell {
     if pairs.is_empty() {
         return Cell::NotScheduled;
     }
-    let grace = Duration::minutes(late_after_minutes);
+    let grace = SignedDuration::from_mins(late_after_minutes);
     let cells: Vec<Cell> = pairs
         .iter()
         .map(|(interval, run)| match run {
@@ -247,11 +248,11 @@ fn pick_run<'a>(pairs: &[(Interval, Option<&'a DagRun>)]) -> Option<&'a DagRun> 
 }
 
 /// How many runs a schedule expects in `[from, to)`.
-pub fn expected_count(s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>) -> u64 {
+pub fn expected_count(s: &Schedule, from: Timestamp, to: Timestamp) -> u64 {
     match s {
         Schedule::Every(step) => {
-            let step = step.num_seconds().max(1);
-            ((to - from).num_seconds().max(0) / step) as u64
+            let step = step.as_secs().max(1);
+            ((to - from).as_secs().max(0) / step) as u64
         }
         _ => expected_intervals(s, from, to, None).len() as u64,
     }
@@ -264,10 +265,10 @@ pub fn expected_count(s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>) -> u
 /// now, whichever is first.
 pub fn counts_cell(
     expected: u64,
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
+    day_start: Timestamp,
+    day_end: Timestamp,
     counts: DayCounts,
-    now: DateTime<Utc>,
+    now: Timestamp,
     paused: bool,
 ) -> Cell {
     if paused && counts.total == 0 {
@@ -287,12 +288,7 @@ pub fn counts_cell(
 
 /// A DAG with no schedule, or a paused one whose zone is not known, shows the
 /// runs that happened: one run by its start time, several by their counts.
-pub fn runs_cell(
-    tz: Tz,
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
-    runs: &[DagRun],
-) -> Cell {
+pub fn runs_cell(tz: Tz, day_start: Timestamp, day_end: Timestamp, runs: &[DagRun]) -> Cell {
     let day = day_runs(day_start, day_end, runs);
     let failed = day.iter().filter(|r| r.state == RunState::Failed).count() as u64;
     match day[..] {
@@ -314,18 +310,14 @@ pub fn runs_cell(
     }
 }
 
-fn day_runs(day_start: DateTime<Utc>, day_end: DateTime<Utc>, runs: &[DagRun]) -> Vec<&DagRun> {
+fn day_runs(day_start: Timestamp, day_end: Timestamp, runs: &[DagRun]) -> Vec<&DagRun> {
     runs.iter()
         .filter(|r| r.start_date.is_some_and(|t| t >= day_start && t < day_end))
         .collect()
 }
 
 /// The run Enter opens on a cell of `runs_cell`: the first failed run, else the newest.
-pub fn run_in_day(
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
-    runs: &[DagRun],
-) -> Option<&DagRun> {
+pub fn run_in_day(day_start: Timestamp, day_end: Timestamp, runs: &[DagRun]) -> Option<&DagRun> {
     let day = day_runs(day_start, day_end, runs);
     day.iter()
         .filter(|r| r.state == RunState::Failed)
@@ -366,7 +358,7 @@ pub fn ran(row: &WeekRow) -> bool {
 }
 
 /// A span of time, from inclusive to exclusive.
-pub type Window = (DateTime<Utc>, DateTime<Utc>);
+pub type Window = (Timestamp, Timestamp);
 
 /// Adds `window` to `covered`, kept sorted, with windows that overlap or touch merged.
 pub fn add_covered(covered: &mut Vec<Window>, window: Window) {
@@ -386,7 +378,7 @@ pub fn add_covered(covered: &mut Vec<Window>, window: Window) {
 }
 
 /// Whether `covered`, merged by `add_covered`, holds all of `from..to`.
-pub fn covers(covered: &[Window], from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+pub fn covers(covered: &[Window], from: Timestamp, to: Timestamp) -> bool {
     covered.iter().any(|&(f, t)| f <= from && to <= t)
 }
 
@@ -416,25 +408,25 @@ pub fn gaps(covered: &[Window], window: Window) -> Vec<Window> {
 }
 
 /// How many runs a schedule expects in a span; see `expected_count`.
-pub type ExpectedCount<'a> = dyn Fn(&Schedule, DateTime<Utc>, DateTime<Utc>) -> u64 + 'a;
+pub type ExpectedCount<'a> = dyn Fn(&Schedule, Timestamp, Timestamp) -> u64 + 'a;
 
 /// What `build_week_rows` reads.
 pub struct Inputs<'a> {
     /// Oldest first.
-    pub days: &'a [NaiveDate],
+    pub days: &'a [Date],
     /// The zone the days are cut in and times are shown in.
     pub tz: Tz,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     pub late_after_minutes: i64,
     /// What the fetched runs cover, merged by `add_covered`. Empty until the first answer.
     pub covered: &'a [Window],
     pub zone: &'a dyn Fn(&str) -> Zone,
     /// The runs of the window per DAG.
     pub runs: &'a HashMap<String, Vec<DagRun>>,
-    pub counts: &'a dyn Fn(&str, NaiveDate) -> Option<DayCounts>,
+    pub counts: &'a dyn Fn(&str, Date) -> Option<DayCounts>,
     /// The end of the interval of a DAG's first run, when known. Nothing is
     /// expected before it.
-    pub first_run: &'a dyn Fn(&str) -> Option<DateTime<Utc>>,
+    pub first_run: &'a dyn Fn(&str) -> Option<Timestamp>,
     /// `expected_count`, or a remembered copy of it.
     pub expected_count: &'a ExpectedCount<'a>,
 }
@@ -550,7 +542,7 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
                 && !dag.is_paused
                 && !inp.covered.is_empty()
                 && matches!(schedule, Schedule::Cron { .. } | Schedule::Every(_))
-                && inp.days.last() == Some(&inp.now.with_timezone(&inp.tz).date_naive())
+                && inp.days.last() == Some(&inp.tz.day(inp.now))
                 && let Some(label) = next_label(&schedule, runs, inp.now, inp.tz)
                 && let Some(last) = cells.last_mut()
             {
@@ -592,12 +584,12 @@ pub fn build_week_rows(inp: &Inputs, dags: &[Dag]) -> Vec<WeekRow> {
 }
 
 /// The date of the next expected run, like `Dec 1`.
-fn next_label(s: &Schedule, runs: &[DagRun], now: DateTime<Utc>, tz: Tz) -> Option<String> {
+fn next_label(s: &Schedule, runs: &[DagRun], now: Timestamp, tz: Tz) -> Option<String> {
     let anchor = runs.iter().filter_map(|r| r.data_interval_end).max();
-    let next = expected_intervals(s, now, now + Duration::days(400), anchor)
+    let next = expected_intervals(s, now, now + SignedDuration::from_hours(24 * 400), anchor)
         .into_iter()
         .next()?;
-    Some(next.end.with_timezone(&tz).format("%b %-d").to_string())
+    Some(tz.at(next.end).strftime("%b %-d").to_string())
 }
 
 pub const SCHEDULE_WIDTH: usize = 7;
@@ -653,7 +645,7 @@ pub fn layout_for(width: u16, days: usize) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::airflow::types::ScheduleInterval;
-    use chrono::TimeZone;
+    use crate::logic::zone::{date, instant};
 
     #[test]
     fn covered_windows_merge_and_leave_gaps() {
@@ -674,8 +666,8 @@ mod tests {
         assert_eq!(gaps(&[w(22, 23), w(24, 26)], w(22, 26)), [w(23, 24)]);
     }
 
-    fn utc(d: u32, h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
+    fn utc(d: u32, h: u32, m: u32) -> Timestamp {
+        instant(2026, 11, d, h, m, 0)
     }
 
     fn cron(expr: &str) -> Schedule {
@@ -687,7 +679,7 @@ mod tests {
     }
 
     /// A scheduled run for the interval ending at `end` that started at `start`.
-    fn run(end: DateTime<Utc>, start: DateTime<Utc>, state: &str) -> DagRun {
+    fn run(end: Timestamp, start: Timestamp, state: &str) -> DagRun {
         serde_json::from_value(serde_json::json!({
             "dag_id": "d", "dag_run_id": format!("r-{end}"), "run_type": "scheduled",
             "state": state, "start_date": start, "data_interval_end": end,
@@ -696,7 +688,7 @@ mod tests {
     }
 
     /// Wednesday the 25th, judged at `now`.
-    fn day25(s: &Schedule, runs: &[DagRun], now: DateTime<Utc>, paused: bool) -> Cell {
+    fn day25(s: &Schedule, runs: &[DagRun], now: Timestamp, paused: bool) -> Cell {
         classify_day(
             s,
             Tz::UTC,
@@ -781,15 +773,13 @@ mod tests {
             }))
             .unwrap()
         };
-        let days: Vec<NaiveDate> = (0..7)
-            .map(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+        let days: Vec<Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::from([(
             "d".to_string(),
             vec![run(utc(25, 6, 0), utc(25, 6, 0), "failed")],
         )]);
         let zone = |_: &str| Zone::Known("UTC".to_string());
-        let counts = |_: &str, _: NaiveDate| None;
+        let counts = |_: &str, _: Date| None;
         let inp = Inputs {
             days: &days,
             tz: Tz::UTC,
@@ -814,15 +804,13 @@ mod tests {
             "schedule_interval": {"__type": "CronExpression", "value": "0 6 * * *"},
         }))
         .unwrap();
-        let days: Vec<NaiveDate> = (0..7)
-            .map(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+        let days: Vec<Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::from([(
             "d".to_string(),
             vec![run(utc(25, 6, 0), utc(25, 6, 0), "failed")],
         )]);
         let zone = |_: &str| Zone::Unmatched;
-        let counts = |_: &str, _: NaiveDate| None;
+        let counts = |_: &str, _: Date| None;
         let inp = Inputs {
             days: &days,
             tz: Tz::UTC,
@@ -876,7 +864,7 @@ mod tests {
         );
     }
 
-    fn queued(end: DateTime<Utc>) -> DagRun {
+    fn queued(end: Timestamp) -> DagRun {
         let mut r = run(end, end, "queued");
         r.start_date = None;
         r
@@ -916,7 +904,7 @@ mod tests {
         DayCounts { total, failed }
     }
 
-    fn counts_on(day: u32, c: DayCounts, now: DateTime<Utc>, paused: bool) -> Cell {
+    fn counts_on(day: u32, c: DayCounts, now: Timestamp, paused: bool) -> Cell {
         let (from, to) = (utc(day, 0, 0), utc(day + 1, 0, 0));
         counts_cell(
             expected_count(&hourly(), from, to.min(now)),
@@ -979,7 +967,7 @@ mod tests {
 
     #[test]
     fn a_fixed_step_schedule_expects_one_run_per_step() {
-        let every = Schedule::Every(Duration::minutes(30));
+        let every = Schedule::Every(SignedDuration::from_mins(30));
         let cell = counts_cell(
             expected_count(&every, utc(25, 0, 0), utc(26, 0, 0)),
             utc(25, 0, 0),
@@ -1076,18 +1064,15 @@ mod tests {
 
     /// The week of the 22nd to the 28th at 09:00 on the 28th. `daily` (06:00)
     /// first ran on the 26th, `often` (every 20 minutes) at 10:00 that day.
-    fn new_dags_week(first_run: &dyn Fn(&str) -> Option<DateTime<Utc>>) -> Vec<WeekRow> {
-        let days: Vec<NaiveDate> = (0..7)
-            .map(|i| NaiveDate::from_ymd_opt(2026, 11, 22 + i).unwrap())
-            .collect();
+    fn new_dags_week(first_run: &dyn Fn(&str) -> Option<Timestamp>) -> Vec<WeekRow> {
+        let days: Vec<Date> = (0..7).map(|i| date(2026, 11, 22 + i)).collect();
         let runs = HashMap::from([(
             "daily".to_string(),
             (26..=28)
                 .map(|d| run(utc(d, 6, 0), utc(d, 6, 0), "success"))
                 .collect(),
         )]);
-        let counts = |id: &str, day: NaiveDate| -> Option<DayCounts> {
-            use chrono::Datelike;
+        let counts = |id: &str, day: Date| -> Option<DayCounts> {
             let total = match day.day() {
                 22..=25 => 0,
                 26 => 42,

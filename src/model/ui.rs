@@ -452,7 +452,7 @@ pub enum TerminalRequest {
 #[derive(Debug, Clone)]
 pub struct UiState {
     /// When the splash art started. `None` when it is not on the screen.
-    pub splash: Option<chrono::DateTime<chrono::Utc>>,
+    pub splash: Option<jiff::Timestamp>,
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
     pub terminal_requests: Vec<TerminalRequest>,
@@ -510,7 +510,7 @@ pub struct UiState {
     pub pending_try: Option<i32>,
     /// When the Today or Week window last moved. Its load waits until the
     /// window has stayed put for `today::SETTLE`.
-    pub schedule_moved_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub schedule_moved_at: Option<jiff::Timestamp>,
     /// Grid moves pressed before the open DAG's runs and tasks both arrived.
     /// The later arrival applies them.
     pub pending_moves: Vec<GridMove>,
@@ -640,8 +640,8 @@ pub struct LabelCache {
 #[derive(Debug, Clone)]
 pub struct ShownWeek {
     pub instance: usize,
-    pub end_day: chrono::NaiveDate,
-    pub tz: chrono_tz::Tz,
+    pub end_day: jiff::civil::Date,
+    pub tz: crate::logic::zone::Tz,
     pub rows: Vec<crate::logic::week::WeekRow>,
 }
 

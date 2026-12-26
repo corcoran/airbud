@@ -1,7 +1,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::types::{
     Connection, Dag, DagDetails, DagRun, DagWarning, EventLog, Health, ImportError, LogChunk, Page,
@@ -126,10 +126,10 @@ pub struct RunQuery {
     pub limit: u32,
     pub offset: u32,
     pub order_by: Option<String>,
-    pub execution_date_gte: Option<DateTime<Utc>>,
-    pub execution_date_lte: Option<DateTime<Utc>>,
-    pub start_date_gte: Option<DateTime<Utc>>,
-    pub end_date_gte: Option<DateTime<Utc>>,
+    pub execution_date_gte: Option<Timestamp>,
+    pub execution_date_lte: Option<Timestamp>,
+    pub start_date_gte: Option<Timestamp>,
+    pub end_date_gte: Option<Timestamp>,
     pub states: Vec<String>,
 }
 
@@ -154,12 +154,12 @@ impl Default for RunQuery {
 pub struct BatchRunQuery {
     pub dag_ids: Vec<String>,
     pub states: Vec<String>,
-    pub execution_date_gte: Option<DateTime<Utc>>,
-    pub execution_date_lte: Option<DateTime<Utc>>,
-    pub start_date_gte: Option<DateTime<Utc>>,
-    pub start_date_lte: Option<DateTime<Utc>>,
-    pub end_date_gte: Option<DateTime<Utc>>,
-    pub end_date_lte: Option<DateTime<Utc>>,
+    pub execution_date_gte: Option<Timestamp>,
+    pub execution_date_lte: Option<Timestamp>,
+    pub start_date_gte: Option<Timestamp>,
+    pub start_date_lte: Option<Timestamp>,
+    pub end_date_gte: Option<Timestamp>,
+    pub end_date_lte: Option<Timestamp>,
     pub order_by: Option<String>,
     /// Page size. 100 when `None`.
     pub page_limit: Option<u32>,
@@ -254,7 +254,7 @@ pub struct Clear {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub conf: serde_json::Map<String, serde_json::Value>,
-    pub logical_date: Option<DateTime<Utc>>,
+    pub logical_date: Option<Timestamp>,
     pub note: Option<String>,
 }
 
@@ -267,7 +267,7 @@ impl Trigger {
         if let Some(at) = self.logical_date {
             body.insert(
                 "logical_date".into(),
-                serde_json::Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                serde_json::Value::String(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
             );
         }
         if let Some(note) = self.note.as_ref().filter(|n| !n.is_empty()) {

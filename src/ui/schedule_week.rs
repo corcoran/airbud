@@ -112,7 +112,7 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 
 fn header(model: &Model, width: usize) -> Line<'static> {
     let instance = model.selected_instance();
-    let zone = if model.tz == chrono_tz::Tz::UTC {
+    let zone = if model.tz == crate::logic::zone::Tz::UTC {
         "UTC".to_string()
     } else {
         model.tz.name().to_string()
@@ -262,17 +262,19 @@ mod tests {
     use crate::cache::DayCounts;
     use crate::config::Config;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::Tz;
+    use crate::logic::zone::{date, instant};
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-    use chrono_tz::Tz;
+    use jiff::Timestamp;
+    use jiff::civil::Date;
 
-    fn at(d: u32, h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap()
+    fn at(d: u32, h: u32, m: u32) -> Timestamp {
+        instant(2026, 11, d, h, m, 0)
     }
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
+    fn day(d: u32) -> Date {
+        date(2026, 11, d)
     }
 
     fn dag(id: &str, schedule: serde_json::Value, paused: bool) -> crate::airflow::types::Dag {

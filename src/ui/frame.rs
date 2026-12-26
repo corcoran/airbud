@@ -201,7 +201,7 @@ fn right_spans(model: &Model, room: usize) -> Vec<Span<'static>> {
         .selected_instance()
         .and_then(|i| i.last_refreshed.map(|at| (i, at)))
         .map(|(instance, at)| {
-            let secs = (model.now - at).num_seconds().max(0);
+            let secs = (model.now - at).as_secs().max(0);
             let word = if instance.cached { "cached" } else { "updated" };
             format!(" · {word} {} ago", short_duration(secs as f64))
         })
@@ -393,23 +393,24 @@ pub fn main_title(model: &Model) -> (Line<'static>, Option<Line<'static>>) {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::logic::zone::instant;
     use crate::model::{InstanceStatus, Screen, Tab};
     use crate::ui::render::render;
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::{Duration, TimeZone, Utc};
+    use jiff::SignedDuration;
     use ratatui::style::{Color, Modifier};
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n  - name: beta\n    kind: airflow\n    url: http://127.0.0.1:18081\n    username: u\n    password: p\n  - name: production\n    kind: mwaa\n    environment: p\n    region: eu-west-1\n    production: true\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 10, 42, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 10, 42, 0);
         for i in &mut m.instances {
             i.status = InstanceStatus::Ok {
                 dag_count: 0,
                 version: "2.10.0".into(),
             };
-            i.last_refreshed = Some(m.now - Duration::seconds(3));
+            i.last_refreshed = Some(m.now - SignedDuration::from_secs(3));
         }
         m
     }

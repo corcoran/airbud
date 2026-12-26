@@ -220,10 +220,7 @@ fn content(model: &Model) -> Content {
 /// `Run 2026-11-29 06:00`: the run's time as the grid labels it, in the display zone.
 fn run_heading(model: &Model, run: &DagRun) -> String {
     match crate::logic::runs::run_time(run) {
-        Some(t) => format!(
-            "Run {}",
-            t.with_timezone(&model.tz).format("%Y-%m-%d %H:%M")
-        ),
+        Some(t) => format!("Run {}", model.tz.at(t).strftime("%Y-%m-%d %H:%M")),
         None => format!("Run {}", run.dag_run_id),
     }
 }
@@ -454,6 +451,7 @@ mod tests {
     use crate::airflow::client::TiKey;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::named;
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{details_model, render_to_buffer, render_to_string, ti};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -516,7 +514,7 @@ mod tests {
             "{}",
             draw(&m)
         );
-        m.tz = chrono_tz::Tz::Asia__Tokyo;
+        m.tz = named("Asia/Tokyo");
         assert!(
             draw(&m).contains("┌ Run 2026-11-27 15:00 · plain"),
             "{}",

@@ -2,9 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::logic::zone::Tz;
 use anyhow::Result;
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::airflow::types::{Dag, DagRun, ImportError};
@@ -20,7 +21,7 @@ pub struct Snapshot {
     pub dags: Vec<Dag>,
     pub recent: HashMap<String, Vec<DagRun>>,
     pub import_errors: Vec<ImportError>,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,20 +92,20 @@ impl Cache {
     }
 
     /// The local day the splash last showed.
-    pub fn splash_day(&self) -> Option<NaiveDate> {
+    pub fn splash_day(&self) -> Option<Date> {
         let day: String = self
             .conn
             .query_row("SELECT day FROM splash LIMIT 1", [], |r| r.get(0))
             .ok()?;
-        NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()
+        day.parse().ok()
     }
 
     /// Saves `day` as the day the splash last showed.
-    pub fn set_splash_day(&self, day: NaiveDate) -> Result<()> {
+    pub fn set_splash_day(&self, day: Date) -> Result<()> {
         self.conn.execute("DELETE FROM splash", [])?;
         self.conn.execute(
             "INSERT INTO splash (day) VALUES (?1)",
-            [day.format("%Y-%m-%d").to_string()],
+            [day.strftime("%Y-%m-%d").to_string()],
         )?;
         Ok(())
     }
@@ -115,14 +116,14 @@ impl Cache {
         dags: &[Dag],
         recent: &HashMap<String, Vec<DagRun>>,
         import_errors: &[ImportError],
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO snapshots (instance, at, dags, recent, import_errors)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 instance,
-                at.to_rfc3339(),
+                at.to_string(),
                 serde_json::to_string(dags)?,
                 serde_json::to_string(recent)?,
                 serde_json::to_string(import_errors)?,
@@ -142,7 +143,7 @@ impl Cache {
             )
             .ok()?;
         Some(Snapshot {
-            at: DateTime::parse_from_rfc3339(&at).ok()?.with_timezone(&Utc),
+            at: at.parse().ok()?,
             dags: serde_json::from_str(&dags).ok()?,
             recent: serde_json::from_str(&recent).ok()?,
             import_errors: serde_json::from_str(&import_errors).ok()?,
@@ -155,7 +156,7 @@ impl Cache {
         instance: &str,
         dag_id: &str,
         zone: Tz,
-        day: NaiveDate,
+        day: Date,
         c: DayCounts,
     ) -> Result<()> {
         self.conn.execute(
@@ -178,7 +179,7 @@ impl Cache {
         instance: &str,
         dag_id: &str,
         zone: Tz,
-        day: NaiveDate,
+        day: Date,
     ) -> Option<DayCounts> {
         self.conn
             .query_row(
@@ -199,8 +200,8 @@ impl Cache {
     pub fn recent_day_counts(
         &self,
         instance: &str,
-        since: NaiveDate,
-    ) -> Vec<(String, Tz, NaiveDate, DayCounts)> {
+        since: Date,
+    ) -> Vec<(String, Tz, Date, DayCounts)> {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT dag_id, zone, day, total, failed FROM day_counts
              WHERE instance = ?1 AND day >= ?2",
@@ -224,7 +225,7 @@ impl Cache {
                 Some((
                     dag,
                     zone.parse::<Tz>().ok()?,
-                    day.parse::<NaiveDate>().ok()?,
+                    day.parse::<Date>().ok()?,
                     DayCounts {
                         total: total as u64,
                         failed: failed as u64,
@@ -285,7 +286,7 @@ impl SaveQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::logic::zone::{date, instant};
 
     fn dag(id: &str) -> Dag {
         serde_json::from_value(serde_json::json!({
@@ -308,8 +309,8 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+    fn day(d: u32) -> Date {
+        date(2026, 12, d)
     }
 
     #[test]
@@ -360,8 +361,24 @@ mod tests {
         assert_eq!(mode(&db), 0o600);
     }
 
-    fn at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap()
+    fn at() -> Timestamp {
+        instant(2026, 11, 28, 7, 0, 0)
+    }
+
+    #[test]
+    fn a_snapshot_time_reads_with_an_offset_or_a_z() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        cache
+            .save_snapshot("prod", &[], &HashMap::new(), &[], at())
+            .unwrap();
+        for text in ["2026-11-28T07:00:00+00:00", "2026-11-28T07:00:00Z"] {
+            cache
+                .conn
+                .execute("UPDATE snapshots SET at = ?1", [text])
+                .unwrap();
+            assert_eq!(cache.load_snapshot("prod").unwrap().at, at(), "{text}");
+        }
     }
 
     #[test]
@@ -458,7 +475,7 @@ mod tests {
     fn day_counts_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let day = date(2026, 11, 27);
         let utc = Tz::UTC;
         assert_eq!(cache.day_counts("prod", "a", utc, day), None);
         let c = DayCounts {
@@ -474,7 +491,7 @@ mod tests {
     fn day_counts_are_kept_per_zone() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let day = date(2026, 11, 27);
         let paris: Tz = "Europe/Paris".parse().unwrap();
         let a = DayCounts {
             total: 24,
@@ -494,7 +511,7 @@ mod tests {
     fn recent_day_counts_are_listed_for_one_instance() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let day = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let day = |d| date(2026, 11, d);
         let c = DayCounts {
             total: 5,
             failed: 0,
@@ -513,7 +530,7 @@ mod tests {
     #[test]
     fn a_cache_from_before_zones_is_emptied() {
         let dir = tempfile::tempdir().unwrap();
-        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let day = date(2026, 11, 27);
         let cache = Cache::open(dir.path()).unwrap();
         cache
             .conn

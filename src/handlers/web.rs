@@ -110,8 +110,8 @@ mod tests {
     use crate::handlers::responses::apply;
     use crate::model::{GridCursor, Screen, TerminalRequest, ToastKind};
     use crate::services::instance::{RequestKey, Response, ResponseBody};
-    use chrono::{DateTime, Duration, Utc};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use jiff::SignedDuration;
 
     const YAML: &str = "open_command: opener --new-tab\ninstances:\n  - name: plain\n    kind: airflow\n    url: http://a:1/\n    username: u\n    password: p\n  - name: cloud\n    kind: mwaa\n    environment: env-1\n    region: eu-west-1\n";
 
@@ -120,11 +120,9 @@ mod tests {
     fn model() -> Model {
         let mut m = Model::from_config(
             &Config::from_yaml(YAML, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         );
-        m.now = DateTime::parse_from_rfc3339("2026-11-28T10:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        m.now = "2026-11-28T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
         m
     }
 
@@ -208,16 +206,16 @@ mod tests {
         assert_eq!(opened(&mut m), [["--new-tab", LOGIN_URL]]);
         assert_eq!(m.ui.toasts[0].message, "Opened in your browser");
 
-        m.now += Duration::milliseconds(2900);
+        m.now += SignedDuration::from_millis(2900);
         m.tick_web();
         assert!(m.ui.terminal_requests.is_empty(), "not before about 3 s");
-        m.now += Duration::milliseconds(200);
+        m.now += SignedDuration::from_millis(200);
         m.tick_web();
         assert_eq!(
             opened(&mut m),
             [["--new-tab", "https://h.example/dags/my%20dag/grid"]]
         );
-        m.now += Duration::seconds(10);
+        m.now += SignedDuration::from_secs(10);
         m.tick_web();
         assert!(m.ui.terminal_requests.is_empty(), "the link opens once");
     }
@@ -234,12 +232,12 @@ mod tests {
                 body: ResponseBody::WebLogin(login()),
             },
         );
-        m.now += Duration::seconds(5);
+        m.now += SignedDuration::from_secs(5);
         m.tick_web();
         opened(&mut m);
         m.outbox.clear();
 
-        m.now += Duration::hours(10);
+        m.now += SignedDuration::from_hours(10);
         press_w(&mut m);
         assert_eq!(
             opened(&mut m),
@@ -247,7 +245,7 @@ mod tests {
         );
         assert_eq!(mint_requests(&m), 0);
 
-        m.now += Duration::hours(2);
+        m.now += SignedDuration::from_hours(2);
         press_w(&mut m);
         assert!(m.ui.terminal_requests.is_empty());
         assert_eq!(
@@ -273,7 +271,7 @@ mod tests {
         m.nav.pop();
         press_w(&mut m);
         assert!(m.ui.terminal_requests.is_empty());
-        m.now += Duration::seconds(4);
+        m.now += SignedDuration::from_secs(4);
         m.tick_web();
         assert_eq!(opened(&mut m), [["--new-tab", "https://h.example/home"]]);
     }
@@ -283,11 +281,9 @@ mod tests {
     fn two_mwaa() -> Model {
         let mut m = Model::from_config(
             &Config::from_yaml(YAML3, &|_| None).unwrap(),
-            chrono_tz::Tz::UTC,
+            crate::logic::zone::Tz::UTC,
         );
-        m.now = DateTime::parse_from_rfc3339("2026-11-28T10:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        m.now = "2026-11-28T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
         m
     }
 
@@ -329,7 +325,7 @@ mod tests {
             ["https://a.example/aws_mwaa/aws-console-sso?login=true#tok0"]
         );
 
-        m.now += Duration::seconds(1);
+        m.now += SignedDuration::from_secs(1);
         page_on(&mut m, 1, "db");
         press_w(&mut m);
         assert_eq!(
@@ -338,7 +334,7 @@ mod tests {
             "B opens now"
         );
 
-        m.now += Duration::seconds(2);
+        m.now += SignedDuration::from_secs(2);
         m.tick_web();
         assert_eq!(
             urls(&mut m),
@@ -354,7 +350,7 @@ mod tests {
         let mut m = two_mwaa();
         page_on(&mut m, 0, "da");
         press_w(&mut m);
-        m.now += Duration::seconds(1);
+        m.now += SignedDuration::from_secs(1);
         page_on(&mut m, 1, "db");
         press_w(&mut m);
         apply(&mut m, login_of(0));
@@ -366,7 +362,7 @@ mod tests {
                 "https://b.example/aws_mwaa/aws-console-sso?login=true#tok1"
             ]
         );
-        m.now += Duration::seconds(4);
+        m.now += SignedDuration::from_secs(4);
         m.tick_web();
         let mut pages = urls(&mut m);
         pages.sort();
@@ -389,7 +385,7 @@ mod tests {
         page_on(&mut m, 0, "da2");
         press_w(&mut m);
         assert!(m.ui.terminal_requests.is_empty(), "nothing new opens");
-        m.now += Duration::seconds(4);
+        m.now += SignedDuration::from_secs(4);
         m.tick_web();
         assert_eq!(urls(&mut m), ["https://a.example/dags/da2/grid"]);
         m.tick_web();

@@ -23,8 +23,8 @@ impl Model {
 mod tests {
     use crate::config::Config;
     use crate::logic::splash::{HOLD, SCROLL};
+    use crate::logic::zone::Tz;
     use crate::model::{Dialog, Model};
-    use chrono_tz::Tz;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";

@@ -16,8 +16,8 @@ pub mod week;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 
 use crate::airflow::client::TiKey;
 use crate::airflow::plain_host;
@@ -58,7 +58,7 @@ pub struct Model {
     pub tz: Tz,
     /// The machine's time zone.
     pub local_tz: Tz,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     /// A scheduled run that starts later than this after its interval ends is late.
     pub late_after_minutes: i64,
     /// Work for the instance workers. The main loop sends it after each event.
@@ -209,7 +209,7 @@ pub struct InstanceState {
     pub import_errors: Vec<ImportError>,
     /// The last refresh failed; the data shown is older than it should be.
     pub stale: bool,
-    pub last_refreshed: Option<DateTime<Utc>>,
+    pub last_refreshed: Option<Timestamp>,
     /// The data came from the cache and no live DAG list has replaced it yet.
     pub cached: bool,
     pub banner: Option<String>,
@@ -279,7 +279,7 @@ pub struct SelectedTi {
 #[derive(Debug, Clone, Default)]
 pub struct DetailsState {
     /// When the newest runs last arrived.
-    pub loaded_at: Option<DateTime<Utc>>,
+    pub loaded_at: Option<Timestamp>,
     /// How many foreground loads of the newest runs failed since they last arrived.
     pub newest_runs_failures: u32,
     pub details: Option<DagDetails>,
@@ -293,7 +293,7 @@ pub struct DetailsState {
     /// Why the details could not be loaded.
     pub error: Option<String>,
     /// The `before` of an older-runs request that has not been answered.
-    pub older_pending: Option<DateTime<Utc>>,
+    pub older_pending: Option<Timestamp>,
     /// The `limit` that request used.
     pub older_limit: usize,
     /// An older-runs request came back with no more runs than it asked for.
@@ -301,7 +301,7 @@ pub struct DetailsState {
     /// The earliest logical date of the pages loaded in logical date order.
     /// Older pages start below it. A run Airflow made last can be older in
     /// logical date, and starting below that would skip the runs in between.
-    pub paged_to: Option<DateTime<Utc>>,
+    pub paged_to: Option<Timestamp>,
     /// Task instances loaded one by one. They carry the rendered fields the grid batch lacks.
     pub ti_full: HashMap<TiId, TaskInstance>,
     /// The instances of a mapped task, under its map-index -1 id.
@@ -321,7 +321,8 @@ pub struct DetailsState {
     /// such as the instance labels, is kept until it does.
     pub version: u64,
     /// What the error box knows of each task instance's try, and the zone of its times.
-    pub task_errors: HashMap<(TiId, u32), (chrono_tz::Tz, crate::logic::task_error::ErrorText)>,
+    pub task_errors:
+        HashMap<(TiId, u32), (crate::logic::zone::Tz, crate::logic::task_error::ErrorText)>,
     /// The tries whose error box log has been asked for and not answered.
     pub errors_asked: HashSet<(TiId, u32)>,
 }
@@ -517,7 +518,7 @@ impl Model {
             tags: TagState::from_config(config),
             tz,
             local_tz,
-            now: Utc::now(),
+            now: Timestamp::now(),
             late_after_minutes: config.late_after_minutes,
             outbox: Vec::new(),
             log: LogState::default(),
@@ -1544,7 +1545,7 @@ mod tests {
     fn two_instances() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        Model::from_config(&config, chrono_tz::Tz::UTC)
+        Model::from_config(&config, Tz::UTC)
     }
 
     #[test]
@@ -1608,7 +1609,7 @@ mod tests {
     fn instance_state_keeps_tail_command_and_aws_profile() {
         let yaml = "instances:\n  - name: p\n    kind: mwaa\n    environment: e\n    region: us-east-1\n    aws_profile: work\n    tail_command: \"aws logs tail {log_path}\"\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let m = Model::from_config(&config, Tz::UTC);
         assert!(m.instances[0].tail_command.is_some());
         assert_eq!(m.instances[0].aws_profile.as_deref(), Some("work"));
     }
@@ -1617,7 +1618,7 @@ mod tests {
     fn send_background_targets_the_selected_instance_in_the_background_lane() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, Tz::UTC);
         m.selected = 1;
         m.send_background(Request::LoadVariables);
         assert!(matches!(
@@ -1633,7 +1634,7 @@ mod tests {
     fn the_cache_lives_in_an_airbud_folder() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let m = Model::from_config(&config, Tz::UTC);
         assert!(m.cache_dir.ends_with("airbud"), "{:?}", m.cache_dir);
     }
 
@@ -1641,7 +1642,7 @@ mod tests {
     fn hidden_matches_count_dags_behind_the_tag_and_paused_filters() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, Tz::UTC);
         let dag = |id: &str, tag: &str, paused: bool| -> Dag {
             serde_json::from_value(serde_json::json!({
                 "dag_id": id, "is_paused": paused, "fileloc": format!("/{id}.py"),
@@ -1686,7 +1687,7 @@ mod tests {
     fn logins_reach_the_model() {
         let yaml = "logins:\n  work:\n    command: \"saml2aws login\"\ninstances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n    login: work\n  - name: b\n    kind: airflow\n    url: http://b\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let m = Model::from_config(&config, Tz::UTC);
         assert_eq!(m.instances[0].login.as_deref(), Some("work"));
         assert_eq!(m.instances[1].login, None);
         assert_eq!(m.logins["work"], "saml2aws login");

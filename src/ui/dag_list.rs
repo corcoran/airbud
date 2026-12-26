@@ -743,7 +743,7 @@ fn last_run_spans<'a>(row: &DagRow, model: &Model) -> Vec<Span<'a>> {
         (RunState::Running, None) => {
             format!(
                 "{}…",
-                short_duration((model.now - *started).num_seconds() as f64)
+                short_duration((model.now - *started).as_secs() as f64)
             )
         }
         _ => String::new(),
@@ -775,16 +775,17 @@ fn strip_spans<'a>(row: &DagRow) -> Vec<Span<'a>> {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::logic::zone::instant;
     use crate::model::Screen;
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::{TimeZone, Utc};
+
     use ratatui::style::{Color, Modifier};
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: demo\n    kind: airflow\n    url: http://127.0.0.1:18080\n    username: u\n    password: p\n    source:\n      dags: demo/dags\n      remote_dags: /opt/airflow/dags\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
+        m.now = instant(2026, 11, 28, 9, 10, 0);
         m
     }
 

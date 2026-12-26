@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::cache::Cache;
 use crate::config::ShowSplash;
@@ -7,7 +7,7 @@ use crate::model::Model;
 
 /// Puts the splash on the screen when `mode` says it shows today, and saves
 /// today as the day it last showed.
-pub fn start(model: &mut Model, mode: ShowSplash, cache: Option<&Cache>, today: NaiveDate) {
+pub fn start(model: &mut Model, mode: ShowSplash, cache: Option<&Cache>, today: Date) {
     let last = cache.and_then(Cache::splash_day);
     // A toast from the start would run out under the splash before anyone saw it.
     if !model.ui.toasts.is_empty() || !crate::logic::splash::should_show(mode, last, today) {
@@ -25,15 +25,16 @@ pub fn start(model: &mut Model, mode: ShowSplash, cache: Option<&Cache>, today: 
 mod tests {
     use super::*;
     use crate::config::Config;
-    use chrono_tz::Tz;
+    use crate::logic::zone::Tz;
+    use crate::logic::zone::date;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a\n    username: u\n    password: p\n";
         Model::from_config(&Config::from_yaml(yaml, &|_| None).unwrap(), Tz::UTC)
     }
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+    fn day(d: u32) -> Date {
+        date(2026, 12, d)
     }
 
     #[test]

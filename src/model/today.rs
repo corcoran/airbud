@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 
 use crate::airflow::types::{DagDetails, DagRun, ScheduleInterval};
 use crate::logic::runs::merge_runs;
@@ -12,7 +12,7 @@ use crate::model::{Model, Screen};
 use crate::services::instance::{Request, RequestKey};
 
 /// How long the Today or Week window must stay put before it loads.
-pub const SETTLE: chrono::Duration = chrono::Duration::milliseconds(300);
+pub const SETTLE: jiff::SignedDuration = jiff::SignedDuration::from_millis(300);
 
 /// The runs of the Today window, per DAG.
 #[derive(Debug, Clone, Default)]
@@ -32,19 +32,19 @@ pub struct TodayState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodayLoad {
     /// Runs that started before this may be missing.
-    pub from: DateTime<Utc>,
+    pub from: Timestamp,
     /// Runs that started after this may be missing. `None`: none are, as
     /// refreshes add the new ones.
-    pub to: Option<DateTime<Utc>>,
+    pub to: Option<Timestamp>,
     /// When the worker started the last fetch.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// The DAGs whose runs are only the failed and running ones, sorted.
     pub band_dag_ids: Vec<String>,
 }
 
 impl TodayLoad {
     /// The runs hold every run that started in the window from `start` to `end`.
-    pub fn covers(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+    pub fn covers(&self, start: Timestamp, end: Timestamp) -> bool {
         self.from <= start && self.to.is_none_or(|to| end <= to)
     }
 }
@@ -69,9 +69,9 @@ impl TodayState {
     /// loaded one was asked for later, for the window on screen then.
     pub fn apply(
         &mut self,
-        from: DateTime<Utc>,
-        to: Option<DateTime<Utc>>,
-        at: DateTime<Utc>,
+        from: Timestamp,
+        to: Option<Timestamp>,
+        at: Timestamp,
         full: bool,
         band_dag_ids: Vec<String>,
         runs: Vec<DagRun>,
@@ -203,7 +203,7 @@ impl Model {
     }
 
     /// The load of Today's window. `None` while the instance has no DAGs.
-    pub(crate) fn today_load(&self, start: DateTime<Utc>, cell_minutes: i64) -> Option<Request> {
+    pub(crate) fn today_load(&self, start: Timestamp, cell_minutes: i64) -> Option<Request> {
         let instance = self.selected_instance()?;
         if instance.dags.is_empty() {
             return None;
@@ -283,7 +283,7 @@ impl Model {
         Some(self.today_frame_at(*start, *cell_minutes, width))
     }
 
-    fn today_frame_at(&self, start: DateTime<Utc>, cell_minutes: i64, width: u16) -> Frame {
+    fn today_frame_at(&self, start: Timestamp, cell_minutes: i64, width: u16) -> Frame {
         Frame {
             start,
             cell_minutes,

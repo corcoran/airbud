@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
 
 use crate::handlers::switch::switch_instance;
 use crate::handlers::{
@@ -776,6 +776,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::logic::dag_list::ListFilter;
+    use crate::logic::zone::{date, instant, named};
     use crate::model::{InstanceStatus, Screen, WorkerCommand};
     use crate::services::instance::Request;
     use crossterm::event::KeyModifiers;
@@ -1002,9 +1003,9 @@ mod tests {
 
     #[test]
     fn z_toggles_utc_and_local() {
-        let mut m = model_in("UTC", Tz::Europe__Berlin);
+        let mut m = model_in("UTC", named("Europe/Berlin"));
         press(&mut m, KeyCode::Char('z'));
-        assert_eq!(m.tz, Tz::Europe__Berlin);
+        assert_eq!(m.tz, named("Europe/Berlin"));
         press(&mut m, KeyCode::Char('z'));
         assert_eq!(m.tz, Tz::UTC);
         let texts: Vec<_> = m.ui.toasts.iter().map(|t| t.message.as_str()).collect();
@@ -1013,18 +1014,18 @@ mod tests {
 
     #[test]
     fn z_from_an_iana_start_goes_to_utc_then_local() {
-        let mut m = model_in("Asia/Tokyo", Tz::Europe__Berlin);
-        assert_eq!(m.tz, Tz::Asia__Tokyo);
+        let mut m = model_in("Asia/Tokyo", named("Europe/Berlin"));
+        assert_eq!(m.tz, named("Asia/Tokyo"));
         press(&mut m, KeyCode::Char('z'));
         assert_eq!(m.tz, Tz::UTC);
         press(&mut m, KeyCode::Char('z'));
-        assert_eq!(m.tz, Tz::Europe__Berlin);
+        assert_eq!(m.tz, named("Europe/Berlin"));
     }
 
     #[test]
     fn local_config_starts_in_system_zone() {
-        let m = model_in("local", Tz::Europe__Berlin);
-        assert_eq!(m.tz, Tz::Europe__Berlin);
+        let m = model_in("local", named("Europe/Berlin"));
+        assert_eq!(m.tz, named("Europe/Berlin"));
     }
 
     #[test]
@@ -1039,7 +1040,7 @@ mod tests {
     #[test]
     fn letter_keys_held_with_control_do_nothing() {
         let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-        let mut m = model_in("UTC", Tz::Europe__Berlin);
+        let mut m = model_in("UTC", named("Europe/Berlin"));
         handle_key(&mut m, ctrl('z'));
         assert_eq!(m.tz, Tz::UTC);
         handle_key(&mut m, ctrl('r'));
@@ -1762,7 +1763,7 @@ mod tests {
         );
     }
 
-    fn older_requests(m: &Model) -> Vec<(Option<chrono::DateTime<chrono::Utc>>, u32)> {
+    fn older_requests(m: &Model) -> Vec<(Option<jiff::Timestamp>, u32)> {
         sent(m)
             .into_iter()
             .filter_map(|r| match r {
@@ -2858,19 +2859,14 @@ mod tests {
 
     #[test]
     fn z_moves_both_schedule_views_to_the_new_zone_wherever_they_are() {
-        use chrono::TimeZone;
         let fresh = || {
-            let mut m = model_in("UTC", Tz::Asia__Tokyo);
-            m.now = chrono::Utc
-                .with_ymd_and_hms(2026, 11, 28, 20, 0, 0)
-                .unwrap();
+            let mut m = model_in("UTC", named("Asia/Tokyo"));
+            m.now = instant(2026, 11, 28, 20, 0, 0);
             m.instances[0].last_refreshed = Some(m.now);
             m
         };
-        let tokyo_midnight = chrono::Utc
-            .with_ymd_and_hms(2026, 11, 28, 15, 0, 0)
-            .unwrap();
-        let tokyo_day = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let tokyo_midnight = instant(2026, 11, 28, 15, 0, 0);
+        let tokyo_day = date(2026, 11, 29);
 
         let mut m = fresh();
         key(&mut m, '2');

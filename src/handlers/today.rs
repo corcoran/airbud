@@ -1,5 +1,5 @@
-use chrono::Duration;
 use crossterm::event::KeyCode;
+use jiff::SignedDuration;
 
 use crate::handlers::keyboard::list_step;
 use crate::logic::cursor::{self, Step};
@@ -46,7 +46,7 @@ pub fn key(model: &mut Model, code: KeyCode) -> bool {
 
 fn move_window(model: &mut Model, hours: i64) {
     if let Screen::Today { start, .. } = model.nav.base_mut() {
-        *start += Duration::hours(hours);
+        *start += SignedDuration::from_hours(hours);
     }
     model.note_schedule_move();
 }
@@ -157,13 +157,14 @@ mod tests {
     use crate::config::Config;
     use crate::handlers::keyboard::handle_key;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::{instant, named};
     use crate::model::WorkerCommand;
     use crate::services::instance::{Request, Response, ResponseBody};
-    use chrono::{DateTime, TimeZone, Utc};
     use crossterm::event::{KeyEvent, KeyModifiers};
+    use jiff::Timestamp;
 
-    fn at(h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 28, h, m, 0).unwrap()
+    fn at(h: u32, m: u32) -> Timestamp {
+        instant(2026, 11, 28, h, m, 0)
     }
 
     fn dag(id: &str, cron: &str) -> crate::airflow::types::Dag {
@@ -192,7 +193,7 @@ mod tests {
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = at(9, 10);
         m.ui.width = 100;
         feed(
@@ -368,7 +369,7 @@ mod tests {
         m.outbox.clear();
         for _ in 0..5 {
             press(&mut m, KeyCode::Left);
-            m.now += Duration::milliseconds(30);
+            m.now += SignedDuration::from_millis(30);
             m.tick();
         }
         assert!(
@@ -380,7 +381,7 @@ mod tests {
         let [Request::LoadToday { from, .. }] = &reqs[..] else {
             panic!("{reqs:?}")
         };
-        assert_eq!(*from, at(0, 0) - Duration::hours(5));
+        assert_eq!(*from, at(0, 0) - SignedDuration::from_hours(5));
         settle(&mut m);
         assert!(sent(&mut m).is_empty(), "one load per stop");
     }
@@ -437,7 +438,7 @@ mod tests {
         else {
             panic!("expected a full load")
         };
-        assert_eq!(*from, at(0, 0) - Duration::hours(1));
+        assert_eq!(*from, at(0, 0) - SignedDuration::from_hours(1));
     }
 
     #[test]
@@ -627,7 +628,7 @@ mod tests {
         feed(
             &mut m,
             ResponseBody::Today {
-                from: at(0, 0) - Duration::days(1),
+                from: at(0, 0) - SignedDuration::from_hours(24),
                 to: None,
                 at: at(9, 10),
                 full: true,
@@ -665,20 +666,20 @@ mod tests {
         let [Request::LoadToday { from, to, .. }] = &reqs[..] else {
             panic!("{reqs:?}")
         };
-        assert_eq!(*from, at(0, 0) - Duration::days(1));
-        assert_eq!(*to, Some(at(18, 0) - Duration::days(1)));
+        assert_eq!(*from, at(0, 0) - SignedDuration::from_hours(24));
+        assert_eq!(*to, Some(at(18, 0) - SignedDuration::from_hours(24)));
     }
 
     #[test]
     fn the_runs_of_a_past_window_do_not_cover_today() {
         let mut m = model();
         press(&mut m, KeyCode::Char('2'));
-        let day_before = at(0, 0) - Duration::days(1);
+        let day_before = at(0, 0) - SignedDuration::from_hours(24);
         feed(
             &mut m,
             ResponseBody::Today {
                 from: day_before,
-                to: Some(day_before + Duration::hours(18)),
+                to: Some(day_before + SignedDuration::from_hours(18)),
                 at: at(9, 10),
                 full: true,
                 band_dag_ids: vec!["busy".into()],
@@ -706,7 +707,7 @@ mod tests {
     fn an_answer_fetched_before_the_one_shown_is_dropped() {
         let mut m = model();
         press(&mut m, KeyCode::Char('2'));
-        let answer = |fetched: DateTime<Utc>, runs| ResponseBody::Today {
+        let answer = |fetched: Timestamp, runs| ResponseBody::Today {
             from: at(0, 0),
             to: None,
             at: fetched,
@@ -1119,7 +1120,7 @@ mod tests {
     fn a_zone_lookup_dropped_by_an_instance_switch_is_asked_again() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.local_tz = "America/Toronto".parse().unwrap();
         m.now = at(9, 10);
         m.ui.width = 100;
@@ -1274,7 +1275,8 @@ mod tests {
         let recent: Vec<DagRun> = (0..10)
             .map(|h| {
                 let at = |k: i64| {
-                    (utc_at(2026, 11, 4, 14) - chrono::Duration::hours(2 * (h + k))).to_rfc3339()
+                    (utc_at(2026, 11, 4, 14) - jiff::SignedDuration::from_hours(2 * (h + k)))
+                        .to_string()
                 };
                 run(&at(1), &at(0))
             })
@@ -1289,15 +1291,15 @@ mod tests {
             )],
         );
         // UTC fits every run since the change; Chicago and Los Angeles fit them all
-        let la = chrono_tz::America::Los_Angeles;
+        let la = named("America/Los_Angeles");
         assert_eq!(
             crate::model::today::zone_of(&m.instances[0], "daily", la),
             Zone::Known("America/Los_Angeles".into())
         );
     }
 
-    fn utc_at(y: i32, mo: u32, d: u32, h: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap()
+    fn utc_at(y: i32, mo: u32, d: u32, h: u32) -> Timestamp {
+        instant(y, mo, d, h, 0, 0)
     }
 
     #[test]
@@ -1384,7 +1386,7 @@ mod tests {
     fn only_the_tick_retries_a_failed_zone_lookup_not_reentering_z_or_an_instance_switch() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.local_tz = "America/Toronto".parse().unwrap();
         m.now = at(9, 10);
         m.ui.width = 100;
@@ -1498,7 +1500,7 @@ mod tests {
         let Screen::Today { start, .. } = m.nav.base() else {
             panic!()
         };
-        assert_eq!(*start, Utc.with_ymd_and_hms(2026, 11, 28, 5, 0, 0).unwrap());
+        assert_eq!(*start, instant(2026, 11, 28, 5, 0, 0));
         let loads: Vec<_> = sent(&mut m)
             .into_iter()
             .filter(|r| matches!(r, Request::LoadToday { since: None, .. }))
@@ -1515,7 +1517,7 @@ mod tests {
     fn switching_instance_asks_the_new_one_for_its_runs() {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         m.now = at(9, 10);
         m.instances[1].dags = vec![dag("other", "0 13 * * *")];
         m.nav.push(Screen::Today {

@@ -1,8 +1,8 @@
 //! The text of the details panel and its overlays: label and value pairs for
 //! the DAG, a run and a task instance, and the helpers the overlays share.
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::airflow::types::{
@@ -26,7 +26,7 @@ pub fn dag_fields(
     tasks: &[Task],
     zone: &Zone,
     tz: Tz,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Fields {
     let dag = &d.dag;
     let mut f = Fields::new();
@@ -127,7 +127,7 @@ pub fn dag_fields(
     f
 }
 
-pub fn run_fields(r: &DagRun, tz: Tz, now: DateTime<Utc>) -> Fields {
+pub fn run_fields(r: &DagRun, tz: Tz, now: Timestamp) -> Fields {
     let going = matches!(r.state, RunState::Running | RunState::Queued) && r.end_date.is_none();
     let duration = run_duration(r, now).map_or_else(
         || "—".to_string(),
@@ -170,12 +170,12 @@ pub fn run_fields(r: &DagRun, tz: Tz, now: DateTime<Utc>) -> Fields {
     ]
 }
 
-pub fn ti_fields(ti: &TaskInstance, task: &Task, tz: Tz, now: DateTime<Utc>) -> Fields {
+pub fn ti_fields(ti: &TaskInstance, task: &Task, tz: Tz, now: Timestamp) -> Fields {
     let secs = ti.duration.or_else(|| {
         let end = ti
             .end_date
             .or_else(|| (ti.state == TiState::Running).then_some(now))?;
-        Some((end - ti.start_date?).num_milliseconds().max(0) as f64 / 1000.0)
+        Some((end - ti.start_date?).as_millis().max(0) as f64 / 1000.0)
     });
     let mut f: Fields = vec![
         ("Task".into(), task_name(task, &ti.task_id)),
@@ -439,10 +439,10 @@ fn task_name(task: &Task, fallback: &str) -> String {
 }
 
 /// `2026-11-28 06:00:12` in `tz`, or a dash.
-fn when(t: Option<DateTime<Utc>>, tz: Tz) -> String {
+fn when(t: Option<Timestamp>, tz: Tz) -> String {
     t.map_or_else(
         || "—".into(),
-        |t| t.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string(),
+        |t| tz.at(t).strftime("%Y-%m-%d %H:%M:%S").to_string(),
     )
 }
 
@@ -559,18 +559,17 @@ fn json_time(v: &Value, key: &str, tz: Tz) -> String {
     let parsed = v
         .get(key)
         .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&Utc));
+        .and_then(|s| s.parse().ok());
     when(parsed, tz)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::logic::zone::instant;
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap()
+    fn now() -> Timestamp {
+        instant(2026, 11, 28, 9, 10, 0)
     }
 
     fn utc_zone() -> Zone {

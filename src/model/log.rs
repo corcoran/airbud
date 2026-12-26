@@ -4,7 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::{TaskInstance, TiState};
 use crate::logic::log_search::matching_lines;
@@ -42,7 +42,7 @@ pub struct LogState {
     /// Why the last load failed. Cleared by the next one that works.
     pub error: Option<String>,
     pub follow: bool,
-    pub last_poll: Option<DateTime<Utc>>,
+    pub last_poll: Option<Timestamp>,
     /// A load is on its way; follow does not send another.
     pub pending: bool,
     /// The state of the task instance, to know when follow can stop.
@@ -194,7 +194,7 @@ fn fingerprint(text: &str) -> (usize, u64) {
 }
 
 /// How often follow asks again.
-pub const FOLLOW_EVERY: chrono::Duration = chrono::Duration::seconds(2);
+pub const FOLLOW_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_secs(2);
 
 impl crate::model::Model {
     /// Asks for the log of the open try and marks the load as on its way.

@@ -29,8 +29,8 @@ pub fn set_debug_log_path(path: PathBuf) {
     let _ = DEBUG_LOG_PATH.set(path);
 }
 
-fn stamped(at: chrono::DateTime<chrono::Utc>, msg: &str) -> String {
-    format!("{} {msg}", at.format("%Y-%m-%dT%H:%M:%S%.3fZ"))
+fn stamped(at: jiff::Timestamp, msg: &str) -> String {
+    format!("{} {msg}", at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ"))
 }
 
 /// Appends a line to the debug log. Does nothing unless `DEBUG` is set.
@@ -42,7 +42,7 @@ pub fn debug_log(msg: &str) {
         .get()
         .cloned()
         .unwrap_or_else(default_debug_log_path);
-    append(&path, &stamped(chrono::Utc::now(), msg));
+    append(&path, &stamped(jiff::Timestamp::now(), msg));
 }
 
 /// One write call per line. In append mode that keeps lines from different
@@ -80,6 +80,7 @@ pub mod dev;
 
 #[cfg(test)]
 mod tests {
+    use crate::logic::zone::instant;
     #[test]
     fn the_debug_log_is_named_after_airbud() {
         assert!(super::default_debug_log_path().ends_with("airbud-debug.log"));
@@ -156,9 +157,7 @@ mod tests {
 
     #[test]
     fn a_debug_line_starts_with_its_utc_time_to_the_millisecond() {
-        use chrono::{TimeZone, Utc};
-        let at = Utc.with_ymd_and_hms(2026, 12, 4, 9, 44, 12).unwrap()
-            + chrono::Duration::milliseconds(345);
+        let at = instant(2026, 12, 4, 9, 44, 12) + jiff::SignedDuration::from_millis(345);
         assert_eq!(
             super::stamped(at, "failed: prod: the DAG list"),
             "2026-12-04T09:44:12.345Z failed: prod: the DAG list"

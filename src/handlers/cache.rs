@@ -27,7 +27,8 @@ pub fn open_and_load(model: &mut Model, dir: &Path) -> Option<Cache> {
         if let Some(snapshot) = cache.load_snapshot(&model.instances[index].name) {
             apply_snapshot(model, index, snapshot);
         }
-        let since = model.now.date_naive() - chrono::Duration::days(DAY_COUNTS_KEPT_DAYS);
+        let since = crate::logic::zone::Tz::UTC.day(model.now)
+            - jiff::Span::new().days(DAY_COUNTS_KEPT_DAYS);
         for (dag_id, zone, day, counts) in
             cache.recent_day_counts(&model.instances[index].name, since)
         {
@@ -100,13 +101,14 @@ fn short_reason(err: &anyhow::Error) -> String {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use chrono::{TimeZone, Utc};
+    use crate::logic::zone::{date, instant};
+
     use std::collections::HashMap;
 
     fn model() -> Model {
         let yaml = "instances:\n  - name: a\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n  - name: b\n    kind: airflow\n    url: http://b:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        Model::from_config(&config, chrono_tz::Tz::UTC)
+        Model::from_config(&config, crate::logic::zone::Tz::UTC)
     }
 
     fn dag(id: &str) -> crate::airflow::types::Dag {
@@ -119,7 +121,7 @@ mod tests {
     #[test]
     fn saved_data_fills_the_matching_instance_at_startup() {
         let dir = tempfile::tempdir().unwrap();
-        let at = Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap();
+        let at = instant(2026, 11, 28, 7, 0, 0);
         Cache::open(dir.path())
             .unwrap()
             .save_snapshot("b", &[dag("x")], &HashMap::new(), &[], at)
@@ -136,11 +138,11 @@ mod tests {
     fn a_finished_day_is_written_and_read_back_at_startup_but_an_open_day_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let day = |d| date(2026, 11, d);
         let answer = |d, finished| ResponseBody::DayCounts {
             dag_id: "busy".into(),
             day: day(d),
-            zone: chrono_tz::Tz::UTC,
+            zone: crate::logic::zone::Tz::UTC,
             counts: crate::cache::DayCounts {
                 total: 720,
                 failed: 2,
@@ -148,14 +150,14 @@ mod tests {
             finished,
         };
         let mut m = model();
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
+        m.now = instant(2026, 11, 28, 9, 0, 0);
         save_day_counts(&cache, &m, 1, &answer(26, true));
         save_day_counts(&cache, &m, 1, &answer(27, false));
         drop(cache);
         assert!(open_and_load(&mut m, dir.path()).is_some());
         assert!(m.instances[0].week.counts.is_empty(), "stored for b only");
         let counts = &m.instances[1].week.counts;
-        let key = |d| ("busy".to_string(), chrono_tz::Tz::UTC, day(d));
+        let key = |d| ("busy".to_string(), crate::logic::zone::Tz::UTC, day(d));
         assert!(counts[&key(26)].finished);
         assert_eq!(counts[&key(26)].counts.failed, 2);
         assert!(!counts.contains_key(&key(27)));
@@ -183,7 +185,7 @@ mod tests {
         m.instances[0].dags = vec![dag("x")];
         save(&cache, &m, 0);
         assert!(cache.load_snapshot("a").is_none(), "nothing loaded yet");
-        m.instances[0].last_refreshed = Some(Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap());
+        m.instances[0].last_refreshed = Some(instant(2026, 11, 28, 7, 0, 0));
         save(&cache, &m, 0);
         assert_eq!(cache.load_snapshot("a").unwrap().dags.len(), 1);
     }
@@ -195,7 +197,7 @@ mod tests {
         let cache = Cache::open(dir.path()).unwrap();
         let mut m = model();
         m.instances[0].dags = vec![dag("x")];
-        m.instances[0].last_refreshed = Some(Utc.with_ymd_and_hms(2026, 11, 28, 7, 0, 0).unwrap());
+        m.instances[0].last_refreshed = Some(instant(2026, 11, 28, 7, 0, 0));
         let variables = ResponseBody::Variables(vec![Variable {
             key: "api_key".into(),
             value: Some("needle-variable-value".into()),

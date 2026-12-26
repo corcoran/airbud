@@ -1,8 +1,9 @@
 //! The trigger form: fields from a DAG's declared params, the conf they make,
 //! and the round trip through the editor.
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
+use jiff::civil::DateTime;
 use serde_json::{Map, Number, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,18 +366,14 @@ pub fn apply_json(
 }
 
 /// Empty means now. Otherwise `YYYY-MM-DD HH:MM` in `tz`.
-pub fn parse_logical_date(text: &str, tz: Tz) -> Result<Option<DateTime<Utc>>, String> {
+pub fn parse_logical_date(text: &str, tz: Tz) -> Result<Option<Timestamp>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
     let error = || "Logical date must look like 2026-12-01 06:00.".to_string();
-    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").map_err(|_| error())?;
-    let local = tz
-        .from_local_datetime(&naive)
-        .earliest()
-        .ok_or_else(error)?;
-    Ok(Some(local.with_timezone(&Utc)))
+    let naive = DateTime::strptime("%Y-%m-%d %H:%M", text).map_err(|_| error())?;
+    tz.earliest(naive).map(Some).ok_or_else(error)
 }
 
 #[cfg(test)]
@@ -684,15 +681,28 @@ mod tests {
 
     #[test]
     fn logical_dates_read_in_the_display_zone() {
-        let toronto: chrono_tz::Tz = "America/Toronto".parse().unwrap();
+        let toronto: crate::logic::zone::Tz = "America/Toronto".parse().unwrap();
         let at = parse_logical_date("2026-12-01 06:00", toronto)
             .unwrap()
             .unwrap();
-        assert_eq!(at.to_rfc3339(), "2026-12-01T11:00:00+00:00");
+        assert_eq!(at.to_string(), "2026-12-01T11:00:00Z");
         assert_eq!(parse_logical_date("  ", toronto).unwrap(), None);
         assert_eq!(
             parse_logical_date("tomorrow", toronto).unwrap_err(),
             "Logical date must look like 2026-12-01 06:00."
+        );
+    }
+
+    #[test]
+    fn a_logical_date_the_clock_skips_is_an_error_and_a_repeated_one_is_the_first() {
+        let toronto = "America/Toronto".parse().unwrap();
+        assert_eq!(
+            parse_logical_date("2026-03-08 02:30", toronto).unwrap_err(),
+            "Logical date must look like 2026-12-01 06:00."
+        );
+        assert_eq!(
+            parse_logical_date("2026-11-01 01:30", toronto).unwrap(),
+            parse_logical_date("2026-11-01 05:30", "UTC".parse().unwrap()).unwrap()
         );
     }
 }

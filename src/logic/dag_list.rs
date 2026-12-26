@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::{Dag, DagRun, ImportError, RunState};
 use crate::logic::format::schedule_short;
@@ -35,10 +35,10 @@ pub struct DagRow {
     pub schedule: String,
     /// The newest run: its state, when it started and how long it took.
     /// `None` for the duration while it runs.
-    pub last_run: Option<(RunState, DateTime<Utc>, Option<f64>)>,
+    pub last_run: Option<(RunState, Timestamp, Option<f64>)>,
     /// Oldest first, at most 10.
     pub recent: Vec<RunState>,
-    pub next_run: Option<DateTime<Utc>>,
+    pub next_run: Option<Timestamp>,
     pub tags: Vec<String>,
     /// The labels in `tags` that are local on this DAG. Empty until the model fills it.
     pub local_tags: Vec<String>,
@@ -212,7 +212,7 @@ fn row(
     let last_run = runs.first().and_then(|run| {
         let started = run.start_date.or(run.logical_date)?;
         let secs = match (run.start_date, run.end_date) {
-            (Some(start), Some(end)) => Some((end - start).num_milliseconds() as f64 / 1000.0),
+            (Some(start), Some(end)) => Some((end - start).as_millis() as f64 / 1000.0),
             _ => None,
         };
         Some((run.state.clone(), started, secs))
@@ -581,10 +581,7 @@ mod tests {
         assert_eq!(row.next_run, Some("2026-11-29T06:00:00Z".parse().unwrap()));
         let (state, start, secs) = row.last_run.clone().unwrap();
         assert_eq!(state, RunState::Failed);
-        assert_eq!(
-            start,
-            "2026-11-28T02:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
+        assert_eq!(start, "2026-11-28T02:00:00Z".parse::<Timestamp>().unwrap());
         assert_eq!(secs, Some(1800.0));
     }
 

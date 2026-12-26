@@ -5,6 +5,7 @@
 #[path = "support/fixed_airflow.rs"]
 mod fixed_airflow;
 
+use airbud::logic::zone::named;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -918,27 +919,19 @@ fn week_expects_nothing_before_a_dags_first_run() {
 
 #[test]
 fn week_expects_a_dag_zoned_by_its_start_date_at_its_real_time() {
-    use chrono::TimeZone;
     let mut app = spawn("week-zone", 140, 40);
     let tui = &mut app.tui;
     open_daily(tui);
     // pacific_prices fires at 13:30 in Los Angeles, and Airflow reports its zone as UTC
-    let fire = |now: chrono::DateTime<chrono::Utc>| {
-        let la = chrono_tz::America::Los_Angeles;
-        la.from_local_datetime(
-            &now.with_timezone(&la)
-                .date_naive()
-                .and_hms_opt(13, 30, 0)
-                .unwrap(),
-        )
-        .earliest()
-        .unwrap()
-        .with_timezone(&chrono::Utc)
-        .format("%H:%M")
-        .to_string()
+    let fire = |now: jiff::Timestamp| {
+        let la = named("America/Los_Angeles");
+        la.earliest(la.day(now).at(13, 30, 0, 0))
+            .unwrap()
+            .strftime("%H:%M")
+            .to_string()
     };
     wait_for_daily_row(tui, "pacific_prices", |row| {
-        row.contains(&fire(chrono::Utc::now()))
+        row.contains(&fire(jiff::Timestamp::now()))
             && !row.contains("missed")
             && !row.contains('~')
             && !row.contains('?')

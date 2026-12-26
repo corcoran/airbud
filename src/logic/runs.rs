@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::DagRun;
 
@@ -34,7 +34,7 @@ pub fn merge_runs(runs: &mut Vec<DagRun>, incoming: Vec<DagRun>) {
 
 /// When a run is shown as happening: a scheduled run at the end of its data
 /// interval (its scheduled time), any other run at its logical date.
-pub fn run_time(run: &DagRun) -> Option<DateTime<Utc>> {
+pub fn run_time(run: &DagRun) -> Option<Timestamp> {
     let scheduled = (run.run_type == "scheduled")
         .then_some(run.data_interval_end)
         .flatten();
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_scheduled_run_is_shown_at_its_interval_end_and_others_at_the_logical_date() {
-        let at = |s: &str| Some(s.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+        let at = |s: &str| Some(s.parse::<jiff::Timestamp>().unwrap());
         let mut r = run("a", "r1", "success", "2026-11-28T05:00:00Z");
         r.data_interval_end = at("2026-11-28T06:00:00Z");
         r.start_date = at("2026-11-28T06:00:04Z");

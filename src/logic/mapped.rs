@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::airflow::types::{TaskInstance, TiState};
@@ -24,7 +24,7 @@ pub struct InstanceRow {
 pub fn instance_rows(
     tis: &[&TaskInstance],
     labels: &HashMap<i64, String>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<InstanceRow> {
     let mut rows: Vec<InstanceRow> = tis
         .iter()
@@ -48,12 +48,12 @@ pub fn label_map(tis: &[TaskInstance]) -> HashMap<i64, String> {
 }
 
 /// How long the instance ran. A running one counts up to `now`.
-fn seconds(t: &TaskInstance, now: DateTime<Utc>) -> Option<f64> {
+fn seconds(t: &TaskInstance, now: Timestamp) -> Option<f64> {
     t.duration.or_else(|| {
         let end = t
             .end_date
             .or_else(|| (t.state == TiState::Running).then_some(now))?;
-        Some((end - t.start_date?).num_milliseconds().max(0) as f64 / 1000.0)
+        Some((end - t.start_date?).as_millis().max(0) as f64 / 1000.0)
     })
 }
 
@@ -187,7 +187,8 @@ fn text_of(value: &Value) -> String {
 mod tests {
     use super::*;
     use crate::airflow::types::{TaskInstance, TiState};
-    use chrono::{TimeZone, Utc};
+    use crate::logic::zone::instant;
+
     use serde_json::json;
 
     fn ti(map_index: i64, extra: serde_json::Value) -> TaskInstance {
@@ -333,7 +334,7 @@ mod tests {
 
     #[test]
     fn rows_are_sorted_and_carry_duration_and_label() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 10).unwrap();
+        let now = instant(2026, 11, 28, 9, 0, 10);
         let tis = [
             ti(
                 1,

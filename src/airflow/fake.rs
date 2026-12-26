@@ -233,7 +233,7 @@ impl AirflowClient for FakeClient {
             query.limit, query.offset
         );
         if let Some(lte) = query.execution_date_lte {
-            call.push_str(&format!(" execution_date_lte={}", lte.to_rfc3339()));
+            call.push_str(&format!(" execution_date_lte={}", lte));
         }
         if let Some(r) = over {
             self.state.lock().unwrap().calls.push(call);
@@ -480,7 +480,7 @@ impl AirflowWriter for FakeWriter {
     async fn trigger(&self, dag_id: &str, trigger: &Trigger) -> Result<DagRun, ClientError> {
         let date = trigger
             .logical_date
-            .map_or("none".to_string(), |d| d.to_rfc3339());
+            .map_or("none".to_string(), |d| d.to_string());
         let note = trigger.note.as_deref().unwrap_or("none");
         let conf = serde_json::Value::Object(trigger.conf.clone());
         self.calls.lock().unwrap().push(format!(

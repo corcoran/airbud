@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use chrono::{DateTime, DurationRound, NaiveDate, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::civil::Date;
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use crate::airflow::types::DagRun;
 use crate::cache::DayCounts;
@@ -18,7 +19,7 @@ use crate::services::instance::Request;
 
 /// How far before the last sync a changes request starts, for clock skew
 /// between this machine and Airflow. Overlapping runs merge by id.
-pub const SYNC_OVERLAP: chrono::Duration = chrono::Duration::minutes(5);
+pub const SYNC_OVERLAP: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
 /// What the Week tab has loaded, per instance.
 #[derive(Debug, Clone, Default)]
@@ -28,14 +29,14 @@ pub struct WeekState {
     /// The time `runs` covers, merged by `add_covered`. Empty until the first answer.
     pub covered: Vec<Window>,
     /// When `runs` last arrived.
-    pub loaded_at: Option<DateTime<Utc>>,
+    pub loaded_at: Option<Timestamp>,
     /// The fetch time from which changes must be asked for to keep every loaded
     /// run current. A window answer moves it back to its own fetch time; a
     /// changes answer moves it forward only when its `since` reaches back to it.
     /// `None` until the first answer.
-    pub synced_at: Option<DateTime<Utc>>,
+    pub synced_at: Option<Timestamp>,
     /// A DAG's counts for a day, in the zone the day was cut in.
-    pub counts: HashMap<(String, Tz, NaiveDate), DayEntry>,
+    pub counts: HashMap<(String, Tz, Date), DayEntry>,
     /// What is known of each DAG's first run. A DAG is asked about once,
     /// and again only after it had never run and now has.
     pub first_runs: HashMap<String, FirstRun>,
@@ -47,7 +48,7 @@ pub struct WeekState {
 /// Expected run counts by schedule and start: the end they were counted to,
 /// and the count. One start keeps one end, so today's entry is replaced as the
 /// day goes on.
-pub type ExpectedMemo = RefCell<HashMap<(Schedule, DateTime<Utc>), (DateTime<Utc>, u64)>>;
+pub type ExpectedMemo = RefCell<HashMap<(Schedule, Timestamp), (Timestamp, u64)>>;
 
 /// The most expected counts kept. Past it they are all forgotten.
 const EXPECTED_KEPT: usize = 16384;
@@ -55,23 +56,14 @@ const EXPECTED_KEPT: usize = 16384;
 /// `week::expected_count`, remembered for cron schedules. A cron fires on
 /// whole minutes, so the count up to `to` is the count up to `to` rounded up
 /// to a minute, and the count of today changes once a minute.
-fn remembered_count(
-    memo: &ExpectedMemo,
-    s: &Schedule,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-) -> u64 {
+fn remembered_count(memo: &ExpectedMemo, s: &Schedule, from: Timestamp, to: Timestamp) -> u64 {
     if !matches!(s, Schedule::Cron { .. }) {
         return week::expected_count(s, from, to);
     }
-    let floor = to
-        .duration_trunc(chrono::Duration::minutes(1))
-        .unwrap_or(to);
-    let to = if floor == to {
-        to
-    } else {
-        floor + chrono::Duration::minutes(1)
-    };
+    let up_to_minute = TimestampRound::new()
+        .smallest(Unit::Minute)
+        .mode(RoundMode::Ceil);
+    let to = to.round(up_to_minute).unwrap_or(to);
     let key = (s.clone(), from);
     if let Some(&(end, n)) = memo.borrow().get(&key)
         && end == to
@@ -93,7 +85,7 @@ pub enum FirstRun {
     Asked,
     Never,
     /// The end of the first run's interval.
-    Since(DateTime<Utc>),
+    Since(Timestamp),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,13 +105,7 @@ fn runs_by_dag(runs: Vec<DagRun>) -> HashMap<String, Vec<DagRun>> {
 
 impl WeekState {
     /// Adds the runs of `from..to` fetched at `at`, replacing other copies by `dag_run_id`.
-    pub fn apply_runs(
-        &mut self,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-        at: DateTime<Utc>,
-        runs: Vec<DagRun>,
-    ) {
+    pub fn apply_runs(&mut self, from: Timestamp, to: Timestamp, at: Timestamp, runs: Vec<DagRun>) {
         self.merge(runs_by_dag(runs));
         add_covered(&mut self.covered, (from, to));
         self.loaded_at = self.loaded_at.max(Some(at));
@@ -127,7 +113,7 @@ impl WeekState {
     }
 
     /// Adds runs that changed since `since`, fetched at `at`, wherever their days fall.
-    pub fn apply_changes(&mut self, since: DateTime<Utc>, at: DateTime<Utc>, runs: Vec<DagRun>) {
+    pub fn apply_changes(&mut self, since: Timestamp, at: Timestamp, runs: Vec<DagRun>) {
         self.merge(runs_by_dag(runs));
         self.loaded_at = self.loaded_at.max(Some(at));
         if self.synced_at.is_none_or(|s| since <= s) {
@@ -141,7 +127,7 @@ impl WeekState {
         }
     }
 
-    pub fn covers(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+    pub fn covers(&self, from: Timestamp, to: Timestamp) -> bool {
         week::covers(&self.covered, from, to)
     }
 
@@ -149,7 +135,7 @@ impl WeekState {
         &mut self,
         dag_id: String,
         zone: Tz,
-        day: NaiveDate,
+        day: Date,
         counts: DayCounts,
         finished: bool,
     ) {
@@ -167,8 +153,8 @@ impl WeekState {
 
 impl Model {
     /// Today's date in the display zone.
-    pub fn today_date(&self) -> NaiveDate {
-        self.now.with_timezone(&self.tz).date_naive()
+    pub fn today_date(&self) -> Date {
+        self.tz.day(self.now)
     }
 
     /// Asks for what the open Week tab shows. A key press (`only_if_uncovered`)
@@ -326,7 +312,7 @@ impl Model {
             Some(FirstRun::Since(t)) => Some(*t),
             _ => None,
         };
-        let expected_count = |s: &Schedule, from: DateTime<Utc>, to: DateTime<Utc>| {
+        let expected_count = |s: &Schedule, from: Timestamp, to: Timestamp| {
             remembered_count(&instance.week.expected, s, from, to)
         };
         week::build_week_rows(

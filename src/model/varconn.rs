@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::airflow::types::{Connection, Variable};
 use crate::logic::varconn::{connection_rows, variable_lines};
@@ -71,8 +71,8 @@ pub struct VarConnState {
     pub variables: Loaded<Vec<Variable>>,
     pub connections: Loaded<Vec<Connection>>,
     /// When each list last arrived.
-    pub variables_at: Option<DateTime<Utc>>,
-    pub connections_at: Option<DateTime<Utc>>,
+    pub variables_at: Option<Timestamp>,
+    pub connections_at: Option<Timestamp>,
     /// The selected variable's value is shown. Moving the selection clears it.
     pub revealed: bool,
     pub detail: Option<Detail>,

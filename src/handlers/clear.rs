@@ -44,7 +44,7 @@ pub fn open_clear(model: &mut Model) {
             .is_some_and(|t| state.cell_is_mapped(&run.dag_run_id, t));
         let run_label = run_time(run).map_or_else(
             || run.dag_run_id.clone(),
-            |at| at.with_timezone(&tz).format("%m-%d %H:%M").to_string(),
+            |at| tz.at(at).strftime("%m-%d %H:%M").to_string(),
         );
         Some((run.dag_run_id.clone(), task_id, mapped, run_label))
     });

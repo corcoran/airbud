@@ -417,7 +417,7 @@ pub(crate) mod tests {
     /// (not paused) and DAG `p` (paused). `demo` is selected, the cursor on `a`.
     pub(crate) fn model_with(production: bool, read_only: bool) -> Model {
         let config = Config::from_yaml(&yaml(production, read_only), &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
+        let mut m = Model::from_config(&config, crate::logic::zone::Tz::UTC);
         for instance in &mut m.instances {
             instance.status = InstanceStatus::Ok {
                 dag_count: 2,

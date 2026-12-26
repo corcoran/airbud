@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use crate::logic::zone::Tz;
+use jiff::Timestamp;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -93,11 +93,11 @@ pub fn render(f: &mut Frame, area: Rect, model: &Model) {
 fn header(model: &Model, frame: &today::Frame, width: usize) -> Line<'static> {
     let instance = model.selected_instance();
     let tz = model.tz;
-    let start = frame.start.with_timezone(&tz);
+    let start = tz.at(frame.start);
     let head = |cell: &str| {
         format!(
             " {} {}   {} → {}   {} {cell}",
-            start.format("%a %Y-%m-%d"),
+            start.strftime("%a %Y-%m-%d"),
             zone_name(tz),
             clock(frame.start, tz),
             end_label(frame, tz),
@@ -127,11 +127,11 @@ fn zone_name(tz: Tz) -> String {
 /// The right edge of the window. A window that ends at midnight reads `24:00`.
 fn end_label(frame: &today::Frame, tz: Tz) -> String {
     let end = frame.end();
-    let day = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
+    let day = |t: Timestamp| tz.day(t);
     let text = clock(end, tz);
     if day(end) == day(frame.start) {
         text
-    } else if text == "00:00" && day(end) == day(frame.start).succ_opt().unwrap_or(day(end)) {
+    } else if text == "00:00" && day(end) == day(frame.start).tomorrow().unwrap_or(day(end)) {
         "24:00".into()
     } else {
         format!("{text} +1d")
@@ -259,10 +259,10 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::handlers::responses::apply;
+    use crate::logic::zone::instant;
     use crate::model::Screen;
     use crate::services::instance::{Response, ResponseBody};
     use crate::ui::testing::{render_to_buffer, render_to_string};
-    use chrono::TimeZone;
 
     fn dag(id: &str, schedule: serde_json::Value, paused: bool) -> crate::airflow::types::Dag {
         serde_json::from_value(serde_json::json!({
@@ -293,8 +293,8 @@ mod tests {
     fn model() -> Model {
         let yaml = "instances:\n  - name: production\n    kind: airflow\n    url: http://a:1\n    username: u\n    password: p\n";
         let config = Config::from_yaml(yaml, &|_| None).unwrap();
-        let mut m = Model::from_config(&config, chrono_tz::Tz::UTC);
-        m.now = Utc.with_ymd_and_hms(2026, 11, 28, 9, 10, 0).unwrap();
+        let mut m = Model::from_config(&config, Tz::UTC);
+        m.now = instant(2026, 11, 28, 9, 10, 0);
         m.ui.width = 140;
         let dags = vec![
             dag("coast_price_data_5_mins", cron("*/2 * * * *"), false),
@@ -386,7 +386,7 @@ mod tests {
             Response {
                 instance: 0,
                 body: ResponseBody::Today {
-                    from: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
+                    from: instant(2026, 11, 28, 0, 0, 0),
                     to: None,
                     at,
                     full: true,
@@ -402,7 +402,7 @@ mod tests {
         m.instances[0].last_refreshed = Some(m.now);
         m.nav.set_tab(crate::model::Tab::Schedule);
         *m.nav.base_mut() = Screen::Today {
-            start: Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap(),
+            start: instant(2026, 11, 28, 0, 0, 0),
             cell_minutes: 15,
             scroll_row: 0,
         };

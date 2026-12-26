@@ -378,7 +378,7 @@ fn wait_run_failed(dag_id: &str, run: &str) {
 }
 
 /// Starts a run of `dag_id` with this logical date, without waiting.
-fn run_at(dag_id: &str, logical_date: chrono::DateTime<chrono::Utc>) -> String {
+fn run_at(dag_id: &str, logical_date: jiff::Timestamp) -> String {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let c = client();
@@ -667,7 +667,7 @@ fn mark_a_running_run_failed_stops_the_sensor() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _runs = DeleteNewRuns::new(MARK_DAG);
     let _linked = DeleteNewRuns::new(MARK_LINKED_DAG);
-    let run = run_at(MARK_LINKED_DAG, chrono::Utc::now());
+    let run = run_at(MARK_LINKED_DAG, jiff::Timestamp::now());
     wait_ti(MARK_LINKED_DAG, &run, "wait", "Running", 90);
     let mut tui = spawn("actions-mark-run");
     open_dag_view(&mut tui, MARK_LINKED_DAG);
@@ -694,7 +694,7 @@ fn the_mark_preview_lists_failed_tasks_in_the_linked_dag() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _runs = DeleteNewRuns::new(MARK_DAG);
     let _linked = DeleteNewRuns::new(MARK_LINKED_DAG);
-    let date = chrono::Utc::now();
+    let date = jiff::Timestamp::now();
     let run = run_at(MARK_DAG, date);
     wait_run_failed(MARK_DAG, &run);
     let linked = run_at(MARK_LINKED_DAG, date);
@@ -747,7 +747,7 @@ fn a_short_mark_dialog_scrolls_to_the_other_dag_rows_and_the_last_note() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _runs = DeleteNewRuns::new(MARK_DAG);
     let _linked = DeleteNewRuns::new(MARK_LINKED_DAG);
-    let date = chrono::Utc::now();
+    let date = jiff::Timestamp::now();
     let run = run_at(MARK_DAG, date);
     wait_run_failed(MARK_DAG, &run);
     let linked = run_at(MARK_LINKED_DAG, date);
