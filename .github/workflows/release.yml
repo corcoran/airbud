@@ -20,7 +20,7 @@ jobs:
     name: Check the tag matches Cargo.toml and CHANGELOG.md
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A manual run can pick a tag too. Only a pushed tag makes a release.
       - name: Compare the tag with Cargo.toml and CHANGELOG.md
@@ -76,7 +76,7 @@ jobs:
     needs: [check-version, verify-ci]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -105,7 +105,7 @@ jobs:
           tar -czf airbud-linux-x86_64.tar.gz -C package airbud
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: airbud-linux-x86_64
           path: airbud-linux-x86_64.tar.gz
@@ -115,7 +115,7 @@ jobs:
     needs: [check-version, verify-ci]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -146,7 +146,7 @@ jobs:
           tar -czf airbud-linux-aarch64.tar.gz -C package airbud
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: airbud-linux-aarch64
           path: airbud-linux-aarch64.tar.gz
@@ -157,7 +157,7 @@ jobs:
     # GitHub has no Intel macOS runners, so this cross-compiles on Apple Silicon.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -182,7 +182,7 @@ jobs:
           tar -czf airbud-macos-intel.tar.gz -C package airbud
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: airbud-macos-intel
           path: airbud-macos-intel.tar.gz
@@ -192,7 +192,7 @@ jobs:
     needs: [check-version, verify-ci]
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -215,7 +215,7 @@ jobs:
           tar -czf airbud-macos-arm64.tar.gz -C package airbud
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: airbud-macos-arm64
           path: airbud-macos-arm64.tar.gz
@@ -228,10 +228,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -247,7 +247,7 @@ jobs:
           sed "s#@TAG@#$GITHUB_REF_NAME#g" .github/release-install.md >> body.md
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: true
           fail_on_unmatched_files: true
