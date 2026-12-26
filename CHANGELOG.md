@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.2] - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- Use the time zone rules on your computer
+- Load a screen you open before the rest of the DAG history
+
+---
+
 ## [0.2.1] - 2026-12-09
 
 ### ✨ New Features
