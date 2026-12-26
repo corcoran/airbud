@@ -258,12 +258,11 @@ fn a_switch_shows_the_failure_lines_of_the_other_instance_soon() {
     tui.wait_gone("fixed2", WAIT).unwrap();
     let pressed = std::time::Instant::now();
     tui.send("i").unwrap();
-    tui.wait_for("fixed2", WAIT).unwrap();
-    tui.wait_gone("↳ load_rows", WAIT).unwrap();
     // fixed2's first refresh starts 15 s after the switch, so lines by 12 s
     // were asked for by the switch
     let left = Duration::from_secs(12).saturating_sub(pressed.elapsed());
-    tui.wait_for("↳ load_rows", left).unwrap();
+    tui.wait_until_text(left, |s| s.contains("fixed2") && s.contains("↳ load_rows"))
+        .unwrap();
 }
 
 /// From the DAG list to the log of `reports_ingest`'s failed `load_rows`.

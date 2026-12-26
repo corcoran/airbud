@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,10 +16,37 @@ const POLL: Duration = Duration::from_millis(50);
 /// request per DAG, and the tests of a file share its four web workers.
 pub const DEMO_RUNS_WAIT: Duration = Duration::from_secs(180);
 
+/// How long to wait for the rest of a half-drawn frame before reading it anyway.
+const FRAME_WAIT: Duration = Duration::from_secs(1);
+/// The code that hides the cursor. ratatui sends it last in every frame, because
+/// the app never shows the cursor.
+const FRAME_END: &[u8] = b"\x1b[?25l";
+
+/// What the app has written so far.
+struct Seen {
+    parser: vt100::Parser,
+    /// The last bytes written, as many as `FRAME_END` has.
+    tail: Vec<u8>,
+}
+
+impl Seen {
+    fn process(&mut self, bytes: &[u8]) {
+        self.parser.process(bytes);
+        self.tail.extend_from_slice(bytes);
+        let extra = self.tail.len().saturating_sub(FRAME_END.len());
+        self.tail.drain(..extra);
+    }
+
+    /// Plain printed text has no frames, so it is never half drawn.
+    fn half_drawn(&self) -> bool {
+        self.parser.screen().alternate_screen() && self.tail != FRAME_END
+    }
+}
+
 pub struct Tui {
     child: Box<dyn Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
-    parser: Arc<Mutex<vt100::Parser>>,
+    seen: Arc<Mutex<Seen>>,
     reader: Option<JoinHandle<()>>,
     // Dropping the master closes the pty and ends the reader thread.
     _master: Box<dyn portable_pty::MasterPty + Send>,
@@ -56,12 +83,16 @@ impl Tui {
 
         let mut reader = pair.master.try_clone_reader().context("clone reader")?;
         let writer = pair.master.take_writer().context("take writer")?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+        let parser = vt100::Parser::new(
             NonZeroU16::new(rows).context("rows must be non-zero")?,
             NonZeroU16::new(cols).context("cols must be non-zero")?,
             0,
-        )));
-        let sink = Arc::clone(&parser);
+        );
+        let seen = Arc::new(Mutex::new(Seen {
+            parser,
+            tail: Vec::new(),
+        }));
+        let sink = Arc::clone(&seen);
         let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
@@ -74,10 +105,24 @@ impl Tui {
         Ok(Tui {
             child,
             writer,
-            parser,
+            seen,
             reader: Some(reader),
             _master: pair.master,
         })
+    }
+
+    /// The screen once its last frame is complete. A frame can arrive in several
+    /// reads, and a screen read between them mixes two frames.
+    fn whole_frame(&self) -> MutexGuard<'_, Seen> {
+        let deadline = Instant::now() + FRAME_WAIT;
+        loop {
+            let seen = self.seen.lock().unwrap();
+            if !seen.half_drawn() || Instant::now() >= deadline {
+                return seen;
+            }
+            drop(seen);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Sends space-separated tokens. Named keys and `C-x` / `A-1` chords are
@@ -115,7 +160,7 @@ impl Tui {
     pub fn wait_for_wrapped(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            let text = self.parser.lock().unwrap().screen().contents();
+            let text = self.whole_frame().parser.screen().contents();
             if text.contains(needle) {
                 return Ok(());
             }
@@ -143,8 +188,8 @@ impl Tui {
         let deadline = Instant::now() + timeout;
         loop {
             let step = {
-                let parser = self.parser.lock().unwrap();
-                let screen = parser.screen();
+                let seen = self.whole_frame();
+                let screen = seen.parser.screen();
                 let (_, cols) = screen.size();
                 let rows: Vec<String> = screen.rows(0, cols.get()).collect();
                 let found = rows.iter().enumerate().find_map(|(r, text)| {
@@ -218,8 +263,8 @@ impl Tui {
 
     /// Screen rows with trailing spaces removed, joined with newlines.
     pub fn screen(&self) -> String {
-        let parser = self.parser.lock().unwrap();
-        let screen = parser.screen();
+        let seen = self.whole_frame();
+        let screen = seen.parser.screen();
         let (_, cols) = screen.size();
         screen
             .rows(0, cols.get())
@@ -230,8 +275,8 @@ impl Tui {
 
     /// Foreground colour of the first cell of the first match of `needle`.
     pub fn fg_at(&self, needle: &str) -> Option<vt100::Color> {
-        let parser = self.parser.lock().unwrap();
-        let screen = parser.screen();
+        let seen = self.whole_frame();
+        let screen = seen.parser.screen();
         let (_, cols) = screen.size();
         for (row, text) in screen.rows(0, cols.get()).enumerate() {
             if let Some(byte_idx) = text.find(needle) {
@@ -253,8 +298,11 @@ impl Tui {
         let deadline = Instant::now() + timeout;
         loop {
             let bg = {
-                let parser = self.parser.lock().unwrap();
-                parser.screen().cell(row, col).map(|cell| cell.bgcolor())
+                let seen = self.whole_frame();
+                seen.parser
+                    .screen()
+                    .cell(row, col)
+                    .map(|cell| cell.bgcolor())
             };
             if done(bg) {
                 return Ok(());
@@ -271,8 +319,8 @@ impl Tui {
 
     /// Background colour of the first cell of the first match of `needle`.
     pub fn bg_at(&self, needle: &str) -> Option<vt100::Color> {
-        let parser = self.parser.lock().unwrap();
-        let screen = parser.screen();
+        let seen = self.whole_frame();
+        let screen = seen.parser.screen();
         let (_, cols) = screen.size();
         for (row, text) in screen.rows(0, cols.get()).enumerate() {
             if let Some(byte_idx) = text.find(needle) {
@@ -285,8 +333,8 @@ impl Tui {
 
     /// Whether the first cell of the first match of `needle` is drawn dim (faint).
     pub fn dim_at(&self, needle: &str) -> Option<bool> {
-        let parser = self.parser.lock().unwrap();
-        let screen = parser.screen();
+        let seen = self.whole_frame();
+        let screen = seen.parser.screen();
         let (_, cols) = screen.size();
         for (row, text) in screen.rows(0, cols.get()).enumerate() {
             if let Some(byte_idx) = text.find(needle) {
@@ -299,8 +347,8 @@ impl Tui {
 
     /// Whether the first cell of the first match of `needle` is drawn reversed.
     pub fn inverse_at(&self, needle: &str) -> Option<bool> {
-        let parser = self.parser.lock().unwrap();
-        let screen = parser.screen();
+        let seen = self.whole_frame();
+        let screen = seen.parser.screen();
         let (_, cols) = screen.size();
         for (row, text) in screen.rows(0, cols.get()).enumerate() {
             if let Some(byte_idx) = text.find(needle) {
@@ -317,12 +365,12 @@ impl Tui {
 
     /// Whether the app is still drawing on the alternate screen.
     pub fn alternate_screen(&self) -> bool {
-        self.parser.lock().unwrap().screen().alternate_screen()
+        self.whole_frame().parser.screen().alternate_screen()
     }
 
     /// Whether the app has bracketed paste on.
     pub fn bracketed_paste(&self) -> bool {
-        self.parser.lock().unwrap().screen().bracketed_paste()
+        self.whole_frame().parser.screen().bracketed_paste()
     }
 
     pub fn wait_exit(&mut self, timeout: Duration) -> Result<i32> {
@@ -408,6 +456,36 @@ mod tests {
     use super::{Tui, has_runs_in_run_row, word_at};
     use std::path::Path;
     use std::time::Duration;
+
+    /// Draws `top` and `end` with a pause between them, as a slow machine would, then
+    /// the cursor code that ends a frame.
+    const SLOW_FRAME: &str = "printf '\\033[?1049h\\033[2J\\033[?25l'; sleep 0.3; \
+        printf '\\033[1;1Htop'; sleep 0.1; printf '\\033[2;1Hend\\033[?25l'; sleep 5";
+
+    #[test]
+    fn a_half_drawn_frame_is_never_read() {
+        let tui = Tui::spawn(Path::new("/bin/sh"), &["-c", SLOW_FRAME], 17, 6, &[]).unwrap();
+        while !tui.alternate_screen() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let screen = tui.screen();
+            if screen.contains("top") {
+                assert!(screen.contains("end"), "{screen}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the frame never came:\n{}", tui.screen());
+    }
+
+    #[test]
+    fn a_frame_that_never_ends_is_still_read() {
+        let script = "printf '\\033[?1049h\\033[2J\\033[1;1Htop'; sleep 5";
+        let mut tui = Tui::spawn(Path::new("/bin/sh"), &["-c", script], 17, 6, &[]).unwrap();
+        tui.wait_for("top", Duration::from_secs(4)).unwrap();
+    }
 
     #[test]
     fn wait_for_wrapped_finds_text_the_terminal_split_at_the_right_edge() {
