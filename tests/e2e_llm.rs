@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -61,7 +61,7 @@ fn pasted(paste: &Path) -> String {
 #[ignore]
 fn y_copies_a_summary_of_a_failing_dag() {
     let (mut tui, paste) = spawn("failing");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     select(&mut tui, "reports_ingest");
     assert!(tui.screen().contains("copy for LLM"), "{}", tui.screen());
     tui.send("Y").unwrap();
@@ -90,7 +90,7 @@ fn y_copies_a_summary_of_a_failing_dag() {
 #[ignore]
 fn the_copy_points_at_the_dag_file_its_imports_and_each_variable_read() {
     let (mut tui, paste) = spawn("pointers");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     select(&mut tui, "reports_ingest");
     tui.send("Y").unwrap();
     tui.wait_for("Copied", WAIT).unwrap();
@@ -124,7 +124,7 @@ fn the_copy_points_at_the_dag_file_its_imports_and_each_variable_read() {
 #[ignore]
 fn the_schedule_line_names_the_dags_time_zone() {
     let (mut tui, paste) = spawn("zone");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     select(&mut tui, "reports_ingest");
     tui.send("Y").unwrap();
     tui.wait_for("Copied", WAIT).unwrap();
@@ -138,7 +138,7 @@ fn the_schedule_line_names_the_dags_time_zone() {
 #[ignore]
 fn the_schedule_line_names_the_zone_a_dag_zoned_by_its_start_date_fires_in() {
     let (mut tui, paste) = spawn("fires-in");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     select(&mut tui, "pacific_prices");
     tui.send("Y").unwrap();
     tui.wait_for("Copied", WAIT).unwrap();
@@ -156,7 +156,7 @@ fn the_schedule_line_names_the_zone_a_dag_zoned_by_its_start_date_fires_in() {
 fn y_on_the_broken_file_copies_the_import_error() {
     let (mut tui, paste) = spawn("broken");
     tui.wait_for("broken_dag.py", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     select(&mut tui, "broken_dag.py");
     tui.send("Y").unwrap();
     tui.wait_for("Copied", WAIT).unwrap();

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -35,7 +35,7 @@ fn spawn_sized(name: &str, cols: u16, rows: u16) -> (Tui, std::path::PathBuf) {
 
 /// Moves the DAG list cursor onto `dag_id` once the runs have ordered the list.
 fn select(tui: &mut Tui, dag_id: &str) {
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.select_dag(dag_id, WAIT).unwrap();
 }
 

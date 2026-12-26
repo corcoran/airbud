@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -112,7 +112,7 @@ fn the_footers_name_the_tabs_and_the_web_ui() {
 fn enter_opens_details() {
     let mut tui = spawn("details", 120, 40);
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.select_dag("reports_ingest", WAIT).unwrap();
     tui.send("Enter").unwrap();
     tui.wait_for("DAGs ▸ reports_ingest", WAIT).unwrap();
@@ -126,7 +126,7 @@ fn enter_opens_details() {
 fn the_main_box_title_counts_the_dags() {
     let mut tui = spawn("title", 120, 40);
     tui.wait_for("failing now", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     let screen = tui.screen();
     let title = screen.lines().nth(3).unwrap();
     let count = title
@@ -316,7 +316,7 @@ fn slash_matches_a_dag_description() {
 fn capital_r_shows_only_running_dags() {
     let mut tui = spawn("running", 120, 40);
     tui.wait_for("everything else", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.wait_for("paused_legacy", WAIT).unwrap();
     tui.send("R").unwrap();
     tui.wait_for(" · running only", WAIT).unwrap();

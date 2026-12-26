@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -159,7 +159,7 @@ fn tab_cycles_tags_on_the_dag_list() {
     )
     .unwrap();
     tui.wait_for("tags  all", WAIT).unwrap();
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     let row = tag_row(&tui);
     let labels: Vec<&str> = row
         .split("  ")
@@ -284,7 +284,7 @@ fn local_tags_stand_apart_from_airflow_tags() {
     assert!(tui.screen().contains("T local tags"), "{}", tui.screen());
 
     // The list reorders once the runs arrive
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     // The tags column, checked before the cursor bar covers the row
     assert_eq!(tui.fg_at("mine reports"), Some(vt100::Color::Idx(5)));
     assert_eq!(tui.fg_at("reports_publish"), Some(vt100::Color::Default));

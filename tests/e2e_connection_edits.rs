@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/actions.yaml");
@@ -62,7 +62,7 @@ impl Drop for Connection {
 
 /// Opens the Connections screen and waits for the list.
 fn open_connections(tui: &mut Tui) {
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("4").unwrap();
     tui.wait_for("warehouse", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();

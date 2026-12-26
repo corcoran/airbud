@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -41,7 +41,7 @@ fn select(tui: &mut Tui, needle: &str) {
 #[ignore]
 fn demo_api_key_is_hidden_until_r() {
     let (mut tui, cache) = spawn("variables");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
@@ -68,7 +68,7 @@ fn demo_api_key_is_hidden_until_r() {
 #[ignore]
 fn a_json_variable_opens_pretty_printed() {
     let (mut tui, cache) = spawn("variable-detail");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("3").unwrap();
     tui.wait_for("reports_sites", WAIT).unwrap();
     select(&mut tui, "reports_sites");
@@ -90,7 +90,7 @@ fn a_json_variable_opens_pretty_printed() {
 #[ignore]
 fn connections_show_their_fields_and_hide_extra_until_r() {
     let (mut tui, cache) = spawn("connections");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("4").unwrap();
     tui.wait_for("warehouse", WAIT).unwrap();
     tui.wait_gone("loading…", WAIT).unwrap();
@@ -132,7 +132,7 @@ fn connections_show_their_fields_and_hide_extra_until_r() {
 #[ignore]
 fn y_on_the_connections_list_copies_no_variable() {
     let (mut tui, cache) = spawn("connections-y");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.send("4").unwrap();
@@ -163,7 +163,7 @@ fn the_notes_wrap_inside_the_box_at_80_by_24() {
         &[("AIRBUD_DEMO_PASSWORD", "admin")],
     )
     .unwrap();
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     for (key, first, last) in [
         ("3", "Airflow sends the values", "here."),
         ("4", "Connections kept", "here."),
@@ -193,7 +193,7 @@ fn the_notes_wrap_inside_the_box_at_80_by_24() {
 #[ignore]
 fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
     let (mut tui, cache) = spawn("help-wording");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.send("?").unwrap();
@@ -212,7 +212,7 @@ fn help_says_r_reveals_and_today_enter_opens_the_latest_run() {
 #[ignore]
 fn bang_opens_the_errors_page_from_variables() {
     let (mut tui, cache) = spawn("variables-errors");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("3").unwrap();
     tui.wait_for("demo_api_key", WAIT).unwrap();
     tui.send("!").unwrap();
@@ -255,7 +255,7 @@ fn variables_on_screen(tui: &mut Tui) -> Vec<String> {
 #[ignore]
 fn gg_goes_to_the_first_variable_and_one_g_waits() {
     let (mut tui, cache) = spawn("variables-gg");
-    tui.wait_for("failing now", WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     let keys = variables_on_screen(&mut tui);
     assert!(keys.len() > 1, "{keys:?}");
     let (first, last) = (keys[0].as_str(), keys[keys.len() - 1].as_str());

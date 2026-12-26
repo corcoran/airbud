@@ -13,7 +13,7 @@ use airbud::airflow::client::{
 use airbud::airflow::types::DagRun;
 use airbud::airflow::v1::V1Client;
 use airbud::airflow::v1_writer::V1Writer;
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/actions.yaml");
@@ -84,7 +84,7 @@ fn select(tui: &mut Tui) {
 }
 
 fn select_dag(tui: &mut Tui, dag_id: &str) {
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.select_dag(dag_id, WAIT).unwrap();
 }
 
@@ -269,7 +269,7 @@ fn production_takes_only_y() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _restore = Restore::new();
     let mut tui = spawn("actions-prod");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("i").unwrap();
     select(&mut tui);
     tui.send("p").unwrap();
@@ -324,7 +324,7 @@ fn read_only_hides_p_and_says_so() {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let _restore = Restore::new();
     let mut tui = spawn("actions-ro");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("i i").unwrap();
     select(&mut tui);
     assert!(!tui.screen().contains("p pause"), "{}", tui.screen());
@@ -628,18 +628,6 @@ fn run_state(dag_id: &str, run: &str) -> String {
     rt.block_on(async { format!("{:?}", client().dag_run(dag_id, run).await.unwrap().state) })
 }
 
-/// Sends Down until the side panel's title shows `title`.
-fn down_to(tui: &mut Tui, title: &str) {
-    for _ in 0..12 {
-        if tui.screen().contains(title) {
-            return;
-        }
-        tui.send("Down").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    assert!(tui.screen().contains(title), "{}", tui.screen());
-}
-
 /// Presses `m` until the dialog titled `title` is up. While the run's tasks
 /// are loading, `m` says so in a toast and opens nothing.
 fn press_m_until(tui: &mut Tui, title: &str) {
@@ -810,8 +798,7 @@ fn m_on_the_link_task_opens_nothing() {
     failed_run(MARK_DAG);
     let mut tui = spawn("actions-mark-link");
     open_dag_view(&mut tui, MARK_DAG);
-    move_to(&mut tui, "Right Down", "┌ ");
-    down_to(&mut tui, " · link ─");
+    move_to(&mut tui, "Right Down Down Down", " · link ─");
     tui.send("m").unwrap();
     tui.wait_for("This task links to another DAG.", WAIT)
         .unwrap();

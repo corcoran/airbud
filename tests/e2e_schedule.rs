@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/airbud.yaml");
@@ -38,7 +38,7 @@ fn spawn_wide(name: &str, cols: u16) -> (Tui, std::path::PathBuf) {
 #[ignore]
 fn the_schedule_has_a_today_week_row_and_tab_switches() {
     let (mut tui, cache) = spawn("sched-subrow");
-    tui.wait_for_runs(WAIT).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     tui.send("2").unwrap();
     tui.wait_for("│ Today · Daily", WAIT).unwrap();
     assert_eq!(tui.inverse_at("Today ·"), Some(true));

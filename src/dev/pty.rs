@@ -12,6 +12,9 @@ use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 
 const ESC_GAP: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(50);
+/// How long the DAG list's first runs can take on the demo Airflow. They need one
+/// request per DAG, and the tests of a file share its four web workers.
+pub const DEMO_RUNS_WAIT: Duration = Duration::from_secs(180);
 
 pub struct Tui {
     child: Box<dyn Child + Send + Sync>,
@@ -125,7 +128,9 @@ impl Tui {
 
     /// Waits until the DAG list has its runs: some row's last-10 strip shows a
     /// `■`, or two `✗` in a row. A broken file's single `✗` shows before them.
-    /// The runs come in one batch, and they set the list's order.
+    /// The runs come in one batch, and they set the list's order. If a
+    /// test opens another screen before then, that screen gets its data only after
+    /// the runs arrive.
     pub fn wait_for_runs(&mut self, timeout: Duration) -> Result<()> {
         self.wait_until(timeout, |screen| {
             screen.lines().any(|l| l.contains('■') || l.contains("✗✗"))

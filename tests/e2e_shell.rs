@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use airbud::dev::pty::Tui;
+use airbud::dev::pty::{DEMO_RUNS_WAIT, Tui};
 
 const BIN: &str = env!("CARGO_BIN_EXE_airbud");
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/e2e.yaml");
@@ -542,7 +542,7 @@ fn keys_box(screen: &str) -> String {
 #[ignore]
 fn keys_box_is_contextual() {
     let mut tui = spawn_with(DEMO, 140, 40);
-    tui.wait_for_runs(Duration::from_secs(30)).unwrap();
+    tui.wait_for_runs(DEMO_RUNS_WAIT).unwrap();
     let keys = keys_box(&tui.screen());
     assert!(
         keys.contains("Tab next tag") && keys.contains("1-4 tabs"),
